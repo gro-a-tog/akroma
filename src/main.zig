@@ -1,28 +1,35 @@
-//! akroma: opens the window of the Matrix client on the demo source,
-//! which signs in the demo account and holds its rooms, and runs until the
-//! window closes.
+//! akroma: opens the window of the Matrix client and runs until the
+//! window closes. The client signs in to the homeserver the form names,
+//! through matrix-sdk, or with `--demo` to the demo source, which holds a
+//! demo account and its rooms inside the program.
 //!
 //! The loop is the program's own, as zui's `App.poll` lets a caller keep
 //! one: each turn sleeps until an event, the source's next answer or the
 //! next minute, lets the source answer what the views asked, and marks the
-//! window changed when the model moved.
+//! window changed when the model moved. The homeserver source answers from
+//! a task of its own, and wakes the loop through `App.invalidator`.
 //!
-//! Options, for a proof that shows a given state:
+//! Options:
 //!
 //!     --light, --dark      the color scheme, over the desktop's
+//!     --now=<ms>           the wall clock at the start, in milliseconds
+//!                          since the epoch, so that every run reads alike
+//!     --demo               the demo source instead of a homeserver
+//!
+//! and, with `--demo`, for a proof that shows a given state:
+//!
 //!     --signed-in          start signed in as the demo account
 //!     --room=<id>          start in the room with that id
 //!     --members            start with the members shown
 //!     --still              no messages, reactions or typing on their own
-//!     --now=<ms>           the wall clock at the start, in milliseconds
-//!                          since the epoch, so that every run reads alike
 
 const std = @import("std");
 const zui = @import("zui");
 const Native = @import("native");
 const app_module = @import("app");
 const Model = app_module.Model;
-const Source = app_module.demo.Source;
+const demo = app_module.demo;
+const homeserver = app_module.homeserver;
 const State = app_module.views.State;
 const Shell = app_module.views.Shell;
 const keys = app_module.views.keys;
@@ -32,6 +39,7 @@ const log = std.log.scoped(.akroma);
 
 const Options = struct {
     color_scheme: ?zui.css.query.Preferences.ColorScheme = null,
+    is_demo: bool = false,
     is_signed_in: bool = false,
     room: ?[]const u8 = null,
     is_members_shown: bool = false,
@@ -47,6 +55,8 @@ const Options = struct {
                 options.color_scheme = .light;
             } else if (std.mem.eql(u8, arg, "--dark")) {
                 options.color_scheme = .dark;
+            } else if (std.mem.eql(u8, arg, "--demo")) {
+                options.is_demo = true;
             } else if (std.mem.eql(u8, arg, "--signed-in")) {
                 options.is_signed_in = true;
             } else if (std.mem.cutPrefix(u8, arg, "--room=")) |id| {
@@ -62,7 +72,37 @@ const Options = struct {
                 return error.InvalidArgument;
             }
         }
+        const needs_demo = options.is_signed_in or options.room != null or options.is_members_shown or options.is_still;
+        if (needs_demo and !options.is_demo) {
+            log.err("--signed-in, --room, --members and --still need --demo", .{});
+            return error.InvalidArgument;
+        }
         return options;
+    }
+};
+
+/// Where the model's answers come from: one of two, known when the program
+/// is built, so a switch picks the call.
+const Source = union(enum) {
+    demo: demo.Source,
+    homeserver: homeserver.Source,
+
+    fn deinit(source: *Source) void {
+        switch (source.*) {
+            inline else => |*s| s.deinit(),
+        }
+    }
+
+    fn nextDue(source: *const Source, model: *const Model) ?i64 {
+        return switch (source.*) {
+            inline else => |*s| s.nextDue(model),
+        };
+    }
+
+    fn serve(source: *Source, model: *Model, now_ms: i64) !void {
+        switch (source.*) {
+            inline else => |*s| try s.serve(model, now_ms),
+        }
     }
 };
 
@@ -87,14 +127,23 @@ pub fn main(init: std.process.Init) !void {
     const options = try Options.parse(args[1..]);
     const clock: Clock = .init(io, options.now_ms);
 
+    // The model and the state outlive the window that shows them. The
+    // source goes first: its worker reads the strings of the model's
+    // requests, and wakes the app, until it stops.
     var model: Model = .init(gpa);
     defer model.deinit();
-    var source: Source = try .init(gpa, .{ .is_lively = !options.is_still });
-    defer source.deinit();
     var state: State = try .init(gpa);
     defer state.deinit();
     state.now_ms = toMinute(clock.now(io));
-    if (options.is_signed_in) try source.signInNow(&model, clock.now(io));
+    var app: zui.App(Native) = try .init(gpa, io, .{ .app_id = "io.github.gro_a_tog.Akroma" });
+    defer app.deinit();
+    var source: Source = if (options.is_demo)
+        .{ .demo = try .init(gpa, .{ .is_lively = !options.is_still }) }
+    else
+        .{ .homeserver = try .init(gpa, io, .{ .wake = app.invalidator(.named("homeserver")) }) };
+    defer source.deinit();
+    if (options.is_demo) model.sign_in.hint = demo.Source.hint;
+    if (options.is_signed_in) try source.demo.signInNow(&model, clock.now(io));
     if (options.room) |id| {
         const r = model.roomById(id) orelse {
             log.err("no room has the id {s}", .{id});
@@ -103,9 +152,6 @@ pub fn main(init: std.process.Init) !void {
         state.show(r);
         state.is_members_shown = options.is_members_shown;
     }
-
-    var app: zui.App(Native) = try .init(gpa, io, .{ .app_id = "io.github.gro_a_tog.Akroma" });
-    defer app.deinit();
     const window = try app.openWindow(Shell, .{ .model = &model, .state = &state }, .{
         .title = "Matrix",
         .size = .{ .w = 1120, .h = 740 },
@@ -124,7 +170,9 @@ pub fn main(init: std.process.Init) !void {
         const next_minute = toMinute(now_ms) + std.time.ms_per_min;
         const wake_ms = if (source.nextDue(&model)) |due| @min(due, next_minute) else next_minute;
         try app.poll(.{ .duration = .{ .raw = .fromMilliseconds(@max(1, wake_ms - now_ms)), .clock = .awake } });
-        // The app asks the desktop for nothing, so its events are dropped.
+        // The app asks the desktop for nothing, and a wake of the
+        // homeserver source's worker only ends the poll, so the events are
+        // dropped.
         while (app.takeEvent()) |taken| {
             var event = taken;
             event.deinit(gpa);

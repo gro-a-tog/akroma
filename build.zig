@@ -1,10 +1,13 @@
 //! Builds akroma, the Matrix client, from `src/main.zig`, with zui
-//! and its native backend from `../zui` and the Meniscus sheets from
-//! `../meniscus`, as any program takes them.
+//! and its native backend from `../zui`, the Meniscus sheets from
+//! `../meniscus` and matrix-sdk from `../matrix-sdk`, as any program takes
+//! them.
 //!
-//! `zig build run` opens the window on the demo source. `zig build test`
-//! tests the model, the demo source and the views, the views through zui's
-//! testing harness, which needs no display. `zig build lint` runs zlinter
+//! `zig build run` opens the window; `zig build run -- --demo` opens it on
+//! the demo source. `zig build test` tests the model, both sources and the
+//! views: the views through zui's testing harness, which needs no display,
+//! and the homeserver source against matrix-sdk's fake homeserver, over
+//! HTTP on 127.0.0.1. `zig build lint` runs zlinter
 //! with the rules zui keeps, from the package in `lint/`.
 
 const std = @import("std");
@@ -15,6 +18,7 @@ pub fn build(b: *std.Build) void {
     const zui_dependency = b.dependency("zui", .{ .target = target, .optimize = optimize });
     const zui = zui_dependency.module("zui");
     const meniscus = b.dependency("meniscus", .{}).module("meniscus");
+    const matrix_sdk_dependency = b.dependency("matrix_sdk", .{ .target = target, .optimize = optimize });
 
     // The icons of src/icons, which come from the Meniscus mockup's Lucide
     // set, turned into a module of `zui.icon.Icon` values.
@@ -30,6 +34,9 @@ pub fn build(b: *std.Build) void {
             .{ .name = "zui", .module = zui },
             .{ .name = "meniscus", .module = meniscus },
             .{ .name = "icons", .module = icons.module },
+            .{ .name = "matrix", .module = matrix_sdk_dependency.module("matrix") },
+            // Only the tests import the fake homeserver.
+            .{ .name = "fake", .module = matrix_sdk_dependency.module("fake") },
         },
     });
 
@@ -48,7 +55,7 @@ pub fn build(b: *std.Build) void {
     const run = b.addRunArtifact(exe);
     run.step.dependOn(b.getInstallStep());
     run.addPassthruArgs();
-    b.step("run", "Open the app on the demo source").dependOn(&run.step);
+    b.step("run", "Open the app").dependOn(&run.step);
 
     const tests = b.addTest(.{
         .name = "akroma",
@@ -59,7 +66,7 @@ pub fn build(b: *std.Build) void {
     // runs its tests, so that every `zig build test` prints its count.
     const run_tests = b.addRunArtifact(tests);
     run_tests.has_side_effects = true;
-    b.step("test", "Test the model, the demo source and the views").dependOn(&run_tests.step);
+    b.step("test", "Test the model, the sources and the views").dependOn(&run_tests.step);
 
     // The linter is a package of its own, in lint/, run as a child build,
     // as zui runs its own, so that a linter that lags Zig master fails

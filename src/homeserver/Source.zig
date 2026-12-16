@@ -1,0 +1,546 @@
+//! The source that talks to a homeserver through matrix-sdk's `Client`:
+//! it signs in with the form's homeserver, user and password, fills the
+//! model from the sync, and sends what the views ask.
+//!
+//! It has the demo source's shape (`init`, `deinit`, `nextDue`, `serve`), so
+//! that the program's loop drives either. The client's requests block, so a
+//! `Worker` makes them on a task of its own, and `serve`, on the window's
+//! thread, hands the worker what the views asked and writes what the worker
+//! answered into the model through the model's own calls. The worker posts
+//! `Options.wake` when it has answers, which wakes the program's loop, so
+//! that `nextDue` has nothing to say.
+//!
+//! The model must outlive the source, since the worker reads the strings of
+//! the requests it was handed until it ends.
+//!
+//! Not wired yet: pictures (avatars and images, which need matrix-sdk's
+//! media calls and a decoder), end-to-end encryption (a pickle key, which
+//! needs a place to keep it), and a store on disk that keeps the session
+//! between runs. What matrix-sdk lacks is in
+//! `.audit/probes/app-frontend/sdk-gaps.md`.
+
+const Source = @This();
+
+const std = @import("std");
+const Allocator = std.mem.Allocator;
+const Io = std.Io;
+const Model = @import("../Model.zig");
+const Room = Model.Room;
+pub const Worker = @import("Worker.zig");
+
+gpa: Allocator,
+io: Io,
+worker: *Worker,
+task: Io.Future(void),
+/// The requests, jobs and batches of the last `serve`, kept for their
+/// capacity.
+requests: std.ArrayList(Model.Request) = .empty,
+jobs: std.ArrayList(Worker.Job) = .empty,
+batches: std.ArrayList(*Worker.Batch) = .empty,
+
+pub const Options = Worker.Options;
+
+/// Opens matrix-sdk's client and starts its worker.
+pub fn init(gpa: Allocator, io: Io, options: Options) !Source {
+    const worker = try Worker.create(gpa, io, options);
+    errdefer worker.destroy();
+    return .{
+        .gpa = gpa,
+        .io = io,
+        .worker = worker,
+        .task = try io.concurrent(Worker.run, .{worker}),
+    };
+}
+
+/// Stops the worker, canceling the request it is making, and closes the
+/// client.
+pub fn deinit(source: *Source) void {
+    source.worker.stop();
+    source.task.cancel(source.io);
+    source.worker.destroy();
+    for (source.batches.items) |batch| batch.destroy(source.gpa);
+    source.batches.deinit(source.gpa);
+    source.requests.deinit(source.gpa);
+    source.jobs.deinit(source.gpa);
+    source.* = undefined;
+}
+
+/// When the source next has something to do: never by the clock, since its
+/// worker wakes the loop.
+pub fn nextDue(source: *const Source, model: *const Model) ?i64 {
+    _ = source;
+    _ = model;
+    return null;
+}
+
+/// Hands the worker what the views asked, and writes what it answered into
+/// the model.
+pub fn serve(source: *Source, model: *Model, now_ms: i64) Allocator.Error!void {
+    _ = now_ms;
+    try model.takeRequests(&source.requests);
+    if (source.requests.items.len != 0) {
+        source.jobs.clearRetainingCapacity();
+        for (source.requests.items) |request| {
+            try source.jobs.append(source.gpa, .{ .request = request, .room_id = roomIdOf(model, request) });
+        }
+        try source.worker.hand(source.jobs.items);
+    }
+    try source.worker.takeReady(&source.batches);
+    defer {
+        for (source.batches.items) |batch| batch.destroy(source.gpa);
+        source.batches.clearRetainingCapacity();
+    }
+    for (source.batches.items) |batch| {
+        for (batch.updates.items) |update| try apply(model, update);
+    }
+}
+
+/// The id of the room `request` names, or an empty one.
+fn roomIdOf(model: *const Model, request: Model.Request) []const u8 {
+    const key = switch (request) {
+        .sign_in, .sign_out => return "",
+        inline else => |named| named.room,
+    };
+    const r = model.room(key) orelse return "";
+    return r.id;
+}
+
+fn apply(model: *Model, update: Worker.Update) Allocator.Error!void {
+    switch (update) {
+        .signed_in => |session| model.finishSignIn(.{
+            .homeserver = try model.keep(session.homeserver),
+            .user_id = try model.keep(session.user_id),
+            .device_id = try model.keep(session.device_id),
+            .display_name = try model.keep(session.display_name),
+        }),
+        .sign_in_failed => |failure| model.refuseSignIn(failure),
+        .signed_out => model.finishSignOut(),
+        .room => |room_update| try applyRoom(model, room_update),
+        .sent => |sent| {
+            const r = model.roomById(sent.room_id) orelse return;
+            model.confirmSent(r, sent.transaction_id, try model.keep(sent.event_id), sent.ts);
+        },
+        .send_failed => |failed| {
+            const r = model.roomById(failed.room_id) orelse return;
+            model.failSent(r, failed.transaction_id);
+        },
+        .page => |page| {
+            const r = model.roomById(page.room_id) orelse return;
+            try applyPage(model, r, page.happenings);
+            r.has_more = page.has_more;
+            r.is_paginating = false;
+            r.touch();
+            model.touch();
+        },
+    }
+}
+
+fn applyRoom(model: *Model, update: Worker.RoomUpdate) Allocator.Error!void {
+    const r = model.roomById(update.id) orelse r: {
+        if (update.membership == .leave) return;
+        const state = update.state orelse Worker.RoomUpdate.State{ .name = update.id, .topic = null, .encryption = null, .is_direct = false };
+        break :r try model.addRoom(.{
+            .id = try model.keep(update.id),
+            .name = try model.keep(state.name),
+            .membership = update.membership,
+            .is_direct = state.is_direct,
+        });
+    };
+    if (r.membership != update.membership) {
+        try model.setMembership(r, update.membership);
+        if (update.membership == .leave) return;
+    }
+    if (update.state) |state| {
+        if (!std.mem.eql(u8, r.name, state.name)) r.name = try model.keep(state.name);
+        r.topic = try keepOptional(model, r.topic, state.topic);
+        r.encryption = try keepOptional(model, r.encryption, state.encryption);
+        r.is_direct = state.is_direct;
+    }
+    const arena = model.arena();
+    if (update.members) |members| {
+        r.members.clearRetainingCapacity();
+        try r.members.ensureUnusedCapacity(arena, members.len);
+        var joined: u32 = 0;
+        var invited: u32 = 0;
+        for (members) |m| {
+            const user_id = try model.keep(m.user_id);
+            r.members.appendAssumeCapacity(.{
+                .user_id = user_id,
+                .display_name = if (std.mem.eql(u8, m.display_name, m.user_id)) user_id else try model.keep(m.display_name),
+                .membership = m.membership,
+            });
+            switch (m.membership) {
+                .join => joined += 1,
+                .invite => invited += 1,
+                .leave => {},
+            }
+        }
+        r.joined_member_count = joined;
+        r.invited_member_count = invited;
+    }
+    if (update.is_reset) r.reset();
+    for (update.happenings) |happening| try applyHappening(model, r, happening, .append);
+    if (update.typing) |typing| {
+        var kept: std.ArrayList([]const u8) = .empty;
+        defer kept.deinit(model.gpa);
+        for (typing) |user_id| try kept.append(model.gpa, try keepUser(model, r, user_id));
+        try r.setTyping(arena, kept.items);
+    }
+    if (update.receipts) |receipts| {
+        for (receipts) |receipt| try r.setReceipt(arena, try keepUser(model, r, receipt.user_id), receipt.event_id);
+    }
+    if (update.unread) |unread| r.setUnread(unread.notifications, unread.highlights);
+    r.touch();
+    if (r.membership == .join) model.sortRooms(r);
+    model.touch();
+}
+
+/// `old` when it reads as `new`, else a copy of `new`.
+fn keepOptional(model: *Model, old: ?[]const u8, new: ?[]const u8) Allocator.Error!?[]const u8 {
+    const bytes = new orelse return null;
+    if (old) |had| if (std.mem.eql(u8, had, bytes)) return had;
+    return try model.keep(bytes);
+}
+
+/// The model's copy of `user_id`: the member's, when the room has one, so
+/// that a receipt or a typing notice copies nothing.
+fn keepUser(model: *Model, r: *const Room, user_id: []const u8) Allocator.Error![]const u8 {
+    if (r.member(user_id)) |m| return m.user_id;
+    return model.keep(user_id);
+}
+
+/// How many of a room's newest items a message from the server is checked
+/// against, which finds the echo of one this client sent, as it comes soon
+/// after the message.
+const echo_reach = 64;
+
+fn applyHappening(model: *Model, r: *Room, happening: Worker.Happening, comptime place: enum { append, page }) Allocator.Error!void {
+    const arena = model.arena();
+    switch (happening) {
+        .message => |item| {
+            if (place == .page) unreachable;
+            const items = r.items.items;
+            for (items[items.len -| echo_reach..]) |held| {
+                if (!std.mem.eql(u8, held.event_id, item.event_id)) continue;
+                // The echo of a message this client sent, which carries the
+                // server's time for it.
+                if (held.ts != item.ts) model.confirmSent(r, held.event_id, held.event_id, item.ts);
+                return;
+            }
+            _ = try r.append(arena, try keepItem(model, r, item));
+        },
+        .edit => |edit| {
+            const index = r.findItem(edit.event_id) orelse return;
+            if (r.items.items[index].body()) |body| if (std.mem.eql(u8, body, edit.body)) return;
+            r.edit(index, try model.keep(edit.body));
+        },
+        .reaction => |reaction| {
+            const index = r.findItem(reaction.event_id) orelse return;
+            if (r.hasReaction(index, reaction.key, reaction.sender)) return;
+            _ = try r.toggleReaction(arena, index, try model.keep(reaction.key), try keepUser(model, r, reaction.sender));
+        },
+        .unreaction => |reaction| {
+            const index = r.findItem(reaction.event_id) orelse return;
+            if (!r.hasReaction(index, reaction.key, reaction.sender)) return;
+            _ = try r.toggleReaction(arena, index, reaction.key, reaction.sender);
+        },
+        .redaction => |redaction| {
+            const index = r.findItem(redaction.event_id) orelse return;
+            if (r.items.items[index].content == .redacted) return;
+            r.redact(index);
+        },
+    }
+}
+
+/// Puts the messages of a page in front of the room's first, then applies
+/// the changes the page holds to the messages it changes.
+fn applyPage(model: *Model, r: *Room, happenings: []const Worker.Happening) Allocator.Error!void {
+    var older: std.ArrayList(Room.Item) = .empty;
+    defer older.deinit(model.gpa);
+    for (happenings) |happening| switch (happening) {
+        .message => |item| try older.append(model.gpa, try keepItem(model, r, item)),
+        else => {},
+    };
+    if (older.items.len != 0) try r.prepend(model.arena(), older.items);
+    for (happenings) |happening| switch (happening) {
+        .message => {},
+        else => try applyHappening(model, r, happening, .page),
+    };
+}
+
+/// A copy of `item` whose strings live in the model.
+fn keepItem(model: *Model, r: *const Room, item: Room.Item) Allocator.Error!Room.Item {
+    var kept = item;
+    kept.event_id = try model.keep(item.event_id);
+    kept.sender = try keepUser(model, r, item.sender);
+    if (item.reply_to) |id| kept.reply_to = try model.keep(id);
+    switch (kept.content) {
+        .text, .emote, .notice => |*text| text.body = try model.keep(text.body),
+        .image => |*image| if (image.caption) |caption| {
+            image.caption = try model.keep(caption);
+        },
+        .membership => |*change| if (change.target) |target| {
+            change.target = try keepUser(model, r, target);
+        },
+        .redacted => {},
+    }
+    return kept;
+}
+
+const testing = std.testing;
+const fake = @import("fake");
+
+/// A world of matrix-sdk's fake homeserver, `fake.World.initSmall`: alice
+/// in "The Garden" (60 messages, a receipt, typing, an unread count), the
+/// encrypted "Vault", a direct chat with bob, and an invite to "Party".
+const Server = struct {
+    world: fake.World,
+    hs: *fake.Homeserver,
+    url_buffer: [64]u8,
+
+    fn start() !*Server {
+        const s = try testing.allocator.create(Server);
+        errdefer testing.allocator.destroy(s);
+        s.world = try fake.World.initSmall(testing.allocator);
+        errdefer s.world.deinit();
+        s.hs = try fake.Homeserver.start(testing.allocator, testing.io, &s.world, 0);
+        return s;
+    }
+
+    fn stop(s: *Server) void {
+        s.hs.stop();
+        s.world.deinit();
+        testing.allocator.destroy(s);
+    }
+
+    fn url(s: *Server) []const u8 {
+        return s.hs.url(&s.url_buffer);
+    }
+
+    fn say(s: *Server, room_id: []const u8, sender: []const u8, body: []const u8) !void {
+        const world = s.hs.lock();
+        defer s.hs.unlock();
+        _ = try world.say(world.findRoom(room_id).?, sender, body);
+    }
+};
+
+/// Serves `model` until `isDone` says so, or fails after ten seconds.
+fn serveUntil(source: *Source, model: *Model, context: anytype, comptime isDone: fn (@TypeOf(context), *Model) bool) !void {
+    for (0..2000) |_| {
+        try source.serve(model, 0);
+        if (isDone(context, model)) return;
+        try testing.io.sleep(.fromMilliseconds(5), .awake);
+    }
+    return error.Timeout;
+}
+
+fn isSignedIn(_: void, model: *Model) bool {
+    return model.session != null and model.rooms.items.len >= 4;
+}
+
+/// A model signed in as alice, with the rooms of the first sync.
+fn signInAlice(source: *Source, model: *Model, s: *Server) !void {
+    try model.requestSignIn(s.url(), "alice", "wonderland");
+    try serveUntil(source, model, {}, isSignedIn);
+}
+
+const garden_id = "!garden:fake.local";
+const chat_id = "!chat:fake.local";
+
+test "alice signs in, and the first sync fills her rooms" {
+    const s = try Server.start();
+    defer s.stop();
+    var model: Model = .init(testing.allocator);
+    defer model.deinit();
+    var source: Source = try .init(testing.allocator, testing.io, .{ .timeout_ms = 200 });
+    defer source.deinit();
+
+    try signInAlice(&source, &model, s);
+    try testing.expectEqualStrings("@alice:fake.local", model.userId());
+    try testing.expectEqual(1, model.invites.items.len);
+    try testing.expectEqualStrings("Party", model.invites.items[0].name);
+    const garden = model.roomById(garden_id).?;
+    try testing.expectEqualStrings("The Garden", garden.name);
+    try testing.expectEqualStrings("Flowers and \"weeds\"", garden.topic.?);
+    try testing.expectEqualStrings("garden message 59", garden.latest().?.body().?);
+    try testing.expectEqual(4, garden.notification_count);
+    try testing.expectEqual(3, garden.joined_member_count);
+    try testing.expectEqualStrings("@carol:fake.local", garden.typing.items[0]);
+    try testing.expectEqualStrings("@bob:fake.local", garden.latest().?.readers.items[0]);
+    try testing.expect(model.roomById(chat_id).?.is_direct);
+    try testing.expect(model.roomById("!vault:fake.local").?.encryption != null);
+}
+
+fn isRefused(_: void, model: *Model) bool {
+    return model.sign_in.failure != null;
+}
+
+test "a wrong password is refused, and no server is no server" {
+    const s = try Server.start();
+    defer s.stop();
+    var model: Model = .init(testing.allocator);
+    defer model.deinit();
+    var source: Source = try .init(testing.allocator, testing.io, .{ .timeout_ms = 200 });
+    defer source.deinit();
+
+    try model.requestSignIn(s.url(), "alice", "wrong");
+    try serveUntil(&source, &model, {}, isRefused);
+    try testing.expectEqual(Model.SignIn.Failure.refused, model.sign_in.failure.?);
+    try testing.expect(model.session == null);
+
+    try model.requestSignIn("http://127.0.0.1:1", "alice", "wonderland");
+    try testing.expect(model.sign_in.failure == null);
+    try serveUntil(&source, &model, {}, isRefused);
+    try testing.expectEqual(Model.SignIn.Failure.no_server, model.sign_in.failure.?);
+}
+
+fn isEchoed(r: *Room, _: *Model) bool {
+    const newest = r.latest() orelse return false;
+    return std.mem.eql(u8, newest.sender, "@bob:fake.local");
+}
+
+fn isSent(r: *Room, _: *Model) bool {
+    for (r.items.items) |item| {
+        if (item.body()) |body| if (std.mem.eql(u8, body, "hello bob")) return item.send_state == .remote;
+    }
+    return false;
+}
+
+test "a message sent while the sync waits is confirmed once, and an answer comes" {
+    const s = try Server.start();
+    defer s.stop();
+    var model: Model = .init(testing.allocator);
+    defer model.deinit();
+    // A sync that would wait longer than the test, so that the send must
+    // cancel it.
+    var source: Source = try .init(testing.allocator, testing.io, .{ .timeout_ms = 60_000 });
+    defer source.deinit();
+
+    try signInAlice(&source, &model, s);
+    const chat = model.roomById(chat_id).?;
+    const before = chat.items.items.len;
+    try model.sendText(chat, "hello bob", null);
+    try serveUntil(&source, &model, chat, isSent);
+    try testing.expect(std.mem.startsWith(u8, chat.items.items[before].event_id, "$"));
+
+    try s.say(chat_id, "@bob:fake.local", "hi again");
+    try serveUntil(&source, &model, chat, isEchoed);
+    // The echo of "hello bob" came in the same sync, and made no second
+    // message.
+    try testing.expectEqual(before + 2, chat.items.items.len);
+    try testing.expectEqualStrings("hi again", chat.latest().?.body().?);
+    // The echo gave the message the server's time, which the answer's
+    // follows.
+    try testing.expect(chat.items.items[before].ts < chat.items.items[before + 1].ts);
+}
+
+fn isPaged(r: *Room, _: *Model) bool {
+    return !r.is_paginating;
+}
+
+test "paging back puts the garden's older messages in front" {
+    const s = try Server.start();
+    defer s.stop();
+    var model: Model = .init(testing.allocator);
+    defer model.deinit();
+    var source: Source = try .init(testing.allocator, testing.io, .{ .timeout_ms = 60_000 });
+    defer source.deinit();
+
+    try signInAlice(&source, &model, s);
+    const garden = model.roomById(garden_id).?;
+    const first = garden.items.items[0];
+    const before = garden.items.items.len;
+    try model.paginate(garden);
+    try serveUntil(&source, &model, garden, isPaged);
+    try testing.expect(garden.items.items.len > before);
+    try testing.expectEqual(first.serial, garden.items.items[garden.front].serial);
+    try testing.expect(garden.items.items[0].ts <= first.ts);
+}
+
+/// The id of the newest event of `event_type` from `sender` in the world's
+/// room `room_id`, or null.
+fn findWorldEvent(s: *Server, room_id: []const u8, event_type: []const u8, sender: []const u8, buffer: []u8) ?[]const u8 {
+    const world = s.hs.lock();
+    defer s.hs.unlock();
+    const events = world.findRoom(room_id).?.events.items;
+    var i = events.len;
+    while (i > 0) {
+        i -= 1;
+        const e = events[i];
+        if (!std.mem.eql(u8, e.type, event_type) or !std.mem.eql(u8, e.sender, sender)) continue;
+        @memcpy(buffer[0..e.id.len], e.id);
+        return buffer[0..e.id.len];
+    }
+    return null;
+}
+
+fn hasAliceReacted(s: *Server, _: *Model) bool {
+    var buffer: [128]u8 = undefined;
+    return findWorldEvent(s, garden_id, "m.reaction", "@alice:fake.local", &buffer) != null;
+}
+
+fn hasAliceRedacted(s: *Server, _: *Model) bool {
+    var buffer: [128]u8 = undefined;
+    return findWorldEvent(s, garden_id, "m.room.redaction", "@alice:fake.local", &buffer) != null;
+}
+
+const Bob = struct { garden: *Room, index: usize };
+
+fn hasBobReacted(bob: Bob, _: *Model) bool {
+    return bob.garden.hasReaction(bob.index, "👍", "@bob:fake.local");
+}
+
+fn hasBobTakenBack(bob: Bob, _: *Model) bool {
+    return !bob.garden.hasReaction(bob.index, "👍", "@bob:fake.local");
+}
+
+test "a reaction goes to the server and back, and so does its redaction" {
+    const s = try Server.start();
+    defer s.stop();
+    var model: Model = .init(testing.allocator);
+    defer model.deinit();
+    var source: Source = try .init(testing.allocator, testing.io, .{ .timeout_ms = 60_000 });
+    defer source.deinit();
+
+    try signInAlice(&source, &model, s);
+    const garden = model.roomById(garden_id).?;
+    const newest = garden.items.items.len - 1;
+    const target = garden.items.items[newest].event_id;
+
+    // Alice's own, given and taken back.
+    try model.toggleReaction(garden, newest, "🌹");
+    try serveUntil(&source, &model, s, hasAliceReacted);
+    try model.toggleReaction(garden, newest, "🌹");
+    try serveUntil(&source, &model, s, hasAliceRedacted);
+    var reaction_buffer: [128]u8 = undefined;
+    var redaction_buffer: [128]u8 = undefined;
+    const reaction_id = findWorldEvent(s, garden_id, "m.reaction", "@alice:fake.local", &reaction_buffer).?;
+    const redaction_id = findWorldEvent(s, garden_id, "m.room.redaction", "@alice:fake.local", &redaction_buffer).?;
+    {
+        const world = s.hs.lock();
+        defer s.hs.unlock();
+        const room_events = world.findRoom(garden_id).?;
+        const redaction = room_events.events.items[room_events.findEvent(redaction_id).?];
+        try testing.expect(std.mem.find(u8, redaction.head, reaction_id) != null);
+    }
+    try testing.expect(!garden.hasReaction(newest, "🌹", model.userId()));
+
+    // Bob's, from the sync, and its redaction.
+    const bob_reaction = reaction: {
+        const world = s.hs.lock();
+        defer s.hs.unlock();
+        const content = try testing.allocator.print("{{\"m.relates_to\":{{\"rel_type\":\"m.annotation\",\"event_id\":\"{s}\",\"key\":\"👍\"}}}}", .{target});
+        defer testing.allocator.free(content);
+        const added = try world.addEvent(world.findRoom(garden_id).?, .{ .type = "m.reaction", .sender = "@bob:fake.local", .content = content });
+        break :reaction try testing.allocator.dupe(u8, added.id);
+    };
+    defer testing.allocator.free(bob_reaction);
+    const bob: Bob = .{ .garden = garden, .index = newest };
+    try serveUntil(&source, &model, bob, hasBobReacted);
+    {
+        const world = s.hs.lock();
+        defer s.hs.unlock();
+        _ = try world.redact(world.findRoom(garden_id).?, bob_reaction, "@bob:fake.local", null, null, null);
+    }
+    try serveUntil(&source, &model, bob, hasBobTakenBack);
+}

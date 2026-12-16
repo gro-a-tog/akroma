@@ -68,6 +68,9 @@ pub const delays = struct {
     pub const tick_most = 6000;
 };
 
+/// What the sign-in form says under its button while the demo serves it.
+pub const hint = "The demo homeserver signs in demo with the password demo.";
+
 /// How many older messages one page brings.
 pub const page_size = 40;
 

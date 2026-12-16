@@ -1,0 +1,794 @@
+//! The half of the homeserver source that runs on a task of its own. It
+//! owns matrix-sdk's `Client`, runs what the views asked one request at a
+//! time, as the client allows, and between requests waits on the server's
+//! long-poll sync. Work the views hand over while the sync waits cancels the
+//! sync, and the sync starts again after the work from the token it had:
+//! a sync files nothing until its response has come, so a canceled one
+//! leaves the client as it was.
+//!
+//! What the server answered goes back as a `Batch` of `Update`s whose
+//! strings live in the batch's own arena. The window's thread applies a
+//! batch to the model and frees it. The worker never touches the model, and
+//! the window's thread never touches the client.
+//!
+//! A sync's changes become updates by what matrix-sdk says changed
+//! (`Changes.What`): the new events of a room, and its state, members,
+//! receipts, typing and unread counts only when they moved. Each costs as
+//! much as the change, apart from members and receipts, which go whole when
+//! they move.
+//!
+//! Modelled on matrix-sdk's fake homeserver (`src/fake/Homeserver.zig`)
+//! for a type that serves from its own thread behind an `Io.Mutex`, and on
+//! `std.Io.Select` for waiting on whichever of two things comes first: a
+//! queue that the sync task and the window's thread both put into.
+
+const Worker = @This();
+
+const std = @import("std");
+const Allocator = std.mem.Allocator;
+const Io = std.Io;
+const matrix = @import("matrix");
+const zui = @import("zui");
+const Model = @import("../Model.zig");
+const Room = Model.Room;
+
+const log = std.log.scoped(.homeserver);
+
+gpa: Allocator,
+io: Io,
+client: matrix.Client,
+options: Options,
+/// Guards `jobs` and `ready`.
+mutex: Io.Mutex = .init,
+/// What the views asked, oldest first, which the worker has not taken.
+jobs: std.ArrayList(Job) = .empty,
+/// The answers the window's thread has not taken, oldest first.
+ready: std.ArrayList(*Batch) = .empty,
+/// Wakes the worker: the window's thread puts `.jobs`, and each sync puts
+/// `.synced` as it ends. At most one `.jobs` waits, a sync that was
+/// canceled leaves at most two stale `.synced`, and one sync runs, so the
+/// buffer never fills and a put never waits.
+signals: Io.Queue(Signal),
+signal_buffer: [8]Signal = undefined,
+/// Whether a `.jobs` signal waits in `signals`, so that the window's
+/// thread puts at most one.
+has_jobs_signal: std.atomic.Value(bool) = .init(false),
+is_stopping: std.atomic.Value(bool) = .init(false),
+
+// The worker's own, which no other thread reads.
+
+/// The jobs being run, kept for their capacity.
+taken: std.ArrayList(Job) = .empty,
+/// The reactions the worker has seen, by event id, so that a redaction of
+/// one takes the reaction away, and the user's own can be taken back.
+reactions: std.hash_map.String(Reaction) = .empty,
+/// The ids of the direct chats, from `m.direct` of the account data.
+direct: std.hash_map.String(void) = .empty,
+direct_arena: std.heap.ArenaAllocator,
+/// Why the latest sync failed, which its task sets.
+sync_error: ?anyerror = null,
+/// How long the next sync waits before it asks, after one failed.
+backoff_ms: u32 = 0,
+
+pub const Options = struct {
+    /// The file of matrix-sdk's store, or ":memory:" for a store that ends
+    /// with the program.
+    store_path: [:0]const u8 = ":memory:",
+    /// How long a sync waits at the server for something to happen.
+    timeout_ms: u32 = 30_000,
+    /// Posted when the worker has answers for the model.
+    wake: ?zui.input.Invalidator = null,
+};
+
+/// How many older events one page brings.
+pub const page_size = 50;
+
+/// A request of the views, with the id of the room it names, or an empty
+/// one when it names none. Its strings are the model's, which outlives the
+/// worker.
+pub const Job = struct {
+    request: Model.Request,
+    room_id: []const u8 = "",
+};
+
+const Signal = union(enum) {
+    jobs,
+    /// The sync of this generation ended.
+    synced: u32,
+};
+
+/// A reaction as the worker remembers it. Every string is the worker's.
+const Reaction = struct {
+    room_id: []const u8,
+    target: []const u8,
+    key: []const u8,
+    sender: []const u8,
+};
+
+/// Answers for the model, with the memory of their strings.
+pub const Batch = struct {
+    arena_state: std.heap.ArenaAllocator,
+    updates: std.ArrayList(Update) = .empty,
+
+    fn create(gpa: Allocator) Allocator.Error!*Batch {
+        const batch = try gpa.create(Batch);
+        batch.* = .{ .arena_state = .init(gpa) };
+        return batch;
+    }
+
+    pub fn destroy(batch: *Batch, gpa: Allocator) void {
+        batch.arena_state.deinit();
+        gpa.destroy(batch);
+    }
+
+    fn arena(batch: *Batch) Allocator {
+        return batch.arena_state.allocator();
+    }
+
+    fn add(batch: *Batch, update: Update) Allocator.Error!void {
+        try batch.updates.append(batch.arena(), update);
+    }
+
+    fn dupe(batch: *Batch, bytes: []const u8) Allocator.Error![]const u8 {
+        return batch.arena().dupe(u8, bytes);
+    }
+};
+
+/// One answer for the model.
+pub const Update = union(enum) {
+    signed_in: Model.Session,
+    sign_in_failed: Model.SignIn.Failure,
+    signed_out,
+    room: RoomUpdate,
+    /// The server took the message the model sends as `transaction_id`.
+    sent: struct { room_id: []const u8, transaction_id: []const u8, event_id: []const u8, ts: i64 },
+    send_failed: struct { room_id: []const u8, transaction_id: []const u8 },
+    /// Older events, oldest first, for the front of the room.
+    page: struct { room_id: []const u8, happenings: []const Happening, has_more: bool },
+};
+
+/// What a sync changed in one room. A null field did not change.
+pub const RoomUpdate = struct {
+    id: []const u8,
+    membership: Room.Membership,
+    state: ?State = null,
+    members: ?[]const Room.Member = null,
+    typing: ?[]const []const u8 = null,
+    receipts: ?[]const Receipt = null,
+    unread: ?Unread = null,
+    /// The server skipped events, and the room drops what it held.
+    is_reset: bool = false,
+    /// The new events, oldest first.
+    happenings: []const Happening = &.{},
+
+    pub const State = struct {
+        name: []const u8,
+        topic: ?[]const u8,
+        encryption: ?[]const u8,
+        is_direct: bool,
+    };
+
+    pub const Receipt = struct { user_id: []const u8, event_id: []const u8 };
+
+    pub const Unread = struct { notifications: u32, highlights: u32 };
+};
+
+/// An event of a timeline, read: a message to show, or a change to one.
+pub const Happening = union(enum) {
+    message: Room.Item,
+    edit: struct { event_id: []const u8, body: []const u8 },
+    reaction: Annotation,
+    /// A redaction took a reaction back.
+    unreaction: Annotation,
+    redaction: struct { event_id: []const u8 },
+
+    pub const Annotation = struct { event_id: []const u8, key: []const u8, sender: []const u8 };
+};
+
+/// Opens matrix-sdk's client on the store of `options`. The worker does not
+/// move, since the client must not once it has made a request.
+pub fn create(gpa: Allocator, io: Io, options: Options) !*Worker {
+    const w = try gpa.create(Worker);
+    errdefer gpa.destroy(w);
+    w.* = .{
+        .gpa = gpa,
+        .io = io,
+        .client = try openClient(gpa, io, options),
+        .options = options,
+        .signals = undefined,
+        .direct_arena = .init(gpa),
+    };
+    w.signals = .init(&w.signal_buffer);
+    return w;
+}
+
+fn openClient(gpa: Allocator, io: Io, options: Options) !matrix.Client {
+    return matrix.Client.init(gpa, io, .{
+        .store_path = options.store_path,
+        .device_display_name = "akroma",
+    });
+}
+
+/// Frees the worker, after `run` returned.
+pub fn destroy(w: *Worker) void {
+    const gpa = w.gpa;
+    w.client.deinit();
+    w.jobs.deinit(gpa);
+    w.taken.deinit(gpa);
+    for (w.ready.items) |batch| batch.destroy(gpa);
+    w.ready.deinit(gpa);
+    w.forgetReactions();
+    w.reactions.deinit(gpa);
+    w.direct.deinit(gpa);
+    w.direct_arena.deinit();
+    gpa.destroy(w);
+}
+
+// What the window's thread calls.
+
+/// Hands `jobs` to the worker, and cancels the sync it waits on.
+pub fn hand(w: *Worker, jobs: []const Job) Allocator.Error!void {
+    if (jobs.len == 0) return;
+    {
+        w.mutex.lockUncancelable(w.io);
+        defer w.mutex.unlock(w.io);
+        try w.jobs.appendSlice(w.gpa, jobs);
+    }
+    if (w.has_jobs_signal.swap(true, .acq_rel)) return;
+    // The buffer has room, as `signals` says, so the put never waits.
+    _ = w.signals.put(w.io, &.{.jobs}, 0) catch {};
+}
+
+/// Moves the batches the worker finished into `out`, oldest first. The
+/// caller destroys each.
+pub fn takeReady(w: *Worker, out: *std.ArrayList(*Batch)) Allocator.Error!void {
+    w.mutex.lockUncancelable(w.io);
+    defer w.mutex.unlock(w.io);
+    try out.appendSlice(w.gpa, w.ready.items);
+    w.ready.clearRetainingCapacity();
+}
+
+/// Tells `run` to return: at once while it waits, and after the request it
+/// is making otherwise.
+pub fn stop(w: *Worker) void {
+    w.is_stopping.store(true, .release);
+    w.signals.close(w.io);
+}
+
+// The worker's task.
+
+/// Runs the jobs and syncs until `stop`.
+pub fn run(w: *Worker) void {
+    var generation: u32 = 0;
+    while (!w.isStopping()) {
+        w.runJobs();
+        if (w.isStopping()) return;
+        if (!w.client.isLoggedIn()) {
+            w.awaitJobs() catch return;
+            continue;
+        }
+        generation +%= 1;
+        var sync = w.io.concurrent(syncTask, .{ w, generation }) catch |err| {
+            log.err("cannot sync beside the requests: {t}", .{err});
+            return;
+        };
+        const ending: enum { synced, failed, interrupted } = while (true) {
+            const signal = w.signals.getOne(w.io) catch {
+                _ = sync.cancel(w.io);
+                return;
+            };
+            switch (signal) {
+                .jobs => {
+                    w.has_jobs_signal.store(false, .release);
+                    break if (sync.cancel(w.io)) .synced else .interrupted;
+                },
+                .synced => |ended| if (ended == generation) {
+                    break if (sync.await(w.io)) .synced else .failed;
+                },
+            }
+        };
+        switch (ending) {
+            .synced => {
+                w.backoff_ms = 0;
+                w.publishSync();
+            },
+            .interrupted => {},
+            .failed => w.syncFailed(w.sync_error.?),
+        }
+    }
+}
+
+fn isStopping(w: *const Worker) bool {
+    return w.is_stopping.load(.acquire);
+}
+
+/// Waits for jobs, while no session lets the worker sync.
+fn awaitJobs(w: *Worker) (Io.QueueClosedError || Io.Cancelable)!void {
+    while (true) switch (try w.signals.getOne(w.io)) {
+        .jobs => {
+            w.has_jobs_signal.store(false, .release);
+            return;
+        },
+        .synced => {},
+    };
+}
+
+/// One sync, which a job cancels. Says whether it filed what the server
+/// sent, and keeps its error otherwise.
+fn syncTask(w: *Worker, generation: u32) bool {
+    defer w.signals.putOneUncancelable(w.io, .{ .synced = generation }) catch {};
+    if (w.backoff_ms != 0) {
+        w.io.sleep(.fromMilliseconds(w.backoff_ms), .awake) catch |err| {
+            w.sync_error = err;
+            return false;
+        };
+    }
+    _ = w.client.sync(.{ .timeout_ms = w.options.timeout_ms }) catch |err| {
+        w.sync_error = err;
+        return false;
+    };
+    return true;
+}
+
+fn syncFailed(w: *Worker, err: anyerror) void {
+    if (err == error.Unauthorized) {
+        // The server forgot the session, as when the device was signed out
+        // elsewhere.
+        log.info("the homeserver ended the session", .{});
+        const batch = Batch.create(w.gpa) catch return;
+        w.restart() catch |e| log.err("cannot open the client again: {t}", .{e});
+        batch.add(.signed_out) catch {};
+        return w.publish(batch);
+    }
+    w.backoff_ms = std.math.clamp(w.backoff_ms *| 2, 1000, 30_000);
+    log.warn("sync failed: {t}; trying again in {d} ms", .{ err, w.backoff_ms });
+}
+
+fn runJobs(w: *Worker) void {
+    {
+        w.mutex.lockUncancelable(w.io);
+        defer w.mutex.unlock(w.io);
+        std.mem.swap(std.ArrayList(Job), &w.jobs, &w.taken);
+    }
+    defer w.taken.clearRetainingCapacity();
+    if (w.taken.items.len == 0) return;
+    const batch = Batch.create(w.gpa) catch {
+        log.err("out of memory for the answers to {d} requests", .{w.taken.items.len});
+        return;
+    };
+    for (w.taken.items) |job| {
+        if (w.isStopping()) break;
+        w.runJob(batch, job) catch |err| log.warn("{t} failed: {t}", .{ job.request, err });
+    }
+    w.publish(batch);
+}
+
+fn publish(w: *Worker, batch: *Batch) void {
+    if (batch.updates.items.len == 0) return batch.destroy(w.gpa);
+    {
+        w.mutex.lockUncancelable(w.io);
+        defer w.mutex.unlock(w.io);
+        w.ready.append(w.gpa, batch) catch {
+            log.err("out of memory for {d} answers", .{batch.updates.items.len});
+            return batch.destroy(w.gpa);
+        };
+    }
+    if (w.options.wake) |wake| wake.post(w.io);
+}
+
+// The requests.
+
+fn runJob(w: *Worker, batch: *Batch, job: Job) !void {
+    switch (job.request) {
+        .sign_in => |form| try w.signIn(batch, form.homeserver, form.user, form.password),
+        .sign_out => try w.signOut(batch),
+        .send => |send| try w.sendMessage(batch, job.room_id, send.transaction_id, send.body, send.reply_to),
+        .edit => |edit| try w.sendEdit(job.room_id, edit.event_id, edit.body),
+        .react => |reaction| try w.react(job.room_id, reaction.event_id, reaction.key, reaction.is_on),
+        .redact => |redact| {
+            if (!isEventId(redact.event_id)) return;
+            _ = try w.client.redact(try w.room(job.room_id), redact.event_id, null);
+        },
+        .paginate => try w.paginate(batch, job.room_id),
+        .read => |read| {
+            if (!isEventId(read.event_id)) return;
+            try w.client.sendReadReceipt(try w.room(job.room_id), read.event_id);
+        },
+        // matrix-sdk cannot send these yet; lane sdk-rooms adds them.
+        .typing, .leave, .join => {},
+    }
+}
+
+/// Whether `id` names an event the server gave, rather than a message the
+/// model is still sending.
+fn isEventId(id: []const u8) bool {
+    return std.mem.startsWith(u8, id, "$");
+}
+
+fn room(w: *Worker, room_id: []const u8) error{UnknownRoom}!*matrix.Room {
+    return w.client.getRoom(room_id) orelse error.UnknownRoom;
+}
+
+fn signIn(w: *Worker, batch: *Batch, homeserver: []const u8, user: []const u8, password: []const u8) !void {
+    w.client.discover(homeserver) catch |err| {
+        log.info("no homeserver at {s}: {t}", .{ homeserver, err });
+        return batch.add(.{ .sign_in_failed = .no_server });
+    };
+    w.client.login(.{ .user = user, .password = password }) catch |err| {
+        log.info("the homeserver refused to sign in: {t}", .{err});
+        return batch.add(.{ .sign_in_failed = switch (err) {
+            error.Forbidden, error.Unauthorized => .refused,
+            error.RateLimited, error.ServerError, error.BadResponse => .unavailable,
+            else => .no_server,
+        } });
+    };
+    const user_id = w.client.user_id.?;
+    const at = std.mem.findScalar(u8, user_id, ':') orelse user_id.len;
+    try batch.add(.{ .signed_in = .{
+        .homeserver = try batch.dupe(w.client.homeserver.?),
+        .user_id = try batch.dupe(user_id),
+        .device_id = try batch.dupe(w.client.device_id.?),
+        .display_name = try batch.dupe(user_id[@min(1, at)..at]),
+    } });
+}
+
+fn signOut(w: *Worker, batch: *Batch) !void {
+    w.client.logout() catch |err| switch (err) {
+        // The server forgot the session already.
+        error.Unauthorized => {},
+        else => return err,
+    };
+    try w.restart();
+    try batch.add(.signed_out);
+}
+
+/// Opens a fresh client in place of the old one, with no session and no
+/// rooms, so that the next account starts from nothing.
+fn restart(w: *Worker) !void {
+    const fresh = try openClient(w.gpa, w.io, w.options);
+    w.client.deinit();
+    w.client = fresh;
+    w.forgetReactions();
+    w.direct.clearRetainingCapacity();
+    _ = w.direct_arena.reset(.retain_capacity);
+}
+
+fn forgetReactions(w: *Worker) void {
+    var it = w.reactions.iterator();
+    while (it.next()) |entry| w.freeReaction(entry.key_ptr.*, entry.value_ptr.*);
+    w.reactions.clearRetainingCapacity();
+}
+
+fn freeReaction(w: *Worker, event_id: []const u8, reaction: Reaction) void {
+    const gpa = w.gpa;
+    gpa.free(event_id);
+    gpa.free(reaction.room_id);
+    gpa.free(reaction.target);
+    gpa.free(reaction.key);
+    gpa.free(reaction.sender);
+}
+
+fn sendMessage(w: *Worker, batch: *Batch, room_id: []const u8, transaction_id: []const u8, body: []const u8, reply_to: ?[]const u8) !void {
+    const Reply = struct { @"m.in_reply_to": struct { event_id: []const u8 } };
+    const Message = struct { msgtype: []const u8 = "m.text", body: []const u8, @"m.relates_to": ?Reply = null };
+    const reply: ?Reply = if (reply_to) |id| if (isEventId(id)) .{ .@"m.in_reply_to" = .{ .event_id = id } } else null else null;
+    const content = try std.json.Stringify.valueAlloc(batch.arena(), Message{ .body = body, .@"m.relates_to" = reply }, .{ .emit_null_optional_fields = false });
+    const event_id = w.client.sendEvent(try w.room(room_id), "m.room.message", content, .{}) catch |err| {
+        log.warn("could not send to {s}: {t}", .{ room_id, err });
+        return batch.add(.{ .send_failed = .{ .room_id = try batch.dupe(room_id), .transaction_id = try batch.dupe(transaction_id) } });
+    };
+    try batch.add(.{ .sent = .{
+        .room_id = try batch.dupe(room_id),
+        .transaction_id = try batch.dupe(transaction_id),
+        .event_id = try batch.dupe(event_id),
+        .ts = Io.Clock.real.now(w.io).toMilliseconds(),
+    } });
+}
+
+fn sendEdit(w: *Worker, room_id: []const u8, event_id: []const u8, body: []const u8) !void {
+    if (!isEventId(event_id)) return;
+    const Edit = struct {
+        msgtype: []const u8 = "m.text",
+        body: []const u8,
+        @"m.new_content": struct { msgtype: []const u8 = "m.text", body: []const u8 },
+        @"m.relates_to": struct { rel_type: []const u8 = "m.replace", event_id: []const u8 },
+    };
+    var arena_state: std.heap.ArenaAllocator = .init(w.gpa);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    // The body for a client that knows no edits, marked as one.
+    const fallback = try std.mem.concat(arena, u8, &.{ "* ", body });
+    const content = try std.json.Stringify.valueAlloc(arena, Edit{
+        .body = fallback,
+        .@"m.new_content" = .{ .body = body },
+        .@"m.relates_to" = .{ .event_id = event_id },
+    }, .{});
+    _ = try w.client.sendEvent(try w.room(room_id), "m.room.message", content, .{});
+}
+
+fn react(w: *Worker, room_id: []const u8, event_id: []const u8, key: []const u8, is_on: bool) !void {
+    if (!isEventId(event_id)) return;
+    const r = try w.room(room_id);
+    const me = w.client.user_id orelse return error.NotLoggedIn;
+    if (is_on) {
+        const reaction_id = try w.client.react(r, event_id, key);
+        return w.rememberReaction(reaction_id, room_id, event_id, key, me);
+    }
+    var it = w.reactions.iterator();
+    const found = while (it.next()) |entry| {
+        const reaction = entry.value_ptr;
+        if (std.mem.eql(u8, reaction.room_id, room_id) and std.mem.eql(u8, reaction.target, event_id) and
+            std.mem.eql(u8, reaction.key, key) and std.mem.eql(u8, reaction.sender, me)) break entry.key_ptr.*;
+    } else return;
+    _ = try w.client.redact(r, found, null);
+    const removed = w.reactions.fetchRemove(found).?;
+    w.freeReaction(removed.key, removed.value);
+}
+
+fn rememberReaction(w: *Worker, event_id: []const u8, room_id: []const u8, target: []const u8, key: []const u8, sender: []const u8) Allocator.Error!void {
+    if (w.reactions.contains(event_id)) return;
+    const gpa = w.gpa;
+    try w.reactions.ensureUnusedCapacity(gpa, 1);
+    const id = try gpa.dupe(u8, event_id);
+    errdefer gpa.free(id);
+    const kept_room = try gpa.dupe(u8, room_id);
+    errdefer gpa.free(kept_room);
+    const kept_target = try gpa.dupe(u8, target);
+    errdefer gpa.free(kept_target);
+    const kept_key = try gpa.dupe(u8, key);
+    errdefer gpa.free(kept_key);
+    const kept_sender = try gpa.dupe(u8, sender);
+    w.reactions.putAssumeCapacity(id, .{ .room_id = kept_room, .target = kept_target, .key = kept_key, .sender = kept_sender });
+}
+
+fn paginate(w: *Worker, batch: *Batch, room_id: []const u8) !void {
+    const r = try w.room(room_id);
+    const page = w.client.paginateBack(r, page_size) catch |err| {
+        // The room stops paging rather than ask again and again.
+        log.warn("could not page back {s}: {t}", .{ room_id, err });
+        return batch.add(.{ .page = .{ .room_id = try batch.dupe(room_id), .happenings = &.{}, .has_more = false } });
+    };
+    var happenings: std.ArrayList(Happening) = .empty;
+    for (0..page.count) |i| {
+        if (try w.happeningOf(batch, r.id, r.timeline.get(i))) |happening| try happenings.append(batch.arena(), happening);
+    }
+    try batch.add(.{ .page = .{ .room_id = try batch.dupe(room_id), .happenings = happenings.items, .has_more = !page.is_start } });
+}
+
+// The sync's changes.
+
+fn publishSync(w: *Worker) void {
+    const batch = Batch.create(w.gpa) catch {
+        log.err("out of memory for the changes of a sync", .{});
+        return;
+    };
+    w.fillSync(batch, &w.client.changes) catch |err| {
+        log.err("could not read the changes of a sync: {t}", .{err});
+        return batch.destroy(w.gpa);
+    };
+    w.publish(batch);
+}
+
+fn fillSync(w: *Worker, batch: *Batch, changes: *const matrix.Changes) !void {
+    if (changes.has_account_data or changes.is_initial) try w.readDirect();
+    for (changes.rooms.items) |change| try w.addRoomUpdate(batch, change);
+}
+
+/// Reads the direct chats from `m.direct`: each user's rooms by user id.
+fn readDirect(w: *Worker) !void {
+    w.direct.clearRetainingCapacity();
+    _ = w.direct_arena.reset(.retain_capacity);
+    const json = w.client.account_data.get("m.direct") orelse return;
+    const arena = w.direct_arena.allocator();
+    const by_user = std.json.parseFromSliceLeaky(std.json.ArrayHashMap([]const []const u8), arena, json, .{
+        .ignore_unknown_fields = true,
+        .allocate = .alloc_always,
+    }) catch |err| {
+        log.warn("m.direct does not read: {t}", .{err});
+        return;
+    };
+    for (by_user.map.values()) |rooms| {
+        for (rooms) |id| try w.direct.put(w.gpa, id, {});
+    }
+}
+
+fn addRoomUpdate(w: *Worker, batch: *Batch, change: matrix.Changes.Change) !void {
+    const arena = batch.arena();
+    const r = change.room;
+    const what = change.what;
+    const is_new = what.joined or what.invited;
+    var update: RoomUpdate = .{
+        .id = try batch.dupe(r.id),
+        .membership = switch (r.membership) {
+            .join => .join,
+            .invite => .invite,
+            .leave, .ban, .knock => .leave,
+        },
+        .is_reset = what.timeline_reset,
+    };
+    if (is_new or what.state or what.members) update.state = .{
+        .name = try arena.print("{f}", .{r}),
+        .topic = if (r.topic) |topic| try batch.dupe(topic) else null,
+        .encryption = if (r.encryption) |algorithm| try batch.dupe(algorithm) else null,
+        .is_direct = w.direct.contains(r.id),
+    };
+    if (is_new or what.members) {
+        var members: std.ArrayList(Room.Member) = .empty;
+        for (r.members.keys(), r.members.values()) |user_id, m| {
+            const membership: Room.Membership = switch (m.membership) {
+                .join => .join,
+                .invite => .invite,
+                .leave, .ban, .knock => continue,
+            };
+            const kept = try batch.dupe(user_id);
+            try members.append(arena, .{
+                .user_id = kept,
+                .display_name = if (m.display_name) |name| try batch.dupe(name) else kept,
+                .membership = membership,
+            });
+        }
+        update.members = members.items;
+    }
+    if (is_new or what.typing) {
+        const typing = try arena.alloc([]const u8, r.typing.items.len);
+        for (typing, r.typing.items) |*kept, user_id| kept.* = try batch.dupe(user_id);
+        update.typing = typing;
+    }
+    if (is_new or what.receipts) {
+        var receipts: std.ArrayList(RoomUpdate.Receipt) = .empty;
+        for (r.receipts.keys(), r.receipts.values()) |user_id, receipt| {
+            if (receipt.is_private) continue;
+            try receipts.append(arena, .{ .user_id = try batch.dupe(user_id), .event_id = try batch.dupe(receipt.event_id) });
+        }
+        update.receipts = receipts.items;
+    }
+    if (is_new or what.unread) update.unread = .{ .notifications = r.notification_count, .highlights = r.highlight_count };
+
+    // The newest `new_events` events the server sent, as matrix-sdk's
+    // `reevaluateSync` finds them: this client's own messages that wait
+    // for their echo stay behind them.
+    const timeline = &r.timeline;
+    var first = timeline.len();
+    var remaining = change.new_events;
+    while (first > 0 and remaining > 0) {
+        first -= 1;
+        if (timeline.get(first).send_state == .remote) remaining -= 1;
+    }
+    var happenings: std.ArrayList(Happening) = .empty;
+    for (first..timeline.len()) |i| {
+        const entry = timeline.get(i);
+        if (entry.send_state != .remote) continue;
+        if (try w.happeningOf(batch, r.id, entry)) |happening| try happenings.append(arena, happening);
+    }
+    update.happenings = happenings.items;
+    try batch.add(.{ .room = update });
+}
+
+// Events.
+
+/// The fields of message content that the app reads.
+const MessageContent = struct {
+    msgtype: ?[]const u8 = null,
+    body: ?[]const u8 = null,
+    @"m.new_content": ?struct { body: ?[]const u8 = null } = null,
+};
+
+/// The fields of a whole event that the app reads beside its content.
+const EventFields = struct {
+    redacts: ?[]const u8 = null,
+    content: ?struct { redacts: ?[]const u8 = null, membership: ?[]const u8 = null } = null,
+    unsigned: ?struct { prev_content: ?struct { membership: ?[]const u8 = null } = null } = null,
+};
+
+/// Reads `json` into `T` in the batch's arena, or null when it does not
+/// read as `T`. Every string is copied, so that it outlives the timeline.
+fn readJson(comptime T: type, batch: *Batch, json: []const u8) ?T {
+    return std.json.parseFromSliceLeaky(T, batch.arena(), json, .{
+        .ignore_unknown_fields = true,
+        .allocate = .alloc_always,
+    }) catch null;
+}
+
+/// What `entry` of the room `room_id` does to the room as the app shows it,
+/// or null for an event the app does not show.
+fn happeningOf(w: *Worker, batch: *Batch, room_id: []const u8, entry: matrix.room.Timeline.Entry) !?Happening {
+    const event_type = entry.type;
+    if (std.mem.eql(u8, event_type, "m.room.redaction")) {
+        const fields = readJson(EventFields, batch, entry.raw) orelse return null;
+        // Room version 11 moved `redacts` into the content.
+        const target = fields.redacts orelse redacts: {
+            const content = fields.content orelse return null;
+            break :redacts content.redacts orelse return null;
+        };
+        if (w.reactions.fetchRemove(target)) |removed| {
+            defer w.freeReaction(removed.key, removed.value);
+            const reaction = removed.value;
+            return .{ .unreaction = .{ .event_id = try batch.dupe(reaction.target), .key = try batch.dupe(reaction.key), .sender = try batch.dupe(reaction.sender) } };
+        }
+        return .{ .redaction = .{ .event_id = target } };
+    }
+    if (std.mem.eql(u8, event_type, "m.reaction")) {
+        if (entry.is_redacted or entry.relation.kind != .annotation) return null;
+        try w.rememberReaction(entry.id, room_id, entry.relation.event_id, entry.relation.key, entry.sender);
+        return .{ .reaction = .{ .event_id = try batch.dupe(entry.relation.event_id), .key = try batch.dupe(entry.relation.key), .sender = try batch.dupe(entry.sender) } };
+    }
+    var item: Room.Item = .{
+        .serial = 0,
+        .event_id = try batch.dupe(entry.id),
+        .sender = try batch.dupe(entry.sender),
+        .ts = entry.origin_server_ts,
+        .content = .redacted,
+    };
+    if (std.mem.eql(u8, event_type, "m.room.member")) {
+        if (entry.is_redacted) return null;
+        const fields = readJson(EventFields, batch, entry.raw) orelse return null;
+        const membership = (fields.content orelse return null).membership orelse return null;
+        const before: ?[]const u8 = if (fields.unsigned) |unsigned| if (unsigned.prev_content) |prev| prev.membership else null else null;
+        const change: @FieldType(Room.Content.MembershipChange, "change") = if (std.mem.eql(u8, membership, "join")) change: {
+            // A member who changed a name or picture joined before.
+            if (before != null and std.mem.eql(u8, before.?, "join")) return null;
+            break :change .joined;
+        } else if (std.mem.eql(u8, membership, "invite"))
+            .invited
+        else if (std.mem.eql(u8, membership, "leave") or std.mem.eql(u8, membership, "ban"))
+            .left
+        else
+            return null;
+        const target = entry.state_key orelse return null;
+        item.content = .{ .membership = .{
+            .change = change,
+            .target = if (std.mem.eql(u8, target, entry.sender)) null else try batch.dupe(target),
+        } };
+        return .{ .message = item };
+    }
+    switch (entry.encryption) {
+        .missing_session, .failed => {
+            item.content = .{ .notice = .{ .body = "This message is encrypted, and this device cannot read it." } };
+            return .{ .message = item };
+        },
+        .none, .decrypted => {},
+    }
+    if (!std.mem.eql(u8, event_type, "m.room.message")) return null;
+    if (entry.is_redacted) return .{ .message = item };
+    const content = readJson(MessageContent, batch, entry.content) orelse return null;
+    const body = content.body orelse return null;
+    switch (entry.relation.kind) {
+        .replace => {
+            const new_body = if (content.@"m.new_content") |new| new.body orelse body else body;
+            return .{ .edit = .{ .event_id = try batch.dupe(entry.relation.event_id), .body = new_body } };
+        },
+        .reply => {
+            item.reply_to = try batch.dupe(entry.relation.event_id);
+            item.content = .{ .text = .{ .body = stripReplyFallback(body) } };
+        },
+        .none, .annotation, .thread, .other => item.content = .{ .text = .{ .body = body } },
+    }
+    const msgtype = content.msgtype orelse "m.text";
+    if (std.mem.eql(u8, msgtype, "m.emote")) {
+        item.content = .{ .emote = item.content.text };
+    } else if (std.mem.eql(u8, msgtype, "m.notice")) {
+        item.content = .{ .notice = item.content.text };
+    }
+    // Any other msgtype shows its body, as the specification asks of a
+    // client that does not know it.
+    return .{ .message = item };
+}
+
+/// The body of a reply without the lines that quote the message it
+/// answers, which a reply of the specification before v1.13 begins with:
+/// lines that start with ">", then an empty line.
+fn stripReplyFallback(body: []const u8) []const u8 {
+    if (!std.mem.startsWith(u8, body, ">")) return body;
+    var rest = body;
+    while (std.mem.startsWith(u8, rest, ">")) {
+        const end = std.mem.findScalar(u8, rest, '\n') orelse return body;
+        rest = rest[end + 1 ..];
+    }
+    return std.mem.cutPrefix(u8, rest, "\n") orelse rest;
+}
+
+test stripReplyFallback {
+    try std.testing.expectEqualStrings("yes", stripReplyFallback("> <@bob:x> lunch?\n> soon\n\nyes"));
+    try std.testing.expectEqualStrings("> not a fallback", stripReplyFallback("> not a fallback"));
+    try std.testing.expectEqualStrings("plain", stripReplyFallback("plain"));
+}

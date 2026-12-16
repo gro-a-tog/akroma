@@ -258,6 +258,14 @@ pub fn prepend(room: *Room, arena: Allocator, older: []const Item) Allocator.Err
     room.touch();
 }
 
+/// Drops every item, as a sync that skipped events does: the server left a
+/// gap, and paging back fills it. `front` keeps its count, which only grows.
+pub fn reset(room: *Room) void {
+    room.items.clearRetainingCapacity();
+    room.has_more = true;
+    room.touch();
+}
+
 /// Sets where `user_id` has read to: the item with `event_id`. A receipt for
 /// an item the room does not hold moves nothing.
 pub fn setReceipt(room: *Room, arena: Allocator, user_id: []const u8, event_id: []const u8) Allocator.Error!void {

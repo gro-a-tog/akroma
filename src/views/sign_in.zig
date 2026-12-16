@@ -84,7 +84,7 @@ pub fn render(_: *@This(), ui: *Ui, props: Props) !void {
     ui.close(button);
     if (ui.wasClicked(button)) is_sent = true;
 
-    look.text(ui, "The demo homeserver signs in demo with the password demo.", look.classes.caption, .{ .width = .fill, .wrap = .words });
+    if (model.sign_in.hint) |hint| look.text(ui, hint, look.classes.caption, .{ .width = .fill, .wrap = .words });
 
     if (is_sent and !is_pending) try state.signIn(model);
 }

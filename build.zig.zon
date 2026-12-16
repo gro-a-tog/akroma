@@ -8,6 +8,9 @@
         // program takes them.
         .zui = .{ .path = "../zui" },
         .meniscus = .{ .path = "../meniscus" },
+        // matrix-sdk beside this repository, which takes the owner's olm
+        // from beside itself.
+        .matrix_sdk = .{ .path = "../matrix-sdk" },
     },
     .paths = .{
         "build.zig",

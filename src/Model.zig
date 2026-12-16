@@ -32,6 +32,9 @@ session: ?Session = null,
 /// Every room the user is in or is invited to, in the order they came.
 /// The model owns each.
 rooms: std.ArrayList(*Room) = .empty,
+/// The same rooms by id, so that a source finds the room a sync names
+/// without a search through every room.
+ids: std.hash_map.String(*Room) = .empty,
 /// The joined rooms, the newest activity first, which the room list
 /// shows. `sortRooms` keeps the order.
 joined: std.ArrayList(*Room) = .empty,
@@ -56,12 +59,17 @@ pub const Session = struct {
 pub const SignIn = struct {
     is_pending: bool = false,
     failure: ?Failure = null,
+    /// A line the form shows under its button, which the source chooses:
+    /// the demo says which account it signs in.
+    hint: ?[]const u8 = null,
 
     pub const Failure = enum {
         /// The homeserver refused the user and password, as `M_FORBIDDEN`.
         refused,
         /// Nothing answers at the homeserver's address.
         no_server,
+        /// The homeserver answered, but failed or asked the client to wait.
+        unavailable,
         /// The form left a field empty.
         missing,
 
@@ -70,6 +78,7 @@ pub const SignIn = struct {
             return switch (failure) {
                 .refused => "The homeserver refused this user and password.",
                 .no_server => "No homeserver answers at this address.",
+                .unavailable => "The homeserver cannot sign you in now. Try again later.",
                 .missing => "Fill in the homeserver, the user and the password.",
             };
         }
@@ -110,6 +119,7 @@ pub fn init(gpa: Allocator) Model {
 pub fn deinit(model: *Model) void {
     for (model.rooms.items) |r| model.gpa.destroy(r);
     model.rooms.deinit(model.gpa);
+    model.ids.deinit(model.gpa);
     model.joined.deinit(model.gpa);
     model.invites.deinit(model.gpa);
     model.requests.deinit(model.gpa);
@@ -143,10 +153,7 @@ pub fn room(model: *const Model, key: Room.Key) ?*Room {
 
 /// The room with `id`, or null.
 pub fn roomById(model: *const Model, id: []const u8) ?*Room {
-    for (model.rooms.items) |r| {
-        if (std.mem.eql(u8, r.id, id)) return r;
-    }
-    return null;
+    return model.ids.get(id);
 }
 
 /// The id of the user signed in, or an empty string.
@@ -161,10 +168,11 @@ pub fn userId(model: *const Model) []const u8 {
 pub fn requestSignIn(model: *Model, homeserver: []const u8, user: []const u8, password: []const u8) Allocator.Error!void {
     model.touch();
     if (homeserver.len == 0 or user.len == 0 or password.len == 0) {
-        model.sign_in = .{ .failure = .missing };
+        model.sign_in.failure = .missing;
         return;
     }
-    model.sign_in = .{ .is_pending = true };
+    model.sign_in.is_pending = true;
+    model.sign_in.failure = null;
     try model.queue(.{ .sign_in = .{ .homeserver = try model.keep(homeserver), .user = try model.keep(user), .password = try model.keep(password) } });
 }
 
@@ -285,13 +293,15 @@ pub fn takeRequests(model: *Model, buffer: *std.ArrayList(Request)) Allocator.Er
 /// Signs the user in, as `Client.login` does once the server agrees.
 pub fn finishSignIn(model: *Model, session: Session) void {
     model.session = session;
-    model.sign_in = .{};
+    model.sign_in.is_pending = false;
+    model.sign_in.failure = null;
     model.touch();
 }
 
 /// Says why the server refused to sign in.
 pub fn refuseSignIn(model: *Model, failure: SignIn.Failure) void {
-    model.sign_in = .{ .failure = failure };
+    model.sign_in.is_pending = false;
+    model.sign_in.failure = failure;
     model.touch();
 }
 
@@ -301,6 +311,7 @@ pub fn finishSignOut(model: *Model) void {
     model.rooms.clearRetainingCapacity();
     model.joined.clearRetainingCapacity();
     model.invites.clearRetainingCapacity();
+    model.ids.clearRetainingCapacity();
     model.session = null;
     model.touch();
 }
@@ -324,6 +335,7 @@ pub fn addRoom(model: *Model, new: NewRoom) Allocator.Error!*Room {
     try model.rooms.ensureUnusedCapacity(model.gpa, 1);
     try model.joined.ensureUnusedCapacity(model.gpa, 1);
     try model.invites.ensureUnusedCapacity(model.gpa, 1);
+    try model.ids.ensureUnusedCapacity(model.gpa, 1);
     const r = try model.gpa.create(Room);
     r.* = .{
         .key = @fromBackingInt(model.next_key),
@@ -338,6 +350,7 @@ pub fn addRoom(model: *Model, new: NewRoom) Allocator.Error!*Room {
     };
     model.next_key += 1;
     model.rooms.appendAssumeCapacity(r);
+    model.ids.putAssumeCapacity(r.id, r);
     switch (r.membership) {
         .join => model.joined.appendAssumeCapacity(r),
         .invite => model.invites.appendAssumeCapacity(r),
@@ -381,6 +394,7 @@ pub fn setMembership(model: *Model, r: *Room, membership: Room.Membership) Alloc
         .invite => try model.invites.append(model.gpa, r),
         .leave => {
             removeFrom(&model.rooms, r);
+            _ = model.ids.remove(r.id);
             model.gpa.destroy(r);
         },
     }
@@ -403,6 +417,15 @@ pub fn confirmSent(model: *Model, r: *Room, transaction_id: []const u8, event_id
     r.latest_ts = @max(r.latest_ts, ts);
     r.touchItem(index);
     model.sortRooms(r);
+}
+
+/// Says that the message that `r` sends as `transaction_id` could not be
+/// sent, as matrix-sdk's timeline marks it `failed`.
+pub fn failSent(model: *Model, r: *Room, transaction_id: []const u8) void {
+    const index = r.findItem(transaction_id) orelse return;
+    r.items.items[index].send_state = .failed;
+    r.touchItem(index);
+    model.touch();
 }
 
 const testing = std.testing;

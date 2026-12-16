@@ -18,12 +18,7 @@ pub fn build(b: *std.Build) void {
 
     // The icons of src/icons, which come from the Meniscus mockup's Lucide
     // set, turned into a module of `zui.icon.Icon` values.
-    const icons = b.createModule(.{
-        .root_source_file = convertIcons(b, zui_dependency, "src/icons"),
-        .target = target,
-        .optimize = optimize,
-        .imports = &.{.{ .name = "zui", .module = zui }},
-    });
+    const icons: @import("zui").Icons = .init(b, zui_dependency, "src/icons");
 
     // The app with no window system, which the tests take whole and the
     // program opens a window of.
@@ -34,7 +29,7 @@ pub fn build(b: *std.Build) void {
         .imports = &.{
             .{ .name = "zui", .module = zui },
             .{ .name = "meniscus", .module = meniscus },
-            .{ .name = "icons", .module = icons },
+            .{ .name = "icons", .module = icons.module },
         },
     });
 
@@ -75,68 +70,4 @@ pub fn build(b: *std.Build) void {
     lint.has_side_effects = true;
     lint.expectExitCode(0);
     b.step("lint", "Check the code against the conventions std follows").dependOn(&lint.step);
-}
-
-/// Converts each SVG file of `directory`, a path from the build root, to
-/// TinyVG and returns the Zig file of them, as zui's `build/icons.zig`
-/// does for its own icons: for each file `<name>.svg`, a `zui.icon.Icon`
-/// named `<name>` with each `-` made `_`.
-///
-/// zui offers no step that converts a dependent's icons: its option
-/// `icons-dir` reads from zui's own root. So the app builds zui's converter
-/// itself, from the same file and in the same way, and the gap is in
-/// `.audit/probes/app-frontend/zui-gaps.md`.
-fn convertIcons(b: *std.Build, zui_dependency: *std.Build.Dependency, directory: []const u8) std.Build.LazyPath {
-    const svg2tvg = b.dependency("svg2tvg", .{ .target = b.graph.host, .optimize = .safe });
-    const converter = b.addExecutable(.{
-        .name = "icon-converter",
-        .root_module = b.createModule(.{
-            .root_source_file = zui_dependency.path("build/icons.zig"),
-            .target = b.graph.host,
-            .optimize = .safe,
-            .imports = &.{.{ .name = "svg2tvg", .module = svg2tvg.module("svg2tvg") }},
-        }),
-        .use_llvm = false,
-    });
-
-    const write = b.addRunArtifact(converter);
-    write.setName(b.fmt("write the icons of {s}", .{directory}));
-    write.addArg("generate");
-    const zig_file = write.addOutputFileArg("icons.zig");
-    for (svgNames(b, directory)) |name| {
-        const convert = b.addRunArtifact(converter);
-        convert.setName(b.fmt("convert {s}/{s}", .{ directory, name }));
-        convert.addArg("convert");
-        convert.addFileArg(b.path(b.fmt("{s}/{s}", .{ directory, name })));
-        const stem = std.Io.Dir.path.stem(name);
-        // A converter warning fails the build: svg2tvg leaves out what it
-        // does not know, and the icon would look unlike its SVG.
-        convert.expectStdErrEqual("");
-        write.addArg(stem);
-        write.addFileArg(convert.addOutputFileArg(b.fmt("{s}.tvg", .{stem})));
-    }
-    write.expectStdErrEqual("");
-    return zig_file;
-}
-
-/// The names of the SVG files in `directory`, a path from the build root,
-/// sorted, so that the generated file is the same on every machine.
-fn svgNames(b: *std.Build, directory: []const u8) []const []const u8 {
-    b.dependOnDirectoryMetadata(b.path(directory));
-    const io = b.graph.io;
-    var dir = b.package.root.openDir(io, directory, .{ .iterate = true }) catch |err|
-        std.debug.panic("unable to open the icon directory {s}: {t}", .{ directory, err });
-    defer dir.close(io);
-    var names: std.ArrayList([]const u8) = .empty;
-    var it = dir.iterate();
-    while (it.next(io) catch |err| std.debug.panic("unable to list {s}: {t}", .{ directory, err })) |entry| {
-        if (entry.kind != .file or !std.mem.endsWith(u8, entry.name, ".svg")) continue;
-        names.append(b.allocator, b.graph.dupeString(entry.name)) catch @panic("OOM");
-    }
-    std.mem.sort([]const u8, names.items, {}, lessThan);
-    return names.items;
-}
-
-fn lessThan(_: void, a: []const u8, b: []const u8) bool {
-    return std.mem.lessThan(u8, a, b);
 }

@@ -8,12 +8,6 @@
         // program takes them.
         .zui = .{ .path = "../zui" },
         .meniscus = .{ .path = "../meniscus" },
-        // The SVG reader that turns the icons of src/icons into TinyVG at
-        // build time, the commit zui takes.
-        .svg2tvg = .{
-            .url = "git+https://github.com/gro-a-tog/svg2tvg#cf3eb4ebb8502c3b8cd55c0bfb20c27ed1af5798",
-            .hash = "svg2tvg-0.0.0-3iq7BWouBwDOJossaTIT5-dthEL6ecOFQnixl0LsTmbK",
-        },
     },
     .paths = .{
         "build.zig",

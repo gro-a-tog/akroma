@@ -25,8 +25,6 @@ pub const actions = struct {
     /// Opens the menu of the message that has the focus.
     pub const message_menu: Action = .named("chat.message_menu");
     pub const show_keys: Action = .named("chat.show_keys");
-    /// Sends the sign-in form, from its password.
-    pub const sign_in: Action = .named("chat.sign_in");
 };
 
 /// Shows a room: the one at `place` in the list, from 0, or the one with
@@ -61,10 +59,6 @@ pub const keymap = zui.input.default_keymap ++ zui.field.keymap ++ zui.field.are
     .{ "escape", actions.cancel_draft, "composer" },
     .{ "shift+f10", actions.message_menu, "message" },
     .{ "enter", actions.message_menu, "message" },
-    // The password entry types a space, as zui's fields do, and sends the
-    // form with Enter.
-    .{ "space", .none, "password" },
-    .{ "enter", actions.sign_in, "password" },
     .{ "escape", zui.input.actions.dismiss, "menu" },
     .{ "down", zui.input.actions.focus_next, "menu" },
     .{ "up", zui.input.actions.focus_prev, "menu" },

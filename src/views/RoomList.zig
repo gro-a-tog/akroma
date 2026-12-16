@@ -163,7 +163,6 @@ fn filterField(ui: *Ui, model: *Model, state: *State) !void {
         .text = &state.filter.bytes,
         .gpa = state.gpa,
         .placeholder = "Find a room  (Ctrl+K)",
-        .look = look.fieldLook(ui),
         .classes = look.classes.field,
     });
     if (result.changed) state.touch();
@@ -172,12 +171,9 @@ fn filterField(ui: *Ui, model: *Model, state: *State) !void {
         const rooms = if (state.isFiltering()) state.matches.items else model.joined.items;
         if (rooms.len != 0) ui.dispatchAction(keys.JumpToRoom{ .key = rooms[0].key });
     }
-    // The field's box is the first element it declares, which the app
-    // takes to give it the focus, as zui hands no field's node back.
-    const field_node = look.firstInside(row);
     if (state.focus == .filter) ui.runNextFrame(.named("focus-filter"));
     if (ui.isDue(.named("focus-filter"))) {
-        ui.focus(field_node);
+        ui.focus(result.node);
         state.focus = .none;
     }
     if (state.filter.bytes.items.len != 0) {

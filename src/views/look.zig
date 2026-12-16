@@ -92,25 +92,6 @@ pub fn spacingOf(language: ?[]const u8) ?*const zui.style.TextSpacing {
 
 const languages = [_][]const u8{ "ja", "zh-Hans", "zh-Hant", "ko" };
 
-/// The look of a text field whose box the sheet paints with `.field`: zui
-/// paints no box of its own, and the text takes the ink of the scheme.
-pub fn fieldLook(ui: *Ui) zui.field.Look {
-    const is_dark = ui.preferences().color_scheme == .dark;
-    const ink: zui.geometry.Color = if (is_dark) .rgb(0xe8edf2) else .rgb(0x2e3436);
-    return .{
-        .size = 14,
-        .color = ink,
-        .placeholder = if (is_dark) .rgb(0x8a96a3) else .rgb(0x84898b),
-        .background = .transparent,
-        .border = .transparent,
-        .focus_border = .transparent,
-        .radius = 11,
-        .padding = .symmetric(10, 7),
-        .selection = if (is_dark) .rgb(0x2b4a70) else .rgb(0xcfe0f5),
-        .caret = ink,
-    };
-}
-
 /// A tool: a button with no face until the pointer is on it, holding an
 /// icon, its name, or both, as `shows` says. A tool reads its name to a
 /// screen reader, and one that shows only its icon tells it in a tooltip.
@@ -140,14 +121,6 @@ pub fn print(ui: *Ui, comptime format: []const u8, args: anytype, text_classes: 
     const node = ui.open(.{ .classes = text_classes, .width = look.width });
     defer ui.close(node);
     ui.print(format, args, look);
-}
-
-/// The element declared first inside `node`. A text field's box is the
-/// first element the field declares, and zui hands back no node of it, so
-/// a view that wraps the field in `node` takes its box from here to give it
-/// the focus (`.audit/probes/app-frontend/zui-gaps.md`).
-pub fn firstInside(node: Ui.Node) Ui.Node {
-    return @fromBackingInt(@backingInt(node) + 1);
 }
 
 pub const classes = struct {

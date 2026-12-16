@@ -58,15 +58,13 @@ pub fn render(composer: *Composer, ui: *Ui, props: Props) !void {
         .text = &state.draft.bytes,
         .gpa = state.gpa,
         .placeholder = std.mem.print(&buffer, "Message {s}", .{props.name}) catch "Message",
-        .look = look.fieldLook(ui),
         .classes = look.classes.field,
         .name = "Message",
         .rows = .{ .least = 1, .most = 6 },
     });
-    const draft_node = look.firstInside(row);
     if (props.wants_focus) ui.runNextFrame(.named("focus"));
     if (ui.isDue(.named("focus"))) {
-        ui.focus(draft_node);
+        ui.focus(result.node);
         state.focus = .none;
     }
 
@@ -78,7 +76,7 @@ pub fn render(composer: *Composer, ui: *Ui, props: Props) !void {
 
     if (result.submitted or ui.wasClicked(send)) {
         try state.sendDraft(props.model, r);
-        ui.focus(draft_node);
+        ui.focus(result.node);
     }
     const is_typing = std.mem.trim(u8, state.draft.bytes.items, " \n").len != 0 and props.editing == null;
     if (is_typing != composer.is_typing) {

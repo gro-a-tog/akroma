@@ -63,10 +63,6 @@
   box-shadow: var(--glass-shadow);
 }
 
-.caret {
-  background-color: var(--ink-strong);
-}
-
 /* The room list. */
 .section {
   padding: 0 var(--space-8);

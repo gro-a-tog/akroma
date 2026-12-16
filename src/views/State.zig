@@ -30,7 +30,9 @@ is_keys_shown: bool = false,
 /// The sign-in form.
 homeserver: Text = .{},
 user: Text = .{},
-password: std.ArrayList(u8) = .empty,
+/// The password, whose bytes the field zeroes as an edit lets them go, and
+/// `deinit` zeroes before it frees them.
+password: Text = .{},
 /// The text of the room list's filter, and the joined rooms whose names
 /// hold it, which the list fills as it renders.
 filter: Text = .{},
@@ -82,7 +84,7 @@ pub fn deinit(state: *State) void {
     state.homeserver.deinit(state.gpa);
     state.user.deinit(state.gpa);
     // The password leaves no copy behind in the memory it frees.
-    @memset(state.password.items, 0);
+    @memset(state.password.bytes.items, 0);
     state.password.deinit(state.gpa);
     state.filter.deinit(state.gpa);
     state.matches.deinit(state.gpa);
@@ -161,7 +163,7 @@ pub fn sendDraft(state: *State, model: *Model, r: *Room) Allocator.Error!void {
 pub fn signIn(state: *State, model: *Model) Allocator.Error!void {
     const homeserver = std.mem.trim(u8, state.homeserver.bytes.items, " ");
     const user = std.mem.trim(u8, state.user.bytes.items, " ");
-    try model.requestSignIn(homeserver, user, state.password.items);
+    try model.requestSignIn(homeserver, user, state.password.bytes.items);
     state.touch();
 }
 

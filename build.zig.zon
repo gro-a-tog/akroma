@@ -1,0 +1,23 @@
+.{
+    .name = .akroma,
+    .version = "0.0.0",
+    .fingerprint = 0xf4d39b2e72f47592, // Changing this has security and trust implications.
+    .minimum_zig_version = "0.18.0-dev.1829+2d368e17e",
+    .dependencies = .{
+        // zui and the Meniscus sheets beside this repository, taken as any
+        // program takes them.
+        .zui = .{ .path = "../zui" },
+        .meniscus = .{ .path = "../meniscus" },
+        // The SVG reader that turns the icons of src/icons into TinyVG at
+        // build time, the commit zui takes.
+        .svg2tvg = .{
+            .url = "git+https://github.com/gro-a-tog/svg2tvg#cf3eb4ebb8502c3b8cd55c0bfb20c27ed1af5798",
+            .hash = "svg2tvg-0.0.0-3iq7BWouBwDOJossaTIT5-dthEL6ecOFQnixl0LsTmbK",
+        },
+    },
+    .paths = .{
+        "build.zig",
+        "build.zig.zon",
+        "src",
+    },
+}

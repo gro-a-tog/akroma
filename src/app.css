@@ -1,0 +1,295 @@
+/* akroma's sheet: the Meniscus sheets, and the app's own layout over
+   them. Glass is the frame that is rarely looked at (the list, the header,
+   the members), paper is where the work is (the timeline and the
+   composer), frost floats (menus), and the droplet is the one thing to do
+   (Sign in, Send). Every color is a Meniscus token, so the dark proposal
+   and the solid fallbacks follow. */
+
+@import "meniscus/meniscus.css";
+
+/* The window. */
+.shell {
+  border-radius: 0;
+}
+
+.sidebar {
+  width: 320px;
+  flex-shrink: 0;
+}
+
+.room-pane {
+  flex-grow: 1;
+}
+
+.members-pane {
+  width: 280px;
+  flex-shrink: 0;
+}
+
+/* The room's header has a way back only where the list is hidden. */
+.back {
+  display: none;
+}
+
+/* A narrow window shows one pane at a time: the list, or the room, or its
+   members, with a way back from the room to the list. */
+@media (width < 760px) {
+  .sidebar,
+  .members-pane {
+    width: auto;
+    flex-grow: 1;
+  }
+
+  .shell.has-room .sidebar {
+    display: none;
+  }
+
+  .shell.no-room .room-pane {
+    display: none;
+  }
+
+  .shell.has-members .room-pane {
+    display: none;
+  }
+
+  .back {
+    display: flex;
+  }
+}
+
+/* The sign-in card. */
+.sign-in {
+  border-radius: var(--radius-container);
+  box-shadow: var(--glass-shadow);
+}
+
+.caret {
+  background-color: var(--ink-strong);
+}
+
+/* The room list. */
+.section {
+  padding: 0 var(--space-8);
+}
+
+.room-row.unread {
+  color: var(--ink-strong);
+}
+
+.invite-row {
+  border-radius: var(--radius-chip);
+  background-color: var(--wash);
+}
+
+.droplet.small {
+  min-height: 26px;
+  padding: 3px 10px;
+  font-size: var(--type-small);
+}
+
+/* The room. */
+.paper-room {
+  background-color: var(--paper);
+}
+
+.room-header {
+  border-radius: 0;
+}
+
+.chip.encrypted {
+  cursor: default;
+  color: var(--success);
+}
+
+.timeline {
+  background-color: var(--paper);
+}
+
+.day-line {
+  background-color: var(--line);
+}
+
+.message {
+  border-radius: var(--radius-button);
+  color: var(--ink);
+}
+
+.message:hover {
+  background-color: var(--current-line);
+}
+
+.message:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: -2px;
+}
+
+.message.replying,
+.message.editing {
+  background-color: var(--wash);
+}
+
+/* The message's tool shows while the pointer or the focus is on it. */
+.message .more {
+  opacity: 0;
+}
+
+.message:hover .more,
+.message:focus-within .more {
+  opacity: 1;
+}
+
+.sender {
+  font-weight: var(--weight-control);
+}
+
+.sender.tint-0 { color: #2a6bbf; }
+.sender.tint-1 { color: #1b7f91; }
+.sender.tint-2 { color: #1f6d55; }
+.sender.tint-3 { color: #9a6a00; }
+.sender.tint-4 { color: #b8431f; }
+.sender.tint-5 { color: #b33d66; }
+.sender.tint-6 { color: #7046a8; }
+.sender.tint-7 { color: #55677a; }
+
+@media (prefers-color-scheme: dark) {
+  .sender.tint-0 { color: #7fb0f0; }
+  .sender.tint-1 { color: #6cc5d6; }
+  .sender.tint-2 { color: #6fcca5; }
+  .sender.tint-3 { color: #e8b84d; }
+  .sender.tint-4 { color: #f2906f; }
+  .sender.tint-5 { color: #f08cb0; }
+  .sender.tint-6 { color: #b99af0; }
+  .sender.tint-7 { color: #a7b6c6; }
+}
+
+/* A long word, such as a web address or a German compound, breaks
+   anywhere rather than run past the message. */
+.body {
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
+
+.emote {
+  font-style: italic;
+}
+
+.link {
+  color: var(--accent-ink);
+  cursor: pointer;
+}
+
+.deleted {
+  font-style: italic;
+}
+
+.quote {
+  border-left: 3px solid var(--accent);
+  border-radius: 4px;
+  background-color: var(--well);
+}
+
+.picture {
+  border-radius: 12px;
+  box-shadow: var(--shadow);
+}
+
+.chip.reaction {
+  gap: var(--space-4);
+}
+
+/* The pill that says older messages are on their way, on frost. It has
+   one shadow, where Meniscus gives frost two, and no hover look: zui
+   panics at scene.zig:4026 on an element with a look and two outer
+   shadows in a positioned tape (.audit/probes/app-frontend/zui-gaps.md). */
+.loading-pill {
+  padding: 3px 12px;
+  border-radius: 999px;
+  background-color: var(--frost-color);
+  box-shadow: 0 3px 10px #00000026;
+  font-size: var(--type-caption);
+}
+
+/* The composer, on paper, under a line. */
+.composer {
+  background-color: var(--paper);
+  border-top: 1px solid var(--line);
+}
+
+.banner {
+  border-radius: var(--radius-field);
+  background-color: var(--wash);
+}
+
+.droplet.send {
+  min-height: var(--target);
+}
+
+/* The members. */
+.chip.role {
+  cursor: default;
+}
+
+/* zui's question dialog, as Meniscus draws one (§7): paper over the scrim,
+   with its answers as droplets. zui's own look of it is of the user agent
+   origin, which these rules win over. */
+.zui-dialog-backdrop {
+  background-color: var(--scrim);
+}
+
+.zui-dialog {
+  background-color: var(--paper);
+  color: var(--ink);
+  border-color: transparent;
+  border-radius: var(--radius-container);
+  box-shadow: var(--glass-shadow);
+  padding: 22px;
+  gap: 8px;
+}
+
+.zui-dialog-message {
+  font-size: var(--type-title);
+  font-weight: 600;
+  color: var(--ink-strong);
+}
+
+.zui-dialog-detail {
+  font-size: var(--type-body);
+  color: var(--ink-secondary);
+}
+
+.zui-dialog-answers {
+  gap: 8px;
+  margin-top: 10px;
+}
+
+.zui-dialog-answer {
+  min-height: 30px;
+  padding: 5px 14px;
+  border-color: transparent;
+  border-radius: var(--radius-button);
+  font-weight: var(--weight-control);
+  color: var(--ink);
+  background-color: color-mix(in srgb, var(--ink) 8%, var(--paper));
+}
+
+.zui-dialog-answer:hover {
+  background-color: color-mix(in srgb, var(--ink) 14%, var(--paper));
+  border-color: transparent;
+}
+
+.zui-dialog-answer:state(default) {
+  color: var(--accent-ink);
+  background-color: var(--droplet-tone);
+  border-color: transparent;
+}
+
+.zui-dialog-answer:state(destructive) {
+  color: var(--danger-ink);
+  background-color: var(--danger-tone);
+  border-color: transparent;
+}
+
+.zui-dialog-answer:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 3px;
+}

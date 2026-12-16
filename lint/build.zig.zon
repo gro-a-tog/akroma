@@ -1,0 +1,17 @@
+.{
+    .name = .lint,
+    .version = "0.0.0",
+    .fingerprint = 0xbba494041574a68e, // Changing this has security and trust implications.
+    .minimum_zig_version = "0.18.0-dev.1829+2d368e17e",
+    .dependencies = .{
+        // The commit of the forge's zlinter that zui's lint package takes.
+        .zlinter = .{
+            .url = "git+https://github.com/gro-a-tog/zlinter#5e32708fac348ed526a93b6b81065af33f92d65f",
+            .hash = "zlinter-0.0.1-OjQ08W5rFgBOPLYn0RrtxTi0dU-qsSFK8KTBMQ1LTcFL",
+        },
+    },
+    .paths = .{
+        "build.zig",
+        "build.zig.zon",
+    },
+}

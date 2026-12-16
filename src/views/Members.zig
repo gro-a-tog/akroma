@@ -1,0 +1,77 @@
+//! The members of the room shown: the admins, then the moderators, then
+//! everyone else, each with their avatar, name, user id and role, in a
+//! virtual list of rows of one height.
+
+const Members = @This();
+
+const zui = @import("zui");
+const icons = @import("icons");
+const Ui = zui.Ui;
+const Room = @import("../Room.zig");
+const keys = @import("keys.zig");
+const look = @import("look.zig");
+
+/// The members in the order they show, by their places in the room's
+/// list, which the body sorts when the room changes.
+order: [max_sorted]u16 = undefined,
+
+pub const Props = struct { room: *Room, revision: u64 };
+
+/// How many members the panel sorts. Past them, members show in the
+/// order the room keeps them.
+const max_sorted = 1024;
+const row_height = 48;
+
+pub fn render(members: *Members, ui: *Ui, props: Props) !void {
+    const r = props.room;
+    const all = r.members.items;
+    const column = ui.open(.{ .width = .fill, .height = .fill, .gap = 8, .padding = .{ .left = 10, .right = 10, .top = 12, .bottom = 6 } });
+    defer ui.close(column);
+    {
+        const head = ui.open(.{ .direction = .row, .width = .fill, .align_cross = .center, .gap = 8, .padding = .symmetric(4, 0) });
+        defer ui.close(head);
+        const words = ui.open(.{ .width = .fill });
+        look.text(ui, "Members", look.classes.title, .{});
+        look.print(ui, "{d} joined, {d} invited", .{ r.joined_member_count, r.invited_member_count }, look.classes.caption, .{});
+        ui.close(words);
+        const close = look.tool(ui, .named("close"), icons.x, "Hide the members (Ctrl+I)", .icon, look.classes.tool_icon);
+        if (ui.wasClicked(close)) ui.dispatchAction(keys.actions.toggle_members);
+    }
+
+    const sorted = @min(all.len, max_sorted);
+    var count: usize = 0;
+    // Three passes over the members, one for each rank, keep each rank in
+    // the room's order with no sort and no allocation.
+    for ([_]i32{ 100, 50, 0 }, 0..) |least, rank| {
+        for (all[0..sorted], 0..) |member, i| {
+            const level = member.power_level;
+            const is_rank = switch (rank) {
+                0 => level >= least,
+                1 => level >= least and level < 100,
+                else => level < 50,
+            };
+            if (!is_rank) continue;
+            members.order[count] = @intCast(i);
+            count += 1;
+        }
+    }
+
+    const rows = ui.scrollList(.named("rows"), .{ .count = all.len, .row_height = row_height, .box = .{ .width = .fill, .height = .fill, .key_context = .named("rooms") } });
+    for (rows.first..rows.end) |row| {
+        const member = all[if (row < sorted) members.order[row] else row];
+        const line = ui.open(.{ .id = .index(row), .direction = .row, .width = .fill, .height = .{ .fixed = row_height }, .align_cross = .center, .gap = 10, .focusable = true, .classes = comptime &.{ .named("row"), .named("member") } });
+        defer ui.close(line);
+        look.avatar(ui, .named("avatar"), member.display_name, member.user_id, member.avatar, 32);
+        const names = ui.open(.{ .width = .fill, .gap = 0 });
+        look.text(ui, member.display_name, &.{}, .{ .overflow = .ellipsis, .max_lines = 1, .width = .fill });
+        look.text(ui, member.user_id, look.classes.caption, .{ .overflow = .ellipsis, .max_lines = 1, .width = .fill });
+        ui.close(names);
+        if (member.membership == .invite) {
+            look.text(ui, "Invited", comptime &.{ .named("chip"), .named("role") }, .{});
+        } else if (member.role()) |role| {
+            look.text(ui, role, comptime &.{ .named("chip"), .named("role") }, .{});
+        }
+        ui.describe(line, .{ .role = .list_item, .name = member.display_name });
+    }
+    ui.close(rows.node);
+}

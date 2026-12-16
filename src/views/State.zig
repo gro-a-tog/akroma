@@ -1,0 +1,214 @@
+//! What the views keep between frames that is not the model's: the forms'
+//! text, the room shown, the filter of the room list, the draft and what
+//! it replies to or edits, and whether the members show.
+//!
+//! The program owns it beside the model and hands both to the root view,
+//! as zui's `examples/composer.zig` hands its `Room`, which holds a draft
+//! and its `zui.edit.Field`. A view changes it in an event pass through
+//! the calls below, each of which moves `revision`, so that the views that
+//! read it run again.
+
+const State = @This();
+
+const std = @import("std");
+const Allocator = std.mem.Allocator;
+const zui = @import("zui");
+const Model = @import("../Model.zig");
+const Room = Model.Room;
+
+gpa: Allocator,
+revision: u64 = 0,
+/// The wall clock, in milliseconds since the epoch, to the minute, which
+/// the program sets so that the times of today read "Today".
+now_ms: i64 = 0,
+/// The room shown, or null for none.
+shown: ?Room.Key = null,
+/// Whether the members of the room shown show beside it.
+is_members_shown: bool = false,
+/// Whether the list of keys shows.
+is_keys_shown: bool = false,
+/// The sign-in form.
+homeserver: Text = .{},
+user: Text = .{},
+password: std.ArrayList(u8) = .empty,
+/// The text of the room list's filter, and the joined rooms whose names
+/// hold it, which the list fills as it renders.
+filter: Text = .{},
+matches: std.ArrayList(*Room) = .empty,
+/// The draft of the composer, and the message it replies to or edits, by
+/// event id.
+draft: Text = .{},
+reply_to: ?[]const u8 = null,
+editing: ?[]const u8 = null,
+/// The room whose draft it is, so that another room starts empty.
+draft_room: ?Room.Key = null,
+/// An element that should take the focus at the next frame, which only
+/// the view that declares it can give it.
+focus: Focus = .none,
+
+/// A field's text and its caret, as `zui.Ui.textField` takes them.
+pub const Text = struct {
+    bytes: std.ArrayList(u8) = .empty,
+    field: zui.edit.Field = .{},
+
+    /// Empties the text and puts the caret at its start.
+    pub fn clear(text: *Text) void {
+        text.bytes.clearRetainingCapacity();
+        text.field = .{};
+    }
+
+    /// Replaces the text with `bytes`, with the caret at its end.
+    pub fn set(text: *Text, gpa: Allocator, bytes: []const u8) Allocator.Error!void {
+        text.bytes.clearRetainingCapacity();
+        try text.bytes.appendSlice(gpa, bytes);
+        text.field = .{ .caret = bytes.len, .anchor = bytes.len };
+    }
+
+    fn deinit(text: *Text, gpa: Allocator) void {
+        text.bytes.deinit(gpa);
+    }
+};
+
+pub const Focus = enum { none, filter, composer };
+
+pub fn init(gpa: Allocator) Allocator.Error!State {
+    var state: State = .{ .gpa = gpa };
+    errdefer state.deinit();
+    try state.homeserver.set(gpa, "example.org");
+    return state;
+}
+
+pub fn deinit(state: *State) void {
+    state.homeserver.deinit(state.gpa);
+    state.user.deinit(state.gpa);
+    // The password leaves no copy behind in the memory it frees.
+    @memset(state.password.items, 0);
+    state.password.deinit(state.gpa);
+    state.filter.deinit(state.gpa);
+    state.matches.deinit(state.gpa);
+    state.draft.deinit(state.gpa);
+    state.* = undefined;
+}
+
+/// Marks the state changed, so that the views that read it run again.
+pub fn touch(state: *State) void {
+    state.revision +%= 1;
+}
+
+/// Shows `r`, and starts its draft empty when it is another room's.
+pub fn show(state: *State, r: *const Room) void {
+    if (state.shown == r.key) return;
+    state.shown = r.key;
+    state.draft.clear();
+    state.cancelDraft();
+    state.focus = .composer;
+    state.touch();
+}
+
+/// Shows no room: the narrow window goes back to the list.
+pub fn showList(state: *State) void {
+    state.shown = null;
+    state.is_members_shown = false;
+    state.touch();
+}
+
+pub fn toggleMembers(state: *State) void {
+    state.is_members_shown = !state.is_members_shown;
+    state.touch();
+}
+
+/// Makes the draft a reply to the message with `event_id`.
+pub fn replyTo(state: *State, event_id: []const u8) void {
+    if (state.editing != null) state.draft.clear();
+    state.editing = null;
+    state.reply_to = event_id;
+    state.focus = .composer;
+    state.touch();
+}
+
+/// Puts the text of the message with `event_id` in the draft to edit it.
+pub fn startEdit(state: *State, event_id: []const u8, body: []const u8) Allocator.Error!void {
+    state.reply_to = null;
+    state.editing = event_id;
+    try state.draft.set(state.gpa, body);
+    state.focus = .composer;
+    state.touch();
+}
+
+/// Drops the reply or the edit and empties the draft.
+pub fn cancelDraft(state: *State) void {
+    if (state.editing != null) state.draft.clear();
+    state.reply_to = null;
+    state.editing = null;
+    state.touch();
+}
+
+/// Sends the draft to `r`, or puts it in place of the message it edits,
+/// and empties the composer. A draft of nothing sends nothing.
+pub fn sendDraft(state: *State, model: *Model, r: *Room) Allocator.Error!void {
+    if (state.editing) |event_id| {
+        if (r.findItem(event_id)) |index| try model.editText(r, index, state.draft.bytes.items);
+    } else {
+        try model.sendText(r, state.draft.bytes.items, state.reply_to);
+    }
+    state.draft.clear();
+    state.reply_to = null;
+    state.editing = null;
+    state.touch();
+}
+
+/// Asks the model to sign in with the form's fields.
+pub fn signIn(state: *State, model: *Model) Allocator.Error!void {
+    const homeserver = std.mem.trim(u8, state.homeserver.bytes.items, " ");
+    const user = std.mem.trim(u8, state.user.bytes.items, " ");
+    try model.requestSignIn(homeserver, user, state.password.items);
+    state.touch();
+}
+
+/// Fills `matches` with the joined rooms of `model` whose names hold the
+/// filter, ignoring the case of ASCII letters, in the list's order. Its
+/// cost grows with the rooms, so the list calls it only while a filter is
+/// typed.
+pub fn filterRooms(state: *State, model: *const Model) Allocator.Error!void {
+    state.matches.clearRetainingCapacity();
+    const needle = std.mem.trim(u8, state.filter.bytes.items, " ");
+    for (model.joined.items) |r| {
+        if (std.ascii.findIgnoreCase(r.name, needle) != null) try state.matches.append(state.gpa, r);
+    }
+}
+
+/// Whether the room list shows only the rooms that match a filter.
+pub fn isFiltering(state: *const State) bool {
+    return std.mem.trim(u8, state.filter.bytes.items, " ").len != 0;
+}
+
+const testing = std.testing;
+
+test "the filter keeps the rooms whose names hold it, whatever the case" {
+    var model: Model = .init(testing.allocator);
+    defer model.deinit();
+    var state: State = try .init(testing.allocator);
+    defer state.deinit();
+    _ = try model.addRoom(.{ .id = "!a:example.org", .name = "Zig Club" });
+    _ = try model.addRoom(.{ .id = "!b:example.org", .name = "Coffee" });
+    _ = try model.addRoom(.{ .id = "!c:example.org", .name = "東京 Meetup" });
+    try state.filter.set(testing.allocator, "zig");
+    try state.filterRooms(&model);
+    try testing.expectEqual(1, state.matches.items.len);
+    try testing.expectEqualStrings("Zig Club", state.matches.items[0].name);
+    try state.filter.set(testing.allocator, "東京");
+    try state.filterRooms(&model);
+    try testing.expectEqualStrings("東京 Meetup", state.matches.items[0].name);
+}
+
+test "an edit takes the message's text into the draft, and a cancel empties it" {
+    var state: State = try .init(testing.allocator);
+    defer state.deinit();
+    try state.startEdit("$1", "hello");
+    try testing.expectEqualStrings("hello", state.draft.bytes.items);
+    state.replyTo("$2");
+    try testing.expectEqual(0, state.draft.bytes.items.len);
+    try testing.expectEqualStrings("$2", state.reply_to.?);
+    state.cancelDraft();
+    try testing.expectEqual(null, state.reply_to);
+}

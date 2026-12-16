@@ -1,0 +1,408 @@
+//! A room as the app shows it: its state, its members, who is typing, where
+//! each member has read to, its unread counts, and its timeline of messages
+//! with their relations folded in, oldest first.
+//!
+//! The fields follow matrix-sdk's `Room` (`src/Room.zig` there) and its
+//! timeline (`src/room/Timeline.zig`), so that a source built on matrix-sdk
+//! fills them from a sync's changes. Where matrix-sdk keeps raw events, a
+//! room here keeps them read: an edit (`m.replace`) changes the body of the
+//! message it edits, a reaction (`m.annotation`) counts under its message,
+//! a reply (`m.in_reply_to`) names the message it quotes, and a redaction
+//! empties its message.
+//!
+//! The model owns every room. Only the calls of `Model` and of a room
+//! change one, and each change moves `revision`, which a view hands to the
+//! views under it so that they run again only when what they show changed.
+//! Every string and picture a room keeps lives in the model's arena.
+
+const Room = @This();
+
+const std = @import("std");
+const Allocator = std.mem.Allocator;
+
+/// Names a room for as long as the program runs, so that a view or an
+/// action can name it while rooms come and go and the list reorders.
+pub const Key = enum(u32) { _ };
+
+key: Key,
+/// The room's id, such as `!abc:example.org`.
+id: []const u8,
+membership: Membership = .join,
+/// The name the room shows: `m.room.name`, or the names of the other
+/// members for a room with none, as matrix-sdk's heroes give them.
+name: []const u8,
+/// `m.room.topic`
+topic: ?[]const u8 = null,
+/// `m.room.avatar`, decoded.
+avatar: ?Picture = null,
+/// Whether the room is a direct chat (`m.direct` of the account data).
+is_direct: bool = false,
+/// The algorithm of `m.room.encryption`, null while the room is not
+/// encrypted.
+encryption: ?[]const u8 = null,
+members: std.ArrayList(Member) = .empty,
+joined_member_count: u32 = 0,
+invited_member_count: u32 = 0,
+/// The server's unread counts, from the sync's `unread_notifications`.
+notification_count: u32 = 0,
+highlight_count: u32 = 0,
+/// The users typing now, by user id.
+typing: std.ArrayList([]const u8) = .empty,
+/// Who invited the user, for an invite.
+inviter: ?[]const u8 = null,
+/// The messages the app holds, oldest first.
+items: std.ArrayList(Item) = .empty,
+/// How many messages were put in front of the first one since the room
+/// came, by paging back. A timeline that shows the room compares it with
+/// the count it last showed to keep its place.
+front: u32 = 0,
+/// Whether the server holds messages before the first one here.
+has_more: bool = true,
+/// Whether a page of older messages is on its way.
+is_paginating: bool = false,
+/// The time of the newest message, in milliseconds since the epoch, which
+/// orders the room list.
+latest_ts: i64 = 0,
+/// Moves with every change of the room.
+revision: u64 = 0,
+/// The serial the next message takes.
+next_serial: u64 = 0,
+
+pub const Membership = enum(u8) { join, invite, leave };
+
+/// One member: who it is and how far it may act, from `m.room.member` and
+/// `m.room.power_levels`.
+pub const Member = struct {
+    user_id: []const u8,
+    display_name: []const u8,
+    avatar: ?Picture = null,
+    power_level: i32 = 0,
+    membership: Membership = .join,
+
+    /// What the members panel says beside the name.
+    pub fn role(m: Member) ?[]const u8 {
+        if (m.power_level >= 100) return "Admin";
+        if (m.power_level >= 50) return "Moderator";
+        return null;
+    }
+};
+
+/// A decoded picture's file, which a view hands to `zui.Ui.image`, and its
+/// size, so that a view lays it out before it decodes.
+pub const Picture = struct {
+    bytes: []const u8,
+    width: u32,
+    height: u32,
+};
+
+/// How far this client's own message has come, as matrix-sdk's
+/// `Timeline.SendState` says.
+pub const SendState = enum(u8) {
+    /// The event came from the server.
+    remote,
+    /// The client is sending it.
+    sending,
+    /// The server accepted it, and its echo has not come yet.
+    sent,
+    /// The server refused it, or it could not be sent.
+    failed,
+};
+
+/// One message of the timeline, with its relations folded in.
+pub const Item = struct {
+    /// Tells the item from every other of its room for as long as the room
+    /// lives, whatever moves in front of it, so that a view of it keeps its
+    /// identity.
+    serial: u64,
+    /// The event's id, or the transaction id while it is being sent.
+    event_id: []const u8,
+    sender: []const u8,
+    /// `origin_server_ts`, in milliseconds since the epoch.
+    ts: i64,
+    content: Content,
+    /// The event a reply quotes (`m.in_reply_to`).
+    reply_to: ?[]const u8 = null,
+    /// Whether an `m.replace` changed it.
+    is_edited: bool = false,
+    reactions: std.ArrayList(Reaction) = .empty,
+    /// The users whose latest read receipt is this message.
+    readers: std.ArrayList([]const u8) = .empty,
+    send_state: SendState = .remote,
+    /// Whether it was the oldest item the room held when a page of older
+    /// ones came in front of it. A message after the page goes on no group
+    /// of the page's, so that its row keeps the height it had.
+    is_page_start: bool = false,
+    /// Moves with every change of the item.
+    revision: u64 = 0,
+
+    /// The text of the item, or null for one with none.
+    pub fn body(item: Item) ?[]const u8 {
+        return switch (item.content) {
+            .text, .emote, .notice => |text| text.body,
+            .image => |image| image.caption,
+            .membership, .redacted => null,
+        };
+    }
+
+    /// Whether the item is a message a person wrote, which groups with its
+    /// neighbours and has a menu.
+    pub fn isMessage(item: Item) bool {
+        return switch (item.content) {
+            .text, .emote, .notice, .image => true,
+            .membership, .redacted => false,
+        };
+    }
+};
+
+/// What an item shows, by its `msgtype` or its event type.
+pub const Content = union(enum) {
+    text: Text,
+    emote: Text,
+    notice: Text,
+    image: Image,
+    /// An `m.room.member` event: someone joined, left or was invited.
+    membership: MembershipChange,
+    /// A message a redaction emptied.
+    redacted,
+
+    pub const Text = struct {
+        body: []const u8,
+        /// A BCP 47 tag of the text's language, for the forms of Han, or
+        /// null for none. Matrix events carry none, so only the demo gives
+        /// one, and zui guesses the rest.
+        language: ?[]const u8 = null,
+    };
+
+    pub const Image = struct {
+        caption: ?[]const u8 = null,
+        picture: Picture,
+    };
+
+    pub const MembershipChange = struct {
+        change: enum { joined, left, invited },
+        /// The member it is about, when another than the sender.
+        target: ?[]const u8 = null,
+    };
+};
+
+/// One key of reaction under a message, and who reacted with it.
+pub const Reaction = struct {
+    key: []const u8,
+    senders: std.ArrayList([]const u8) = .empty,
+};
+
+/// The member with `user_id`, or null.
+pub fn member(room: *const Room, user_id: []const u8) ?*const Member {
+    for (room.members.items) |*m| {
+        if (std.mem.eql(u8, m.user_id, user_id)) return m;
+    }
+    return null;
+}
+
+/// The name a user shows under in this room: the member's display name,
+/// or the user id.
+pub fn displayName(room: *const Room, user_id: []const u8) []const u8 {
+    const m = room.member(user_id) orelse return user_id;
+    return m.display_name;
+}
+
+/// The place of the item with `event_id`, looked for from the newest,
+/// where receipts and relations mostly land.
+pub fn findItem(room: *const Room, event_id: []const u8) ?usize {
+    var i = room.items.items.len;
+    while (i > 0) {
+        i -= 1;
+        if (std.mem.eql(u8, room.items.items[i].event_id, event_id)) return i;
+    }
+    return null;
+}
+
+/// The newest item, or null for an empty timeline.
+pub fn latest(room: *const Room) ?*const Item {
+    if (room.items.items.len == 0) return null;
+    return &room.items.items[room.items.items.len - 1];
+}
+
+/// Marks the room changed, so that every view of it runs again.
+pub fn touch(room: *Room) void {
+    room.revision +%= 1;
+}
+
+/// Marks the item at `index` changed, and the room with it.
+pub fn touchItem(room: *Room, index: usize) void {
+    room.items.items[index].revision +%= 1;
+    room.touch();
+}
+
+/// Adds `item` after the newest, taking the next serial, as a sync's
+/// timeline appends. Returns its place.
+pub fn append(room: *Room, arena: Allocator, item: Item) Allocator.Error!usize {
+    var added = item;
+    added.serial = room.next_serial;
+    room.next_serial += 1;
+    try room.items.append(arena, added);
+    room.latest_ts = @max(room.latest_ts, item.ts);
+    room.touch();
+    return room.items.items.len - 1;
+}
+
+/// Puts `older`, oldest first, in front of the first item, as a page of
+/// `paginateBack` does, and counts them in `front`. Their serials come
+/// before every serial the room gave out.
+pub fn prepend(room: *Room, arena: Allocator, older: []const Item) Allocator.Error!void {
+    if (room.items.items.len != 0) room.items.items[0].is_page_start = true;
+    try room.items.insertSlice(arena, 0, older);
+    const first_serial = std.math.maxInt(u64) / 2 - (@as(u64, room.front) + older.len);
+    for (room.items.items[0..older.len], 0..) |*item, i| item.serial = first_serial + i;
+    room.front += @intCast(older.len);
+    room.touch();
+}
+
+/// Sets where `user_id` has read to: the item with `event_id`. A receipt for
+/// an item the room does not hold moves nothing.
+pub fn setReceipt(room: *Room, arena: Allocator, user_id: []const u8, event_id: []const u8) Allocator.Error!void {
+    const to = room.findItem(event_id) orelse return;
+    var i = room.items.items.len;
+    while (i > 0) {
+        i -= 1;
+        const readers = &room.items.items[i].readers;
+        for (readers.items, 0..) |reader, at| {
+            if (!std.mem.eql(u8, reader, user_id)) continue;
+            if (i == to) return;
+            _ = readers.orderedRemove(at);
+            room.touchItem(i);
+            break;
+        } else continue;
+        break;
+    }
+    try room.items.items[to].readers.append(arena, user_id);
+    room.touchItem(to);
+}
+
+/// Adds the reaction `key` of `sender` under the item at `index`, or takes
+/// it away when the sender had it, as a reaction and its redaction do.
+/// Returns whether the sender now has it.
+pub fn toggleReaction(room: *Room, arena: Allocator, index: usize, key: []const u8, sender: []const u8) Allocator.Error!bool {
+    const item = &room.items.items[index];
+    defer room.touchItem(index);
+    for (item.reactions.items, 0..) |*reaction, at| {
+        if (!std.mem.eql(u8, reaction.key, key)) continue;
+        for (reaction.senders.items, 0..) |s, place| {
+            if (!std.mem.eql(u8, s, sender)) continue;
+            _ = reaction.senders.orderedRemove(place);
+            if (reaction.senders.items.len == 0) _ = item.reactions.orderedRemove(at);
+            return false;
+        }
+        try reaction.senders.append(arena, sender);
+        return true;
+    }
+    var reaction: Reaction = .{ .key = key };
+    try reaction.senders.append(arena, sender);
+    try item.reactions.append(arena, reaction);
+    return true;
+}
+
+/// Whether `sender` reacted with `key` to the item at `index`.
+pub fn hasReaction(room: *const Room, index: usize, key: []const u8, sender: []const u8) bool {
+    for (room.items.items[index].reactions.items) |reaction| {
+        if (!std.mem.eql(u8, reaction.key, key)) continue;
+        for (reaction.senders.items) |s| {
+            if (std.mem.eql(u8, s, sender)) return true;
+        }
+    }
+    return false;
+}
+
+/// Replaces the body of the item at `index`, as an `m.replace` does.
+pub fn edit(room: *Room, index: usize, body: []const u8) void {
+    const item = &room.items.items[index];
+    switch (item.content) {
+        .text, .emote, .notice => |*text| text.body = body,
+        .image => |*image| image.caption = body,
+        .membership, .redacted => return,
+    }
+    item.is_edited = true;
+    room.touchItem(index);
+}
+
+/// Empties the item at `index`, as a redaction does.
+pub fn redact(room: *Room, index: usize) void {
+    const item = &room.items.items[index];
+    item.content = .redacted;
+    item.reactions = .empty;
+    item.is_edited = false;
+    room.touchItem(index);
+}
+
+/// Sets who is typing, from an `m.typing` of the sync.
+pub fn setTyping(room: *Room, arena: Allocator, user_ids: []const []const u8) Allocator.Error!void {
+    room.typing.clearRetainingCapacity();
+    try room.typing.appendSlice(arena, user_ids);
+    room.touch();
+}
+
+/// Sets the unread counts, from the sync's `unread_notifications`.
+pub fn setUnread(room: *Room, notifications: u32, highlights: u32) void {
+    if (room.notification_count == notifications and room.highlight_count == highlights) return;
+    room.notification_count = notifications;
+    room.highlight_count = highlights;
+    room.touch();
+}
+
+/// The words a list shows for who is typing: "Ada is typing…", "Ada and
+/// Grace are typing…", or "3 people are typing…". Null when nobody is.
+pub fn typingText(room: *const Room, buffer: []u8) ?[]const u8 {
+    const typing = room.typing.items;
+    return switch (typing.len) {
+        0 => null,
+        1 => std.mem.print(buffer, "{s} is typing…", .{room.displayName(typing[0])}) catch null,
+        2 => std.mem.print(buffer, "{s} and {s} are typing…", .{ room.displayName(typing[0]), room.displayName(typing[1]) }) catch null,
+        else => std.mem.print(buffer, "{d} people are typing…", .{typing.len}) catch null,
+    };
+}
+
+const testing = std.testing;
+
+fn testItem(event_id: []const u8, sender: []const u8, ts: i64, body: []const u8) Item {
+    return .{ .serial = 0, .event_id = event_id, .sender = sender, .ts = ts, .content = .{ .text = .{ .body = body } } };
+}
+
+test "a page put in front keeps the serials of the items that were there" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var room: Room = .{ .key = @fromBackingInt(0), .id = "!a:example.org", .name = "A" };
+    _ = try room.append(arena, testItem("$3", "@ada:example.org", 3, "three"));
+    const serial = room.items.items[0].serial;
+    try room.prepend(arena, &.{ testItem("$1", "@ada:example.org", 1, "one"), testItem("$2", "@ada:example.org", 2, "two") });
+    try testing.expectEqual(2, room.front);
+    try testing.expectEqualStrings("$1", room.items.items[0].event_id);
+    try testing.expectEqual(serial, room.items.items[2].serial);
+    try testing.expect(room.items.items[0].serial < room.items.items[1].serial);
+    try testing.expect(room.items.items[1].serial != serial);
+}
+
+test "a receipt moves its reader from the message it left" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var room: Room = .{ .key = @fromBackingInt(0), .id = "!a:example.org", .name = "A" };
+    _ = try room.append(arena, testItem("$1", "@ada:example.org", 1, "one"));
+    _ = try room.append(arena, testItem("$2", "@ada:example.org", 2, "two"));
+    try room.setReceipt(arena, "@grace:example.org", "$1");
+    try room.setReceipt(arena, "@grace:example.org", "$2");
+    try testing.expectEqual(0, room.items.items[0].readers.items.len);
+    try testing.expectEqualStrings("@grace:example.org", room.items.items[1].readers.items[0]);
+}
+
+test "a second reaction of one sender takes the first away" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var room: Room = .{ .key = @fromBackingInt(0), .id = "!a:example.org", .name = "A" };
+    _ = try room.append(arena, testItem("$1", "@ada:example.org", 1, "one"));
+    try testing.expect(try room.toggleReaction(arena, 0, "👍", "@me:example.org"));
+    try testing.expect(room.hasReaction(0, "👍", "@me:example.org"));
+    try testing.expect(!try room.toggleReaction(arena, 0, "👍", "@me:example.org"));
+    try testing.expectEqual(0, room.items.items[0].reactions.items.len);
+}

@@ -1,0 +1,395 @@
+//! One row of the timeline: the day it begins, when it does, and the
+//! message, with its sender's avatar and name unless it goes on from the
+//! sender's message before, the message it replies to, its text with
+//! links, emoji and the forms of its language, its picture, whether it was
+//! edited or is being sent, its reactions, and who has read up to it.
+//!
+//! Its menu reacts, replies, edits, copies and deletes. A right click, the
+//! tool that shows while the pointer is on the message, or a key while the
+//! message has the focus opens it (`keys.actions.message_menu`). Deleting
+//! asks first, with `Ui.chooseAnswer`.
+
+const Message = @This();
+
+const std = @import("std");
+const zui = @import("zui");
+const icons = @import("icons");
+const Ui = zui.Ui;
+const Class = zui.Tape.Class;
+const Model = @import("../Model.zig");
+const Room = Model.Room;
+const State = @import("State.zig");
+const keys = @import("keys.zig");
+const look = @import("look.zig");
+const time = @import("time.zig");
+const RoomList = @import("RoomList.zig");
+
+/// Whether the message's menu is open.
+is_menu_open: bool = false,
+
+pub const Props = struct {
+    model: *Model,
+    state: *State,
+    room: *Room,
+    index: u32,
+    revision: u64,
+    layout: Layout,
+    user_id: []const u8,
+    now_ms: i64,
+    mark: Mark,
+};
+
+/// How a message stands among its neighbours, which `Timeline.layoutOf`
+/// finds. A row changes for what comes after it and never for what comes
+/// before it in a page of older messages, since the list keeps the top of
+/// the row at the top in place while the page comes in front of it.
+pub const Layout = struct {
+    /// It goes on from its sender's message just before.
+    is_continuation: bool,
+    /// It is the first message of the room's whole history, and the
+    /// beginning of the room and its day show above it.
+    is_start: bool,
+    /// When the message after it begins a new day, that message's time,
+    /// whose day a separator below names.
+    day_below: ?i64,
+};
+
+/// Whether the composer replies to the message or edits it.
+pub const Mark = enum { none, replying, editing };
+
+/// The reactions the menu offers.
+pub const quick_reactions = [_][]const u8{ "👍", "❤️", "😂", "🎉", "😮", "🙏" };
+
+/// The width of the column of avatars.
+const gutter = 44;
+
+pub fn render(message: *Message, ui: *Ui, props: Props) !void {
+    const r = props.room;
+    const item = &r.items.items[props.index];
+    const layout = props.layout;
+    const outer = ui.open(.{ .width = .fill, .gap = 4, .padding = .{ .top = if (layout.is_continuation) 1 else 8 } });
+    defer ui.close(outer);
+
+    if (layout.is_start) {
+        const start = ui.open(.{ .width = .fill, .align_cross = .center, .padding = .symmetric(0, 16), .gap = 4 });
+        look.text(ui, r.name, look.classes.title, .{});
+        look.text(ui, "This is the beginning of the room.", look.classes.secondary, .{});
+        ui.close(start);
+        daySeparator(ui, item.ts, props.now_ms);
+    }
+    // The separator of the next day closes the row, after whatever the
+    // rest of the body declares and closes.
+    defer if (layout.day_below) |ts| daySeparator(ui, ts, props.now_ms);
+
+    if (item.content == .membership) return membershipLine(ui, r, item);
+
+    const is_own = std.mem.eql(u8, item.sender, props.user_id);
+    const classes: []const Class = switch (props.mark) {
+        .none => comptime &.{.named("message")},
+        .replying => comptime &.{ .named("message"), .named("replying") },
+        .editing => comptime &.{ .named("message"), .named("editing") },
+    };
+    const box = ui.open(.{
+        .id = .named("message"),
+        .direction = .row,
+        .width = .fill,
+        .gap = 8,
+        .padding = .symmetric(6, 3),
+        .clickable = true,
+        .focusable = true,
+        .key_context = .named("message"),
+        .classes = classes,
+    });
+    defer ui.close(box);
+    if (ui.clicked(box)) |click| if (click.button == .right) {
+        message.is_menu_open = true;
+    };
+    if (ui.takeAction(box) == keys.actions.message_menu) message.is_menu_open = true;
+
+    {
+        const side = ui.open(.{ .width = .{ .fixed = gutter }, .align_cross = .center });
+        defer ui.close(side);
+        if (!layout.is_continuation) {
+            const member = r.member(item.sender);
+            look.avatar(ui, .named("avatar"), r.displayName(item.sender), item.sender, if (member) |m| m.avatar else null, 36);
+        }
+    }
+
+    const column = ui.open(.{ .width = .fill, .gap = 4 });
+    if (!layout.is_continuation) {
+        const head = ui.open(.{ .direction = .row, .gap = 8, .align_cross = .end, .width = .fill });
+        look.text(ui, r.displayName(item.sender), look.senderClasses(item.sender), .{ .overflow = .ellipsis, .max_lines = 1 });
+        var buffer: [8]u8 = undefined;
+        look.text(ui, time.clock(&buffer, item.ts), look.classes.micro, .{});
+        ui.close(head);
+    }
+    if (item.reply_to) |quoted| quote(ui, r, quoted);
+    try content(ui, item);
+    {
+        const notes = ui.open(.{ .direction = .row, .gap = 8, .align_cross = .center });
+        if (item.is_edited) look.text(ui, "(edited)", look.classes.micro, .{});
+        switch (item.send_state) {
+            .remote => {},
+            .sending, .sent => look.text(ui, "Sending…", look.classes.micro, .{}),
+            .failed => look.text(ui, "Not sent", comptime &.{ .named("type-micro"), .named("type-danger") }, .{}),
+        }
+        ui.close(notes);
+    }
+    if (item.reactions.items.len != 0) try reactions(ui, props, item);
+    ui.close(column);
+
+    {
+        const end = ui.open(.{ .direction = .column, .align_cross = .end, .gap = 4, .height = .fill });
+        defer ui.close(end);
+        const more = look.tool(ui, .named("more"), icons.menu, "Message menu", .icon, comptime &.{ .named("tool"), .named("icon"), .named("more") });
+        if (ui.wasClicked(more)) message.is_menu_open = !message.is_menu_open;
+        ui.close(ui.open(.{ .height = .fill }));
+        readers(ui, r, item, props.user_id);
+        if (message.is_menu_open) try message.menu(ui, props, item, more, is_own);
+    }
+
+    if (ui.answerChosen(.named("delete"))) |answer| switch (answer) {
+        .chosen => |index| if (index == 1) {
+            if (r.findItem(item.event_id)) |at| try props.model.redact(r, at);
+        },
+        .cancelled => {},
+    };
+}
+
+/// The menu of the message: its reactions, then reply, edit, copy and
+/// delete, those that apply.
+fn menu(message: *Message, ui: *Ui, props: Props, item: *const Room.Item, anchor: Ui.Node, is_own: bool) !void {
+    const r = props.room;
+    const node = ui.open(.{
+        .id = .named("menu"),
+        .position = .{ .anchored = .{ .to = anchor, .side = .bottom, .alignment = .end, .gap = 4 } },
+        .dismiss = .outside_press,
+        .key_context = .named("menu"),
+        .autofocus = true,
+        .width = .{ .fixed = 236 },
+        .padding = .all(5),
+        .classes = comptime &.{ .named("frost"), .named("message-menu") },
+    });
+    defer ui.close(node);
+    ui.describe(node, .{ .role = .menu, .name = "Message" });
+    var is_done = ui.wasDismissed(node) or ui.takeAction(node) == zui.input.actions.dismiss;
+    const is_sent = item.send_state == .remote;
+    const body = item.body();
+
+    if (is_sent and item.content != .redacted) {
+        const row = ui.open(.{ .direction = .row, .width = .fill, .gap = 2, .padding = .symmetric(2, 4), .align_main = .space_between });
+        defer ui.close(row);
+        for (quick_reactions, 0..) |key, i| {
+            const is_on = r.hasReaction(props.index, key, props.user_id);
+            const chip = ui.open(.{ .id = .index(i), .clickable = true, .focusable = true, .classes = if (is_on) comptime &.{ .named("tool"), .named("icon"), .named("on"), .named("reaction-pick") } else comptime &.{ .named("tool"), .named("icon"), .named("reaction-pick") } });
+            ui.write(key, .{ .size = 18 });
+            ui.describe(chip, .{ .role = .menu_item, .name = key });
+            ui.close(chip);
+            if (ui.wasClicked(chip)) {
+                try props.model.toggleReaction(r, props.index, key);
+                is_done = true;
+            }
+        }
+    }
+    if (is_sent and item.isMessage() and RoomList.menuItem(ui, .named("reply"), "Reply", false)) {
+        props.state.replyTo(item.event_id);
+        is_done = true;
+    }
+    if (is_sent and is_own and body != null and item.content != .image and RoomList.menuItem(ui, .named("edit"), "Edit", false)) {
+        try props.state.startEdit(item.event_id, body.?);
+        is_done = true;
+    }
+    if (body) |text| if (RoomList.menuItem(ui, .named("copy"), "Copy the text", false)) {
+        ui.copy(.clipboard, text);
+        is_done = true;
+    };
+    if (is_sent and is_own and item.isMessage()) {
+        ui.close(ui.open(.{ .width = .fill, .classes = comptime &.{.named("menu-separator")} }));
+        if (RoomList.menuItem(ui, .named("delete"), "Delete…", true)) {
+            ui.chooseAnswer(.named("delete"), .{
+                .level = .destructive,
+                .message = "Delete this message?",
+                .detail = "Everyone in the room sees that a message was deleted.",
+                .choices = &.{ .{ .label = "Keep" }, .{ .label = "Delete", .is_destructive = true } },
+                .default_choice = 0,
+            });
+            is_done = true;
+        }
+    }
+    if (is_done) message.is_menu_open = false;
+}
+
+/// What the message holds: text with its links, a picture, or a note that
+/// it was deleted.
+fn content(ui: *Ui, item: *const Room.Item) !void {
+    switch (item.content) {
+        .text, .notice => |text| writeBody(ui, text.body, text.language, false),
+        .emote => |text| writeBody(ui, text.body, text.language, true),
+        .image => |image| {
+            const width: f32 = @floatFromInt(@min(image.picture.width, 320));
+            const height = width * @as(f32, @floatFromInt(image.picture.height)) / @as(f32, @floatFromInt(image.picture.width));
+            const frame = ui.open(.{ .id = .named("picture"), .width = .{ .fixed = width }, .height = .{ .fixed = height }, .classes = comptime &.{.named("picture")} });
+            switch (ui.image(.{ .bytes = image.picture.bytes }, .{ .width = .{ .fixed = width }, .height = .{ .fixed = height }, .radius = .all(12) }, .{ .fit = .cover })) {
+                .shown => {},
+                .loading => look.text(ui, "Loading the picture…", look.classes.tertiary, .{}),
+                .failed => look.text(ui, "The picture cannot be shown.", look.classes.tertiary, .{}),
+            }
+            ui.describe(frame, .{ .role = .image, .name = image.caption orelse "Picture" });
+            ui.close(frame);
+            if (image.caption) |caption| writeBody(ui, caption, null, false);
+        },
+        .redacted => look.text(ui, "This message was deleted.", comptime &.{ .named("type-tertiary"), .named("deleted") }, .{}),
+        .membership => {},
+    }
+}
+
+/// Writes `body` as one paragraph, its links underlined and opened with a
+/// click, in the forms of `language`, and large when it is a few emoji.
+fn writeBody(ui: *Ui, body: []const u8, language: ?[]const u8, is_emote: bool) void {
+    const paragraph = ui.openParagraph(.{ .width = .fill, .classes = if (is_emote) comptime &.{ .named("body"), .named("emote") } else comptime &.{.named("body")} }, .{});
+    defer ui.closeParagraph(paragraph);
+    if (look.spacingOf(language)) |spacing| ui.styleText(.{ .spacing = spacing });
+    if (isOnlyEmoji(body)) ui.styleText(.{ .size = 30 });
+    var rest = body;
+    var link_index: usize = 0;
+    while (rest.len != 0) {
+        const at = findLink(rest) orelse {
+            ui.write(rest, .{ .wrap = .words });
+            break;
+        };
+        if (at.start != 0) ui.write(rest[0..at.start], .{ .wrap = .words });
+        const uri = rest[at.start..at.end];
+        const link = ui.open(.{ .id = .index(link_index), .clickable = true, .cursor = .pointer, .classes = comptime &.{.named("link")} });
+        ui.decorateText(.underline);
+        ui.write(uri, .{ .wrap = .words });
+        ui.describe(link, .{ .role = .link, .name = uri });
+        ui.close(link);
+        if (ui.wasClicked(link)) ui.openLink(uri);
+        link_index += 1;
+        rest = rest[at.end..];
+    }
+}
+
+const Span = struct { start: usize, end: usize };
+
+/// The first web address in `text`: from `https://` or `http://` up to the
+/// next space, less a stop or a bracket that ends a sentence.
+pub fn findLink(text: []const u8) ?Span {
+    const https = std.mem.find(u8, text, "https://");
+    const http = std.mem.find(u8, text, "http://");
+    const start = if (https) |a| (if (http) |b| @min(a, b) else a) else (http orelse return null);
+    var end = start;
+    while (end < text.len and !std.ascii.isWhitespace(text[end])) end += 1;
+    while (end > start and std.mem.findScalar(u8, ".,;:!?)]}'\"", text[end - 1]) != null) end -= 1;
+    return .{ .start = start, .end = end };
+}
+
+/// Whether `text` is a few emoji and nothing else, which shows large.
+pub fn isOnlyEmoji(text: []const u8) bool {
+    if (text.len == 0 or text.len > 96) return false;
+    const view = std.unicode.Utf8View.init(text) catch return false;
+    var it = view.iterator();
+    var count: usize = 0;
+    while (it.nextCodepoint()) |code_point| {
+        switch (code_point) {
+            // Joiners, variation selectors, keycaps and the tags of flags
+            // only shape the emoji around them.
+            ' ', 0x200d, 0xfe0f, 0x20e3, 0xe0020...0xe007f => {},
+            0x2600...0x27bf, 0x2b00...0x2bff, 0x1f000...0x1faff => count += 1,
+            else => return false,
+        }
+    }
+    return count != 0 and count <= 12;
+}
+
+/// The message `event_id` names, quoted above the reply: its sender and its
+/// first line.
+fn quote(ui: *Ui, r: *const Room, event_id: []const u8) void {
+    const node = ui.open(.{ .id = .named("quote"), .width = .fill, .padding = .{ .left = 10, .right = 8, .top = 4, .bottom = 4 }, .gap = 1, .classes = comptime &.{.named("quote")} });
+    defer ui.close(node);
+    const index = r.findItem(event_id) orelse {
+        look.text(ui, "In reply to a message not loaded", look.classes.tertiary, .{});
+        return;
+    };
+    const quoted = r.items.items[index];
+    look.text(ui, r.displayName(quoted.sender), look.senderClasses(quoted.sender), .{ .overflow = .ellipsis, .max_lines = 1 });
+    const body = quoted.body() orelse switch (quoted.content) {
+        .redacted => "This message was deleted.",
+        else => "",
+    };
+    look.text(ui, body, look.classes.secondary, .{ .overflow = .ellipsis, .max_lines = 2, .wrap = .words, .width = .fill });
+}
+
+/// The reactions under the message: each key and how many gave it, lit
+/// where the account did. A click gives or takes back the account's.
+fn reactions(ui: *Ui, props: Props, item: *const Room.Item) !void {
+    const row = ui.open(.{ .id = .named("reactions"), .direction = .row, .wrap = .wrap, .gap = 4, .line_gap = 4 });
+    defer ui.close(row);
+    for (item.reactions.items, 0..) |reaction, i| {
+        const is_on = props.room.hasReaction(props.index, reaction.key, props.user_id);
+        const chip = ui.open(.{ .id = .index(i), .clickable = true, .focusable = true, .classes = if (is_on) comptime &.{ .named("chip"), .named("on"), .named("reaction") } else comptime &.{ .named("chip"), .named("reaction") } });
+        ui.write(reaction.key, .{ .size = 15 });
+        ui.print("{d}", .{reaction.senders.items.len}, .{});
+        var buffer: [96]u8 = undefined;
+        ui.describe(chip, .{ .role = .toggle_button, .name = std.mem.print(&buffer, "{s}, {d}", .{ reaction.key, reaction.senders.items.len }) catch reaction.key });
+        ui.close(chip);
+        if (ui.wasClicked(chip)) try props.model.toggleReaction(props.room, props.index, reaction.key);
+    }
+}
+
+/// Who has read up to this message, besides the account: small avatars,
+/// and how many more.
+fn readers(ui: *Ui, r: *const Room, item: *const Room.Item, user_id: []const u8) void {
+    var shown: usize = 0;
+    var more: usize = 0;
+    for (item.readers.items) |reader| {
+        if (std.mem.eql(u8, reader, user_id)) continue;
+        if (shown == 3) {
+            more += 1;
+            continue;
+        }
+        const member = r.member(reader);
+        look.avatar(ui, .index(shown), r.displayName(reader), reader, if (member) |m| m.avatar else null, 16);
+        shown += 1;
+    }
+    if (more != 0) look.print(ui, "+{d}", .{more}, look.classes.micro, .{});
+}
+
+/// A line that says who joined or left.
+/// A line across the timeline that names the day of `ts`.
+fn daySeparator(ui: *Ui, ts: i64, now_ms: i64) void {
+    var buffer: [48]u8 = undefined;
+    const separator = ui.open(.{ .direction = .row, .width = .fill, .align_cross = .center, .gap = 10, .padding = .symmetric(0, 8), .classes = comptime &.{.named("day")} });
+    defer ui.close(separator);
+    ui.close(ui.open(.{ .width = .fill, .height = .{ .fixed = 1 }, .classes = comptime &.{.named("day-line")} }));
+    look.text(ui, time.day(&buffer, ts, now_ms), look.classes.caption, .{});
+    ui.close(ui.open(.{ .width = .fill, .height = .{ .fixed = 1 }, .classes = comptime &.{.named("day-line")} }));
+    ui.describe(separator, .{ .role = .separator });
+}
+
+fn membershipLine(ui: *Ui, r: *const Room, item: *const Room.Item) void {
+    const change = item.content.membership;
+    const who = r.displayName(change.target orelse item.sender);
+    const line = ui.open(.{ .width = .fill, .align_cross = .center, .padding = .symmetric(0, 4) });
+    defer ui.close(line);
+    look.print(ui, "{s} {s}", .{ who, switch (change.change) {
+        .joined => "joined the room",
+        .left => "left the room",
+        .invited => "was invited",
+    } }, look.classes.caption, .{});
+}
+
+test "a link is found up to its end, without the stop after it" {
+    const text = "Read https://ziglang.org/documentation/master/. Then build.";
+    const span = findLink(text).?;
+    try std.testing.expectEqualStrings("https://ziglang.org/documentation/master/", text[span.start..span.end]);
+    try std.testing.expectEqual(null, findLink("no links here"));
+}
+
+test "a few emoji show large, and words with emoji do not" {
+    try std.testing.expect(isOnlyEmoji("🎉🎉🎉"));
+    try std.testing.expect(isOnlyEmoji("🥳 🎂 🍰 🎈"));
+    try std.testing.expect(isOnlyEmoji("👩‍💻👨‍💻 🧑🏽‍🚀 🏳️‍🌈 ❤️‍🔥"));
+    try std.testing.expect(!isOnlyEmoji("Sorry, wrong room 😅"));
+    try std.testing.expect(!isOnlyEmoji(""));
+}

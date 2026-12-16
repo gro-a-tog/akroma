@@ -1,0 +1,152 @@
+//! The room shown: a header with its avatar, name, topic, member count and
+//! a mark when it is encrypted, the timeline, who is typing, and the
+//! composer. Its menu holds the members and leaving the room, which asks
+//! first: the root takes `keys.actions.leave_room` and asks with
+//! `Ui.chooseAnswer`.
+//!
+//! While the room shows and has unread messages, a timer reads it: the
+//! counts go and the read receipt is sent.
+
+const RoomView = @This();
+
+const std = @import("std");
+const zui = @import("zui");
+const icons = @import("icons");
+const Ui = zui.Ui;
+const Model = @import("../Model.zig");
+const Room = Model.Room;
+const State = @import("State.zig");
+const keys = @import("keys.zig");
+const look = @import("look.zig");
+const Timeline = @import("Timeline.zig");
+const Composer = @import("Composer.zig");
+const RoomList = @import("RoomList.zig");
+
+/// Whether the room's menu is open.
+is_menu_open: bool = false,
+
+/// The props carry what the view and those under it read of the state.
+pub const Props = struct {
+    model: *Model,
+    state: *State,
+    room: *Room,
+    revision: u64,
+    is_members_shown: bool,
+    reply_to: ?[]const u8,
+    editing: ?[]const u8,
+    wants_focus: bool,
+    now_ms: i64,
+};
+
+/// How long a room shows before it counts as read, in milliseconds.
+const read_after_ms = 700;
+
+pub fn render(view: *RoomView, ui: *Ui, props: Props) !void {
+    const r = props.room;
+    const model = props.model;
+    const state = props.state;
+    const column = ui.open(.{ .width = .fill, .height = .fill, .classes = comptime &.{.named("paper-room")} });
+    defer ui.close(column);
+
+    try view.header(ui, props);
+    _ = ui.mount(Timeline, .{
+        .model = model,
+        .state = state,
+        .room = r,
+        .revision = r.revision,
+        .reply_to = props.reply_to,
+        .editing = props.editing,
+        .user_id = model.userId(),
+        .now_ms = props.now_ms,
+    }, .{ .id = .named("timeline"), .width = .fill, .height = .fill });
+
+    {
+        const typing = ui.open(.{ .id = .named("typing"), .width = .fill, .height = .{ .fixed = 20 }, .padding = .symmetric(20, 0), .classes = comptime &.{ .named("type-caption"), .named("type-accent") } });
+        defer ui.close(typing);
+        var buffer: [160]u8 = undefined;
+        if (r.typingText(&buffer)) |text| ui.write(text, .{ .overflow = .ellipsis, .max_lines = 1, .width = .fill });
+        ui.describe(typing, .{ .role = .status });
+    }
+
+    _ = ui.mount(Composer, .{
+        .model = model,
+        .state = state,
+        .room = r,
+        .name = r.name,
+        .reply_to = props.reply_to,
+        .editing = props.editing,
+        .wants_focus = props.wants_focus,
+    }, .{ .id = .named("composer"), .width = .fill });
+
+    const is_read = r.notification_count == 0 and r.highlight_count == 0;
+    if (!is_read) ui.runAfter(.named("read"), .fromMilliseconds(read_after_ms));
+    if (ui.isDue(.named("read"))) try model.markRead(r);
+}
+
+fn header(view: *RoomView, ui: *Ui, props: Props) !void {
+    const r = props.room;
+    const bar = ui.open(.{
+        .id = .named("header"),
+        .direction = .row,
+        .width = .fill,
+        .align_cross = .center,
+        .gap = 10,
+        .padding = .symmetric(14, 10),
+        .classes = comptime &.{ .named("room-header"), .named("glass"), .named("line-bottom") },
+    });
+    defer ui.close(bar);
+
+    const back = look.tool(ui, .named("back"), icons.chevron_left, "Back to the rooms (Alt+←)", .icon, comptime &.{ .named("tool"), .named("icon"), .named("back") });
+    if (ui.wasClicked(back)) ui.dispatchAction(keys.actions.back);
+
+    look.avatar(ui, .named("avatar"), r.name, r.id, r.avatar, 38);
+    {
+        const names = ui.open(.{ .width = .fill, .gap = 1 });
+        defer ui.close(names);
+        const title = ui.open(.{ .direction = .row, .align_cross = .center, .gap = 8, .width = .fill });
+        look.text(ui, r.name, look.classes.title, .{ .overflow = .ellipsis, .max_lines = 1 });
+        if (r.encryption != null) {
+            const mark = ui.open(.{ .id = .named("encrypted"), .direction = .row, .align_cross = .center, .gap = 3, .classes = comptime &.{ .named("chip"), .named("encrypted") } });
+            ui.icon(icons.check, .{ .size = 12 });
+            ui.write("Encrypted", .{});
+            ui.describe(mark, .{ .role = .status, .name = "Encrypted room" });
+            ui.tooltip(mark, "Messages here are end-to-end encrypted", .{});
+            ui.close(mark);
+        }
+        ui.close(title);
+        if (r.topic) |topic| look.text(ui, topic, comptime &.{ .named("type-small"), .named("type-secondary") }, .{ .width = .fill, .overflow = .ellipsis, .max_lines = 1 });
+    }
+
+    var buffer: [32]u8 = undefined;
+    const count = std.mem.print(&buffer, "{d} {s}", .{ r.joined_member_count, if (r.joined_member_count == 1) "member" else "members" }) catch "Members";
+    const members = look.tool(ui, .named("members"), icons.info, count, .icon_and_name, if (props.is_members_shown) comptime &.{ .named("tool"), .named("on"), .named("members-tool") } else comptime &.{ .named("tool"), .named("members-tool") });
+    ui.tooltip(members, "Show or hide the members (Ctrl+I)", .{});
+    if (ui.wasClicked(members)) ui.dispatchAction(keys.actions.toggle_members);
+
+    const more = look.tool(ui, .named("room-menu"), icons.menu, "Room menu", .icon, look.classes.tool_icon);
+    if (ui.wasClicked(more)) view.is_menu_open = !view.is_menu_open;
+    if (!view.is_menu_open) return;
+    const menu = ui.open(.{
+        .id = .named("menu"),
+        .position = .{ .anchored = .{ .to = more, .side = .bottom, .alignment = .end, .gap = 6 } },
+        .dismiss = .outside_press,
+        .key_context = .named("menu"),
+        .autofocus = true,
+        .width = .{ .fixed = 220 },
+        .padding = .all(5),
+        .classes = comptime &.{.named("frost")},
+    });
+    defer ui.close(menu);
+    ui.describe(menu, .{ .role = .menu, .name = "Room" });
+    var is_done = ui.wasDismissed(menu) or ui.takeAction(menu) == zui.input.actions.dismiss;
+    if (RoomList.menuItem(ui, .named("toggle-members"), if (props.is_members_shown) "Hide the members" else "Show the members", false)) {
+        ui.dispatchAction(keys.actions.toggle_members);
+        is_done = true;
+    }
+    ui.close(ui.open(.{ .width = .fill, .classes = comptime &.{.named("menu-separator")} }));
+    if (RoomList.menuItem(ui, .named("leave"), "Leave the room…", true)) {
+        ui.dispatchAction(keys.actions.leave_room);
+        is_done = true;
+    }
+    if (is_done) view.is_menu_open = false;
+}

@@ -1,0 +1,351 @@
+//! The window's root view: the sign-in form while no one is signed in, and
+//! then the room list, the room shown and its members, side by side in a
+//! wide window and one at a time in a narrow one.
+//!
+//! The sheet decides what a narrow window shows, by the classes of the
+//! root (`has-room`, `no-room`, `has-members`) and a media query of the
+//! window's width, so that a resize runs no body. The root takes the
+//! actions that concern the whole window, from a key or from a view that
+//! dispatches them, since every action passes it: moving between rooms,
+//! the members, going back, and the question before leaving a room.
+
+const Shell = @This();
+
+const std = @import("std");
+const zui = @import("zui");
+const Ui = zui.Ui;
+const Class = zui.Tape.Class;
+const Model = @import("../Model.zig");
+const Room = Model.Room;
+const State = @import("State.zig");
+const keys = @import("keys.zig");
+const look = @import("look.zig");
+const sign_in = @import("sign_in.zig");
+const RoomList = @import("RoomList.zig");
+const RoomView = @import("RoomView.zig");
+const Members = @import("Members.zig");
+
+/// The room the question to leave asks about, by key.
+leaving: ?Room.Key = null,
+
+pub const Props = struct { model: *Model, state: *State };
+
+pub fn render(shell: *Shell, ui: *Ui, props: Props) !void {
+    const model = props.model;
+    const state = props.state;
+    const page = ui.open(.{ .width = .fill, .height = .fill, .classes = comptime &.{ .named("wallpaper"), .named("type-ui") } });
+    defer ui.close(page);
+
+    if (model.session == null) {
+        _ = ui.mount(sign_in, .{ .model = model, .state = state, .revision = model.revision, .state_revision = state.revision }, .{
+            .id = .named("sign-in"),
+            .width = .fill,
+            .height = .fill,
+        });
+        return;
+    }
+
+    try shell.takeActions(ui, model, state);
+    const shown: ?*Room = if (state.shown) |key| model.room(key) else null;
+    // A room left or forgotten is shown no more.
+    if (shown == null and state.shown != null) state.showList();
+
+    const classes: []const Class = if (shown == null)
+        comptime &.{ .named("shell"), .named("glass"), .named("no-room") }
+    else if (state.is_members_shown)
+        comptime &.{ .named("shell"), .named("glass"), .named("has-room"), .named("has-members") }
+    else
+        comptime &.{ .named("shell"), .named("glass"), .named("has-room") };
+    const shell_node = ui.open(.{ .id = .named("shell"), .direction = .row, .width = .fill, .height = .fill, .classes = classes });
+    defer ui.close(shell_node);
+
+    _ = ui.mount(RoomList, .{
+        .model = model,
+        .state = state,
+        .revision = model.revision,
+        .shown = state.shown,
+        .is_keys_shown = state.is_keys_shown,
+        .wants_focus = state.focus == .filter,
+        .now_ms = state.now_ms,
+    }, .{ .id = .named("room-list"), .height = .fill, .classes = comptime &.{ .named("sidebar"), .named("glass-utility"), .named("line-end") } });
+
+    if (shown) |r| {
+        _ = ui.mount(RoomView, .{
+            .model = model,
+            .state = state,
+            .room = r,
+            .revision = r.revision,
+            .is_members_shown = state.is_members_shown,
+            .reply_to = state.reply_to,
+            .editing = state.editing,
+            .wants_focus = state.focus == .composer,
+            .now_ms = state.now_ms,
+        }, .{ .id = .index(@backingInt(r.key)), .width = .fill, .height = .fill, .classes = comptime &.{.named("room-pane")} });
+        if (state.is_members_shown) {
+            _ = ui.mount(Members, .{ .room = r, .revision = r.revision }, .{
+                .id = .named("members"),
+                .height = .fill,
+                .classes = comptime &.{ .named("members-pane"), .named("glass-utility"), .named("line-start") },
+            });
+        }
+    } else {
+        const empty = ui.open(.{ .width = .fill, .height = .fill, .align_main = .center, .align_cross = .center, .gap = 6, .classes = comptime &.{ .named("room-pane"), .named("paper-empty") } });
+        defer ui.close(empty);
+        look.text(ui, "No room is open", look.classes.title, .{});
+        look.text(ui, "Choose a room from the list, or press Ctrl+K to find one.", look.classes.secondary, .{});
+    }
+}
+
+/// Does what the window's actions ask, in an event pass.
+fn takeActions(shell: *Shell, ui: *Ui, model: *Model, state: *State) !void {
+    const list = model.joined.items;
+    const place: ?usize = if (state.shown) |key| for (list, 0..) |r, i| {
+        if (r.key == key) break i;
+    } else null else null;
+
+    if (ui.wasAction(keys.actions.find_room)) {
+        state.focus = .filter;
+        state.touch();
+    }
+    if (ui.wasAction(keys.actions.next_room) and list.len != 0) {
+        state.show(list[if (place) |at| @min(at + 1, list.len - 1) else 0]);
+    }
+    if (ui.wasAction(keys.actions.previous_room) and list.len != 0) {
+        state.show(list[if (place) |at| at -| 1 else 0]);
+    }
+    if (ui.actionData(keys.JumpToRoom)) |jump| {
+        if (jump.key) |key| {
+            if (model.room(key)) |r| state.show(r);
+        } else if (jump.place < list.len) state.show(list[jump.place]);
+    }
+    if (ui.wasAction(keys.actions.toggle_members) and state.shown != null) state.toggleMembers();
+    if (ui.wasAction(keys.actions.back)) state.showList();
+    if (ui.wasAction(keys.actions.show_keys)) {
+        state.is_keys_shown = !state.is_keys_shown;
+        state.touch();
+    }
+
+    if (ui.wasAction(keys.actions.leave_room)) {
+        if (state.shown) |key| if (model.room(key)) |r| {
+            shell.leaving = key;
+            var buffer: [160]u8 = undefined;
+            ui.chooseAnswer(.named("leave"), .{
+                .level = .destructive,
+                .message = std.mem.print(&buffer, "Leave {s}?", .{r.name}) catch "Leave the room?",
+                .detail = if (r.is_direct)
+                    "The conversation leaves your list. You can be invited back."
+                else
+                    "You will stop getting its messages. To come back, you need to be invited or to join it again.",
+                .choices = &.{ .{ .label = "Stay" }, .{ .label = "Leave", .is_destructive = true } },
+                .default_choice = 0,
+            });
+        };
+    }
+    if (ui.answerChosen(.named("leave"))) |answer| switch (answer) {
+        .chosen => |index| if (index == 1) {
+            if (shell.leaving) |key| if (model.room(key)) |r| try model.leave(r);
+        },
+        .cancelled => {},
+    };
+}
+
+/// A window of the shell on zui's testing harness, with the demo source
+/// answering on the harness's clock, as `main.zig` lets it answer on the
+/// wall clock. Modelled on the harness test of zui's examples/todo.zig.
+const Proof = struct {
+    harness: zui.testing.Harness,
+    model: Model,
+    source: Source,
+    state: State,
+    now_ms: i64 = start_ms,
+    driver: *zui.testing.Harness.Driver = undefined,
+
+    /// Wednesday 16 December 2026, 14:05 UTC, as the screenshots read.
+    const start_ms = 1797429900000;
+    const Source = @import("../demo/Source.zig");
+
+    fn init(proof: *Proof, gpa: std.mem.Allocator) !void {
+        proof.* = .{
+            .harness = .init(gpa, std.testing.io, .{ .keymap = &keys.keymap }),
+            .model = .init(gpa),
+            .source = try .init(gpa, .{ .is_lively = false }),
+            .state = try .init(gpa),
+        };
+        proof.state.now_ms = start_ms;
+    }
+
+    fn open(proof: *Proof) !void {
+        proof.driver = try proof.harness.openWindow(Shell, .{ .model = &proof.model, .state = &proof.state }, .{ .size = .{ .w = 1120, .h = 740 } });
+        try proof.driver.window.setSheet(@import("../sheet.zig").source, null);
+        try proof.driver.settle();
+    }
+
+    fn deinit(proof: *Proof) void {
+        proof.harness.deinit();
+        proof.state.deinit();
+        proof.source.deinit();
+        proof.model.deinit();
+    }
+
+    /// Lets `ms` pass: the source takes what the views asked, the
+    /// window's timers run, the source answers what came due, and the
+    /// window draws what changed, as a turn of the loop in `main.zig` does.
+    fn wait(proof: *Proof, ms: i64) !void {
+        const seen = proof.model.revision;
+        try proof.source.serve(&proof.model, proof.now_ms);
+        try proof.harness.advance(.fromMilliseconds(ms));
+        proof.now_ms += ms;
+        try proof.source.serve(&proof.model, proof.now_ms);
+        if (proof.model.revision != seen) proof.driver.window.invalidate();
+        try proof.driver.settle();
+    }
+
+    /// Clicks the element `target` names as a hand does, with a frame
+    /// between the press and the release. zui loses a click whose press
+    /// and release come in one frame when the press changed a look
+    /// (.audit/probes/app-frontend/zui-gaps.md), which the harness's own
+    /// `click` sends.
+    fn click(proof: *Proof, target: zui.testing.Harness.Target) !void {
+        const w = proof.driver;
+        const at = (try w.find(target)).center();
+        try w.act(&.{ .{ .pointer_move = at }, .{ .pointer_button = .{ .position = at, .button = .left, .pressed = true } } });
+        try w.act(&.{.{ .pointer_button = .{ .position = at, .button = .left, .pressed = false } }});
+    }
+
+    /// Where the message `serial` of the room shown is in the window. The
+    /// message's slot has the id `.index(serial)`, and so has the room
+    /// view's when the room's key is that number, so the two must differ.
+    fn messageTop(proof: *Proof, serial: u64) !f32 {
+        return (try proof.driver.find(.{ .id = .named("message"), .in = .index(serial) })).rect.y;
+    }
+};
+
+test "the demo account signs in, a room is chosen by keyboard, and a message sent shows" {
+    var proof: Proof = undefined;
+    try proof.init(std.testing.allocator);
+    defer proof.deinit();
+    try proof.open();
+    const w = proof.driver;
+    try w.expectText("Sign in to Matrix");
+
+    try w.click(.{ .id = .named("user") });
+    try w.typeText("demo");
+    try w.click(.{ .id = .named("password") });
+    try w.typeText("demo");
+    try w.key("enter");
+    try w.expectText("Signing in…");
+    try proof.wait(Proof.Source.delays.sign_in);
+    try std.testing.expect(proof.model.session != null);
+    try w.expectText("No room is open");
+
+    // Alt+Down opens the first room of the list, and again the second.
+    try w.key("alt+down");
+    try w.key("alt+down");
+    const r = proof.model.joined.items[1];
+    try std.testing.expectEqual(r.key, proof.state.shown.?);
+    try w.expectText(r.name);
+
+    // The composer has the focus from the frame after the room shows.
+    try proof.wait(16);
+    const before = r.items.items.len;
+    try w.typeText("Hello from the harness");
+    try w.key("enter");
+    try std.testing.expectEqual(before + 1, r.items.items.len);
+    try std.testing.expectEqualStrings("", proof.state.draft.bytes.items);
+    try w.expectText("Hello from the harness");
+    try proof.wait(Proof.Source.delays.echo);
+    try std.testing.expectEqual(Room.SendState.remote, r.items.items[before].send_state);
+    try proof.wait(Proof.Source.delays.answer);
+    try std.testing.expectEqual(before + 2, r.items.items.len);
+}
+
+test "older messages load above the one at the top, which stays where it was" {
+    var proof: Proof = undefined;
+    try proof.init(std.testing.allocator);
+    defer proof.deinit();
+    try proof.source.signInNow(&proof.model, proof.now_ms);
+    const r = proof.model.roomById("!zig:example.org").?;
+    proof.state.show(r);
+    try proof.open();
+    const w = proof.driver;
+
+    // Scroll to the top of what the room holds. The message watched is
+    // the oldest that is no change of membership, whose serial is not the
+    // room's key (`Proof.messageTop`).
+    const oldest = for (r.items.items) |item| {
+        if (item.content != .membership and item.serial != @backingInt(r.key)) break item.serial;
+    } else unreachable;
+    var turns: u32 = 0;
+    while (!r.is_paginating) : (turns += 1) {
+        try std.testing.expect(turns < 200);
+        try w.scroll(.{ .id = .named("messages") }, .{ .x = 0, .y = -400 });
+        try proof.wait(200);
+    }
+    try w.expectText("Loading older messages…");
+    // On to the very top, where the list's padding shows above the row.
+    try w.scroll(.{ .id = .named("messages") }, .{ .x = 0, .y = -100_000 });
+    try proof.wait(16);
+    try std.testing.expectEqual(0, (try w.scrollOffset(.{ .id = .named("messages") })).y);
+    const top = try proof.messageTop(oldest);
+    const front = r.front;
+
+    try proof.wait(Proof.Source.delays.page);
+    try std.testing.expect(r.front > front);
+    try w.expectNoText("Loading older messages…");
+    try std.testing.expectEqual(top, try proof.messageTop(oldest));
+}
+
+test "a click opens the room's menu, whose last item asks before leaving" {
+    var proof: Proof = undefined;
+    try proof.init(std.testing.allocator);
+    defer proof.deinit();
+    try proof.source.signInNow(&proof.model, proof.now_ms);
+    const r = proof.model.roomById("!ines:example.org").?;
+    proof.state.show(r);
+    try proof.open();
+    const w = proof.driver;
+
+    try proof.click(.{ .id = .named("account") });
+    try w.expectText("Sign out");
+    try w.key("escape");
+    try w.expectNoText("Sign out");
+
+    try proof.click(.{ .id = .named("room-menu") });
+    try proof.click(.{ .id = .named("leave"), .in = .named("menu") });
+    try w.expectText("Leave Ines Duarte?");
+    try w.key("escape");
+    try w.expectNoText("Leave Ines Duarte?");
+    try std.testing.expectEqual(Room.Membership.join, r.membership);
+
+    try w.key("ctrl+shift+l");
+    try w.expectText("Leave Ines Duarte?");
+    try w.key("tab");
+    try w.key("enter");
+    try proof.wait(Proof.Source.delays.membership);
+    // The model lets go of a room left, and the window shows the list.
+    try std.testing.expectEqual(null, proof.model.roomById("!ines:example.org"));
+    try std.testing.expectEqual(null, proof.state.shown);
+}
+
+test "Ctrl+K finds a room by its name, and Enter opens it" {
+    var proof: Proof = undefined;
+    try proof.init(std.testing.allocator);
+    defer proof.deinit();
+    try proof.source.signInNow(&proof.model, proof.now_ms);
+    proof.state.show(proof.model.roomById("!ines:example.org").?);
+    try proof.open();
+    const w = proof.driver;
+    try proof.wait(16);
+
+    // As in the window: the room's menu, closed with Escape, before the
+    // search.
+    try proof.click(.{ .id = .named("room-menu") });
+    try w.key("escape");
+    try proof.wait(16);
+    try w.key("ctrl+k");
+    try proof.wait(16);
+    try w.typeText("zig");
+    try w.expectText("Matching rooms");
+    try w.key("enter");
+    try std.testing.expectEqual(proof.model.roomById("!zig:example.org").?.key, proof.state.shown.?);
+}

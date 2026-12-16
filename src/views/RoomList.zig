@@ -148,7 +148,7 @@ fn head(list: *RoomList, ui: *Ui, model: *Model, state: *State) !void {
         defer ui.close(menu);
         ui.describe(menu, .{ .role = .menu, .name = "Account" });
         if (ui.wasDismissed(menu) or ui.takeAction(menu) == zui.input.actions.dismiss) list.is_account_open = false;
-        if (menuItem(ui, .named("sign-out"), "Sign out", true)) {
+        if (menuItem(ui, .named("sign-out"), icons.log_out, "Sign out", true)) {
             list.is_account_open = false;
             try model.signOut();
         }
@@ -189,11 +189,13 @@ fn filterField(ui: *Ui, model: *Model, state: *State) !void {
     }
 }
 
-/// An item of a menu. Returns whether it was chosen.
-pub fn menuItem(ui: *Ui, id: zui.Tape.Id, label: []const u8, is_destructive: bool) bool {
+/// An item of a menu, with `icon` before its label when it has one.
+/// Returns whether it was chosen.
+pub fn menuItem(ui: *Ui, id: zui.Tape.Id, icon: ?zui.icon.Icon, label: []const u8, is_destructive: bool) bool {
     const classes: []const Class = if (is_destructive) comptime &.{ .named("menu-item"), .named("destructive") } else comptime &.{.named("menu-item")};
     const item = ui.open(.{ .id = id, .width = .fill, .clickable = true, .focusable = true, .classes = classes });
     defer ui.close(item);
+    if (icon) |drawn| ui.icon(drawn, .{ .size = 16 });
     ui.write(label, .{});
     ui.describe(item, .{ .role = .menu_item, .name = label });
     return ui.wasClicked(item);

@@ -71,6 +71,7 @@ pub fn render(composer: *Composer, ui: *Ui, props: Props) !void {
     }
 
     const send = ui.open(.{ .id = .named("send"), .clickable = true, .focusable = true, .classes = comptime &.{ .named("droplet"), .named("send") } });
+    ui.icon(if (props.editing != null) icons.check else icons.send, .{ .size = 16 });
     ui.write(if (props.editing != null) "Save" else "Send", .{});
     ui.describe(send, .{ .role = .button });
     ui.close(send);

@@ -113,7 +113,7 @@ fn header(view: *RoomView, ui: *Ui, props: Props) !void {
         look.text(ui, r.name, look.classes.title, .{ .overflow = .ellipsis, .max_lines = 1 });
         if (r.encryption != null) {
             const mark = ui.open(.{ .id = .named("encrypted"), .direction = .row, .align_cross = .center, .gap = 3, .classes = comptime &.{ .named("chip"), .named("encrypted") } });
-            ui.icon(icons.check, .{ .size = 12 });
+            ui.icon(icons.lock, .{ .size = 12 });
             ui.write("Encrypted", .{});
             ui.describe(mark, .{ .role = .status, .name = "Encrypted room" });
             ui.tooltip(mark, "Messages here are end-to-end encrypted", .{});
@@ -125,7 +125,7 @@ fn header(view: *RoomView, ui: *Ui, props: Props) !void {
 
     var buffer: [32]u8 = undefined;
     const count = std.mem.print(&buffer, "{d} {s}", .{ r.joined_member_count, if (r.joined_member_count == 1) "member" else "members" }) catch "Members";
-    const members = look.tool(ui, .named("members"), icons.info, count, .icon_and_name, if (props.is_members_shown) comptime &.{ .named("tool"), .named("on"), .named("members-tool") } else comptime &.{ .named("tool"), .named("members-tool") });
+    const members = look.tool(ui, .named("members"), icons.users, count, .icon_and_name, if (props.is_members_shown) comptime &.{ .named("tool"), .named("on"), .named("members-tool") } else comptime &.{ .named("tool"), .named("members-tool") });
     ui.tooltip(members, "Show or hide the members (Ctrl+I)", .{});
     if (ui.wasClicked(members)) ui.dispatchAction(keys.actions.toggle_members);
 
@@ -145,12 +145,12 @@ fn header(view: *RoomView, ui: *Ui, props: Props) !void {
     defer ui.close(menu);
     ui.describe(menu, .{ .role = .menu, .name = "Room" });
     var is_done = ui.wasDismissed(menu) or ui.takeAction(menu) == zui.input.actions.dismiss;
-    if (RoomList.menuItem(ui, .named("toggle-members"), if (props.is_members_shown) "Hide the members" else "Show the members", false)) {
+    if (RoomList.menuItem(ui, .named("toggle-members"), icons.users, if (props.is_members_shown) "Hide the members" else "Show the members", false)) {
         ui.dispatchAction(keys.actions.toggle_members);
         is_done = true;
     }
     ui.close(ui.open(.{ .width = .fill, .classes = comptime &.{.named("menu-separator")} }));
-    if (RoomList.menuItem(ui, .named("leave"), "Leave the room…", true)) {
+    if (RoomList.menuItem(ui, .named("leave"), icons.log_out, "Leave the room…", true)) {
         ui.dispatchAction(keys.actions.leave_room);
         is_done = true;
     }

@@ -156,7 +156,7 @@ pub fn render(message: *Message, ui: *Ui, props: Props) !void {
         // it floats over the top of the gutter and takes no room.
         const corner = ui.open(.{ .position = .absolute, .inset = &.{ .top = .{ .fixed = -12 }, .right = .{ .fixed = 6 } } });
         defer ui.close(corner);
-        const more = look.tool(ui, .named("more"), icons.menu, "Message menu", .icon, comptime &.{ .named("tool"), .named("icon"), .named("more") });
+        const more = look.tool(ui, .named("more"), icons.ellipsis_vertical, "Message menu", .icon, comptime &.{ .named("tool"), .named("icon"), .named("more") });
         if (ui.wasClicked(more)) message.is_menu_open = !message.is_menu_open;
         if (message.is_menu_open) try message.menu(ui, props, item, more, is_own);
     }
@@ -204,21 +204,21 @@ fn menu(message: *Message, ui: *Ui, props: Props, item: *const Room.Item, anchor
             }
         }
     }
-    if (is_sent and item.isMessage() and RoomList.menuItem(ui, .named("reply"), "Reply", false)) {
+    if (is_sent and item.isMessage() and RoomList.menuItem(ui, .named("reply"), icons.reply, "Reply", false)) {
         props.state.replyTo(item.event_id);
         is_done = true;
     }
-    if (is_sent and is_own and body != null and item.content != .image and RoomList.menuItem(ui, .named("edit"), "Edit", false)) {
+    if (is_sent and is_own and body != null and item.content != .image and RoomList.menuItem(ui, .named("edit"), icons.pencil, "Edit", false)) {
         try props.state.startEdit(item.event_id, body.?);
         is_done = true;
     }
-    if (body) |text| if (RoomList.menuItem(ui, .named("copy"), "Copy the text", false)) {
+    if (body) |text| if (RoomList.menuItem(ui, .named("copy"), icons.copy, "Copy the text", false)) {
         ui.copy(.clipboard, text);
         is_done = true;
     };
     if (is_sent and is_own and item.isMessage()) {
         ui.close(ui.open(.{ .width = .fill, .classes = comptime &.{.named("menu-separator")} }));
-        if (RoomList.menuItem(ui, .named("delete"), "Delete…", true)) {
+        if (RoomList.menuItem(ui, .named("delete"), icons.trash_2, "Delete…", true)) {
             ui.chooseAnswer(.named("delete"), .{
                 .level = .destructive,
                 .message = "Delete this message?",

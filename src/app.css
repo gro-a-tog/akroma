@@ -212,15 +212,11 @@
   gap: var(--space-4);
 }
 
-/* The pill that says older messages are on their way, on frost. It has
-   one shadow, where Meniscus gives frost two, and no hover look: zui
-   panics at scene.zig:4026 on an element with a look and two outer
-   shadows in a positioned tape (.audit/probes/app-frontend/zui-gaps.md). */
+/* The pill that says older messages are on their way: frost, which floats
+   over the timeline, in the shape of a pill. */
 .loading-pill {
   padding: 3px 12px;
   border-radius: 999px;
-  background-color: var(--frost-color);
-  box-shadow: 0 3px 10px #00000026;
   font-size: var(--type-caption);
 }
 

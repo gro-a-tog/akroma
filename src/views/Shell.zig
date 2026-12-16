@@ -200,18 +200,6 @@ const Proof = struct {
         try proof.driver.settle();
     }
 
-    /// Clicks the element `target` names as a hand does, with a frame
-    /// between the press and the release. zui loses a click whose press
-    /// and release come in one frame when the press changed a look
-    /// (.audit/probes/app-frontend/zui-gaps.md), which the harness's own
-    /// `click` sends.
-    fn click(proof: *Proof, target: zui.testing.Harness.Target) !void {
-        const w = proof.driver;
-        const at = (try w.find(target)).center();
-        try w.act(&.{ .{ .pointer_move = at }, .{ .pointer_button = .{ .position = at, .button = .left, .pressed = true } } });
-        try w.act(&.{.{ .pointer_button = .{ .position = at, .button = .left, .pressed = false } }});
-    }
-
     /// Where the message `serial` of the room shown is in the window. The
     /// message's slot has the id `.index(serial)`, and so has the room
     /// view's when the room's key is that number, so the two must differ.
@@ -305,13 +293,13 @@ test "a click opens the room's menu, whose last item asks before leaving" {
     try proof.open();
     const w = proof.driver;
 
-    try proof.click(.{ .id = .named("account") });
+    try w.click(.{ .id = .named("account") });
     try w.expectText("Sign out");
     try w.key("escape");
     try w.expectNoText("Sign out");
 
-    try proof.click(.{ .id = .named("room-menu") });
-    try proof.click(.{ .id = .named("leave"), .in = .named("menu") });
+    try w.click(.{ .id = .named("room-menu") });
+    try w.click(.{ .id = .named("leave"), .in = .named("menu") });
     try w.expectText("Leave Ines Duarte?");
     try w.key("escape");
     try w.expectNoText("Leave Ines Duarte?");
@@ -339,7 +327,7 @@ test "Ctrl+K finds a room by its name, and Enter opens it" {
 
     // As in the window: the room's menu, closed with Escape, before the
     // search.
-    try proof.click(.{ .id = .named("room-menu") });
+    try w.click(.{ .id = .named("room-menu") });
     try w.key("escape");
     try proof.wait(16);
     try w.key("ctrl+k");

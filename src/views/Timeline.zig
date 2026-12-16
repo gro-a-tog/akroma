@@ -106,9 +106,7 @@ pub fn render(timeline: *Timeline, ui: *Ui, props: Props) !void {
             .align_cross = .center,
         });
         defer ui.close(over);
-        // One shadow and no hover look: zui panics on an element with a
-        // look and two outer shadows here (zui-gaps.md).
-        const pill = ui.open(.{ .classes = comptime &.{.named("loading-pill")} });
+        const pill = ui.open(.{ .classes = comptime &.{ .named("frost"), .named("loading-pill") } });
         ui.write("Loading older messages…", .{});
         ui.describe(pill, .{ .role = .status });
         ui.close(pill);

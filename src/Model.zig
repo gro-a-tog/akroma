@@ -28,6 +28,10 @@ gpa: Allocator,
 /// Holds every string, picture and list the model keeps.
 arena_state: std.heap.ArenaAllocator,
 sign_in: SignIn = .{},
+/// The password of the sign-in the source has yet to answer, which its
+/// request names. It lives apart from the arena, in `gpa`, so that the
+/// model can zero it and free it as soon as the source answers.
+password: ?[]u8 = null,
 session: ?Session = null,
 /// Every room the user is in or is invited to, in the order they came.
 /// The model owns each.
@@ -88,6 +92,8 @@ pub const SignIn = struct {
 /// What a view asked of the source. Each names a room by its key, which
 /// outlives any reordering, and a message by its event id.
 pub const Request = union(enum) {
+    /// `Client.login`. The model zeroes the password when the source
+    /// answers, so the source reads it before then and keeps no copy.
     sign_in: struct { homeserver: []const u8, user: []const u8, password: []const u8 },
     sign_out,
     /// `Client.sendText`, with the transaction id of the local echo.
@@ -117,6 +123,7 @@ pub fn init(gpa: Allocator) Model {
 }
 
 pub fn deinit(model: *Model) void {
+    model.forgetPassword();
     for (model.rooms.items) |r| model.gpa.destroy(r);
     model.rooms.deinit(model.gpa);
     model.ids.deinit(model.gpa);
@@ -164,16 +171,24 @@ pub fn userId(model: *const Model) []const u8 {
 
 // What the views ask.
 
-/// Asks the source to sign in. A form with an empty field fails at once.
+/// Asks the source to sign in. A form with an empty field fails at once,
+/// and a sign-in that waits for its answer takes no other.
 pub fn requestSignIn(model: *Model, homeserver: []const u8, user: []const u8, password: []const u8) Allocator.Error!void {
+    if (model.sign_in.is_pending) return;
     model.touch();
     if (homeserver.len == 0 or user.len == 0 or password.len == 0) {
         model.sign_in.failure = .missing;
         return;
     }
+    const kept = try model.gpa.dupe(u8, password);
+    errdefer {
+        std.crypto.secureZero(u8, kept);
+        model.gpa.free(kept);
+    }
+    try model.queue(.{ .sign_in = .{ .homeserver = try model.keep(homeserver), .user = try model.keep(user), .password = kept } });
+    model.password = kept;
     model.sign_in.is_pending = true;
     model.sign_in.failure = null;
-    try model.queue(.{ .sign_in = .{ .homeserver = try model.keep(homeserver), .user = try model.keep(user), .password = try model.keep(password) } });
 }
 
 /// Sends `body` to `r`, quoting the message with `reply_to`, and shows it
@@ -281,7 +296,7 @@ fn queue(model: *Model, request: Request) Allocator.Error!void {
 
 /// What the views asked since the last call, oldest first, which the
 /// caller handles before its next call. The model keeps the strings they
-/// name.
+/// name, and a sign-in's password until the source answers it.
 pub fn takeRequests(model: *Model, buffer: *std.ArrayList(Request)) Allocator.Error!void {
     buffer.clearRetainingCapacity();
     try buffer.appendSlice(model.gpa, model.requests.items);
@@ -290,19 +305,32 @@ pub fn takeRequests(model: *Model, buffer: *std.ArrayList(Request)) Allocator.Er
 
 // What the source writes.
 
-/// Signs the user in, as `Client.login` does once the server agrees.
+/// Signs the user in, as `Client.login` does once the server agrees, and
+/// zeroes the password the request named.
 pub fn finishSignIn(model: *Model, session: Session) void {
+    model.forgetPassword();
     model.session = session;
     model.sign_in.is_pending = false;
     model.sign_in.failure = null;
     model.touch();
 }
 
-/// Says why the server refused to sign in.
+/// Says why the server refused to sign in, and zeroes the password the
+/// request named.
 pub fn refuseSignIn(model: *Model, failure: SignIn.Failure) void {
+    model.forgetPassword();
     model.sign_in.is_pending = false;
     model.sign_in.failure = failure;
     model.touch();
+}
+
+/// Zeroes the password of the sign-in and frees it, which the source must
+/// no longer read.
+fn forgetPassword(model: *Model) void {
+    const password = model.password orelse return;
+    std.crypto.secureZero(u8, password);
+    model.gpa.free(password);
+    model.password = null;
 }
 
 /// Forgets the session and every room, as `Client.logout` does.
@@ -466,6 +494,27 @@ test "a room with a newer message moves to the top of the list" {
     a.latest_ts = 5;
     model.sortRooms(a);
     try testing.expectEqualSlices(*Room, &.{ c, b, a }, model.joined.items);
+}
+
+test "the password of a sign-in is forgotten once the source answers" {
+    var model: Model = .init(testing.allocator);
+    defer model.deinit();
+    try model.requestSignIn("https://example.org", "me", "secret");
+    // A second sign-in waits for the answer to the first.
+    try model.requestSignIn("https://example.org", "me", "other");
+    var requests: std.ArrayList(Request) = .empty;
+    defer requests.deinit(testing.allocator);
+    try model.takeRequests(&requests);
+    try testing.expectEqual(1, requests.items.len);
+    try testing.expectEqualStrings("secret", requests.items[0].sign_in.password);
+    try testing.expectEqualStrings("secret", model.password.?);
+
+    model.refuseSignIn(.refused);
+    try testing.expectEqual(null, model.password);
+    try model.requestSignIn("https://example.org", "me", "better");
+    try testing.expectEqualStrings("better", model.password.?);
+    model.finishSignIn(.{ .homeserver = "https://example.org", .user_id = "@me:example.org", .device_id = "D", .display_name = "Me" });
+    try testing.expectEqual(null, model.password);
 }
 
 test "an empty field fails the sign-in at once, and asks nothing" {

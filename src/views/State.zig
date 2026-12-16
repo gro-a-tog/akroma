@@ -30,8 +30,9 @@ is_keys_shown: bool = false,
 /// The sign-in form.
 homeserver: Text = .{},
 user: Text = .{},
-/// The password, whose bytes the field zeroes as an edit lets them go, and
-/// `deinit` zeroes before it frees them.
+/// The password, whose bytes the field zeroes as an edit lets them go.
+/// `forgetPassword` zeroes the rest once the user is signed in, and
+/// `deinit` before it frees them.
 password: Text = .{},
 /// The text of the room list's filter, and the joined rooms whose names
 /// hold it, which the list fills as it renders.
@@ -83,8 +84,7 @@ pub fn init(gpa: Allocator) Allocator.Error!State {
 pub fn deinit(state: *State) void {
     state.homeserver.deinit(state.gpa);
     state.user.deinit(state.gpa);
-    // The password leaves no copy behind in the memory it frees.
-    @memset(state.password.bytes.items, 0);
+    state.forgetPassword();
     state.password.deinit(state.gpa);
     state.filter.deinit(state.gpa);
     state.matches.deinit(state.gpa);
@@ -157,6 +157,15 @@ pub fn sendDraft(state: *State, model: *Model, r: *Room) Allocator.Error!void {
     state.reply_to = null;
     state.editing = null;
     state.touch();
+}
+
+/// Zeroes the password the form holds and empties its field, so that no
+/// copy of it outlives the sign-in.
+pub fn forgetPassword(state: *State) void {
+    // `clear` marks the bytes undefined, which a safe build writes over
+    // them, so the zeroing comes after it.
+    state.password.clear();
+    std.crypto.secureZero(u8, state.password.bytes.allocatedSlice());
 }
 
 /// Asks the model to sign in with the form's fields.

@@ -44,6 +44,9 @@ pub fn render(shell: *Shell, ui: *Ui, props: Props) !void {
         });
         return;
     }
+    // Once the user is signed in, the form's password is zeroed, and a
+    // sign-out shows the form empty.
+    if (state.password.bytes.items.len != 0) state.forgetPassword();
 
     try shell.takeActions(ui, model, state);
     const shown: ?*Room = if (state.shown) |key| model.room(key) else null;
@@ -225,6 +228,10 @@ test "the demo account signs in, a room is chosen by keyboard, and a message sen
     try proof.wait(Proof.Source.delays.sign_in);
     try std.testing.expect(proof.model.session != null);
     try w.expectText("No room is open");
+    // No copy of the password is left, in the form or in the model.
+    try std.testing.expectEqualStrings("", proof.state.password.bytes.items);
+    try std.testing.expect(std.mem.allEqual(u8, proof.state.password.bytes.allocatedSlice(), 0));
+    try std.testing.expectEqual(null, proof.model.password);
 
     // Alt+Down opens the first room of the list, and again the second.
     try w.key("alt+down");

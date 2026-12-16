@@ -45,10 +45,14 @@ pub fn render(view: *RoomView, ui: *Ui, props: Props) !void {
     const r = props.room;
     const model = props.model;
     const state = props.state;
-    const column = ui.open(.{ .width = .fill, .height = .fill, .classes = comptime &.{.named("paper-room")} });
+    // The header lies on the window's glass, and the room's history and
+    // composer on a sheet of paper below it.
+    const column = ui.open(.{ .width = .fill, .height = .fill });
     defer ui.close(column);
 
     try view.header(ui, props);
+    const sheet = ui.open(.{ .id = .named("sheet"), .width = .fill, .height = .fill, .classes = comptime &.{ .named("paper"), .named("room-sheet") } });
+    defer ui.close(sheet);
     _ = ui.mount(Timeline, .{
         .model = model,
         .state = state,
@@ -91,8 +95,10 @@ fn header(view: *RoomView, ui: *Ui, props: Props) !void {
         .width = .fill,
         .align_cross = .center,
         .gap = 10,
-        .padding = .symmetric(14, 10),
-        .classes = comptime &.{ .named("room-header"), .named("glass"), .named("line-bottom") },
+        // The sheet's margin of 11 and the timeline's padding of 12, so that
+        // the room's avatar stands over the senders' avatars.
+        .padding = .symmetric(23, 10),
+        .classes = comptime &.{.named("room-header")},
     });
     defer ui.close(bar);
 

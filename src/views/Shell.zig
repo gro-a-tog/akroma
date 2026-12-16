@@ -89,7 +89,7 @@ pub fn render(shell: *Shell, ui: *Ui, props: Props) !void {
             });
         }
     } else {
-        const empty = ui.open(.{ .width = .fill, .height = .fill, .align_main = .center, .align_cross = .center, .gap = 6, .classes = comptime &.{ .named("room-pane"), .named("paper-empty") } });
+        const empty = ui.open(.{ .width = .fill, .height = .fill, .align_main = .center, .align_cross = .center, .gap = 6, .classes = comptime &.{ .named("room-pane"), .named("paper"), .named("paper-empty") } });
         defer ui.close(empty);
         look.text(ui, "No room is open", look.classes.title, .{});
         look.text(ui, "Choose a room from the list, or press Ctrl+K to find one.", look.classes.secondary, .{});

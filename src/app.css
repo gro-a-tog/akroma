@@ -87,22 +87,22 @@
   font-size: var(--type-small);
 }
 
-/* The room. */
-.paper-room {
-  background-color: var(--paper);
+/* The room: its header on the window's glass, and below it one sheet of
+   paper, inset from the glass around it as the reference's editor is. zui
+   clips to rectangles only, so nothing in the sheet paints a background of
+   its own that would square the sheet's corners. */
+.room-sheet {
+  margin: 0 11px 11px;
 }
 
-.room-header {
-  border-radius: 0;
+/* With no room open, an empty sheet where the room would be. */
+.room-pane.paper-empty {
+  margin: 11px;
 }
 
 .chip.encrypted {
   cursor: default;
   color: var(--success);
-}
-
-.timeline {
-  background-color: var(--paper);
 }
 
 .day-line {
@@ -209,10 +209,18 @@
   font-size: var(--type-caption);
 }
 
-/* The composer, on paper, under a line. */
+/* The composer, at the foot of the sheet under a line. Its field is paper
+   on paper, so it takes an edge, as a tool on paper does. */
 .composer {
-  background-color: var(--paper);
   border-top: 1px solid var(--line);
+}
+
+.composer .field {
+  border-color: var(--line);
+}
+
+.composer .field:focus-within {
+  border-color: var(--accent);
 }
 
 .banner {

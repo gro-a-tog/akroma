@@ -63,6 +63,10 @@ pub const quick_reactions = [_][]const u8{ "👍", "❤️", "😂", "🎉", "�
 /// The width of the column of avatars.
 const gutter = 44;
 
+/// The width of the gutter at the end of a message, which holds the count
+/// and three avatars of its readers.
+const receipts_width = 64;
+
 pub fn render(message: *Message, ui: *Ui, props: Props) !void {
     const r = props.room;
     const item = &r.items.items[props.index];
@@ -95,6 +99,7 @@ pub fn render(message: *Message, ui: *Ui, props: Props) !void {
         .width = .fill,
         .gap = 8,
         .padding = .symmetric(6, 3),
+        .position = .relative,
         .clickable = true,
         .focusable = true,
         .key_context = .named("message"),
@@ -139,12 +144,20 @@ pub fn render(message: *Message, ui: *Ui, props: Props) !void {
     ui.close(column);
 
     {
-        const end = ui.open(.{ .direction = .column, .align_cross = .end, .gap = 4, .height = .fill });
+        // Who has read up to here, in a row along the foot of a gutter
+        // that every message keeps, as Element shows them, so that they
+        // never make a message taller.
+        const end = ui.open(.{ .direction = .row, .width = .{ .fixed = receipts_width }, .height = .fill, .align_main = .end, .align_cross = .end, .classes = comptime &.{.named("readers")} });
         defer ui.close(end);
+        readers(ui, r, item, props.user_id);
+    }
+    {
+        // The message's tool shows only under the pointer or the focus, so
+        // it floats over the top of the gutter and takes no room.
+        const corner = ui.open(.{ .position = .absolute, .inset = &.{ .top = .{ .fixed = -12 }, .right = .{ .fixed = 6 } } });
+        defer ui.close(corner);
         const more = look.tool(ui, .named("more"), icons.menu, "Message menu", .icon, comptime &.{ .named("tool"), .named("icon"), .named("more") });
         if (ui.wasClicked(more)) message.is_menu_open = !message.is_menu_open;
-        ui.close(ui.open(.{ .height = .fill }));
-        readers(ui, r, item, props.user_id);
         if (message.is_menu_open) try message.menu(ui, props, item, more, is_own);
     }
 
@@ -337,22 +350,23 @@ fn reactions(ui: *Ui, props: Props, item: *const Room.Item) !void {
     }
 }
 
-/// Who has read up to this message, besides the account: small avatars,
-/// and how many more.
+/// Who has read up to this message, besides the account: how many more
+/// than three, then up to three small avatars, which the sheet overlaps.
 fn readers(ui: *Ui, r: *const Room, item: *const Room.Item, user_id: []const u8) void {
-    var shown: usize = 0;
-    var more: usize = 0;
+    const shown_max = 3;
+    var others: usize = 0;
     for (item.readers.items) |reader| {
+        if (!std.mem.eql(u8, reader, user_id)) others += 1;
+    }
+    if (others > shown_max) look.print(ui, "+{d}", .{others - shown_max}, comptime &.{ .named("type-micro"), .named("type-tertiary"), .named("readers-more") }, .{});
+    var shown: usize = 0;
+    for (item.readers.items) |reader| {
+        if (shown == shown_max) break;
         if (std.mem.eql(u8, reader, user_id)) continue;
-        if (shown == 3) {
-            more += 1;
-            continue;
-        }
         const member = r.member(reader);
         look.avatar(ui, .index(shown), r.displayName(reader), reader, if (member) |m| m.avatar else null, 16);
         shown += 1;
     }
-    if (more != 0) look.print(ui, "+{d}", .{more}, look.classes.micro, .{});
 }
 
 /// A line that says who joined or left.

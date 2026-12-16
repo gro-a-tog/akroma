@@ -193,6 +193,21 @@
   box-shadow: var(--shadow);
 }
 
+/* Who has read up to a message: avatars that overlap in a row, each
+   ringed in the paper so that the circles stay apart, after the count of
+   the rest, as Element draws them. */
+.readers .avatar {
+  box-shadow: 0 0 0 1.5px var(--paper);
+}
+
+.readers .avatar + .avatar {
+  margin-left: -4px;
+}
+
+.readers-more {
+  margin-right: 3px;
+}
+
 .chip.reaction {
   gap: var(--space-4);
 }

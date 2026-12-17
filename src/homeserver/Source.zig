@@ -217,15 +217,14 @@ pub fn answerSecret(source: *Source, model: *Model, answered: zui.desktop.Secret
     }
 }
 
-/// Hands the worker the store of the account of the last run with its key,
-/// and when its device signed in.
+/// Hands the worker the store of the account of the last run with its key.
 fn openAccount(source: *Source) Allocator.Error!void {
     const accounts = source.accounts.?;
     const name = source.account.?;
     const path = try accounts.storePath(source.gpa, name);
     source.forgetStorePath();
     source.store_path = path;
-    source.worker.open(.{ .path = path, .pickle_key = &source.key, .since_ms = accounts.readSince(name) });
+    source.worker.open(.{ .path = path, .pickle_key = &source.key });
 }
 
 /// Makes the store and the key of the account a sign-in opens, or none
@@ -246,13 +245,7 @@ fn prepareAccount(source: *Source) Allocator.Error!?Worker.Store {
     source.is_restoring = false;
     source.forgetStorePath();
     source.store_path = try accounts.storePath(source.gpa, name);
-    // The device signs in now. Without the time on disk, the next launch
-    // tells a message from before the device only as one whose key is late.
-    const since_ms = Io.Clock.real.now(source.io).toMilliseconds();
-    accounts.writeSince(name, since_ms) catch |err| {
-        log.warn("cannot keep when the device signed in: {t}", .{err});
-    };
-    return .{ .path = source.store_path.?, .pickle_key = &source.key, .since_ms = since_ms };
+    return .{ .path = source.store_path.?, .pickle_key = &source.key };
 }
 
 /// Follows what `update` means for the account on disk: a sign-in keeps
@@ -1138,15 +1131,13 @@ test "alice joins an invite, leaves and forgets a room, makes one, and invites b
     try model.leave(model.roomById(vault_id).?, .{ .is_forgotten = true });
     try serveUntil(&source, &model, {}, isVaultGone);
     try testing.expectEqualStrings("leave", worldMembership(s, vault_id, alice).?);
-    {
-        const world = s.hs.lock();
-        defer s.hs.unlock();
-        try testing.expect(world.findRoom(vault_id).?.isForgotten(alice));
-    }
 
     try model.createRoom("Picnic");
     try serveUntil(&source, &model, {}, isCreateAnswered);
     try testing.expectEqual(null, model.creating.failure);
+    // The syncs since the forget, which bring the leave as Synapse does,
+    // do not bring the room back.
+    try testing.expectEqual(null, model.roomById(vault_id));
     const picnic = model.room(model.takeCreated().?).?;
     try testing.expectEqualStrings("Picnic", picnic.name);
     try testing.expectEqual(Room.Membership.join, picnic.membership);
@@ -1159,7 +1150,9 @@ test "alice joins an invite, leaves and forgets a room, makes one, and invites b
     try testing.expectEqualStrings("invite", worldMembership(s, picnic.id, "@bob:fake.local").?);
     try serveUntil(&source, &model, picnic, isBobInvited);
 
+    // A user of the server whom it does not know is invited all the same,
+    // as Synapse invites one.
     try model.invite(picnic, "@nobody:fake.local");
     try serveUntil(&source, &model, {}, isInviteAnswered);
-    try testing.expectEqual(Model.Form.Failure.not_found, model.inviting.failure.?);
+    try testing.expectEqual(null, model.inviting.failure);
 }

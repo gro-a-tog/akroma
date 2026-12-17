@@ -163,6 +163,7 @@ pub fn render(message: *Message, ui: *Ui, props: Props) !void {
         if (item.sender_trust) |sender_trust| switch (sender_trust) {
             .unverified => unverifiedMark(ui),
             .unknown_device => unknownMark(ui),
+            .unknown => goneMark(ui),
             .cross_signed, .verified => {},
         };
         switch (item.send_state) {
@@ -344,6 +345,7 @@ fn reason(why: Room.Content.Unreadable) []const u8 {
     return switch (why) {
         .before_device => "Sent before this device signed in, so this device does not have its key.",
         .missing_key => "The key of this message has not reached this device yet.",
+        .later_key => "This device has the key of later messages only, which does not open this one.",
         .withheld => |code| switch (code) {
             .blacklisted => "The sender's device did not share the key of this message: it has blocked this device.",
             .unverified => "The sender's device did not share the key of this message: it shares keys only with verified devices.",
@@ -535,6 +537,18 @@ fn unknownMark(ui: *Ui) void {
     ui.tooltip(node, "Its key came from your backup or another device, so this device cannot confirm which device sent it", .{});
 }
 
+/// The mark of a message whose sending device is not among its sender's
+/// devices that this device knows: one that signed out since, or one it
+/// never saw.
+fn goneMark(ui: *Ui) void {
+    const node = ui.open(.{ .id = .named("gone-device"), .direction = .row, .align_cross = .center, .gap = 3, .classes = comptime &.{ .named("trust-mark"), .named("warning"), .named("type-micro") } });
+    defer ui.close(node);
+    ui.icon(icons.shield_alert, .{ .size = 12 });
+    ui.write("Unknown device", .{});
+    ui.describe(node, .{ .role = .status, .name = "Encrypted by a deleted or unknown device" });
+    ui.tooltip(node, "Encrypted by a deleted or unknown device", .{});
+}
+
 fn daySeparator(ui: *Ui, ts: i64, now_ms: i64) void {
     var buffer: [48]u8 = undefined;
     const separator = ui.open(.{ .direction = .row, .width = .fill, .align_cross = .center, .gap = 10, .padding = .symmetric(0, 8), .classes = comptime &.{.named("day")} });
@@ -566,6 +580,7 @@ test "a message this device cannot read says why, and offers the key once for a 
     const w = proof.driver;
     try w.expectText(reason(.before_device));
     try w.expectText(reason(.missing_key));
+    try w.expectText(reason(.later_key));
     try w.expectText(reason(.{ .withheld = .unverified }));
     try w.expectText(reason(.bad));
     // Both messages that a key may open share one row of offers, and a

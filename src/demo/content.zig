@@ -262,10 +262,11 @@ pub const rooms = [_]RoomSpec{
         .is_encrypted = true,
         .members = &.{ 0, 8, 10 },
         // One message for each reason that a device cannot read one. The
-        // two that a key may still open come first, as one run.
+        // three that a key may still open come first, as one run.
         .lines = &.{
             .{ .who = 8, .minutes_ago = 2520, .unreadable = .before_device },
             .{ .who = 8, .minutes_ago = 2519, .unreadable = .missing_key },
+            .{ .who = 8, .minutes_ago = 2518, .unreadable = .later_key },
             .{ .who = 10, .minutes_ago = 2515, .unreadable = .{ .withheld = .unverified } },
             .{ .who = 10, .minutes_ago = 2514, .unreadable = .{ .withheld = .blacklisted } },
             .{ .who = 8, .minutes_ago = 2509, .unreadable = .unknown_algorithm },

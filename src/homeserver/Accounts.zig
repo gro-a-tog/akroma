@@ -43,7 +43,6 @@ const file_permissions: Io.File.Permissions = .fromMode(0o600);
 const store_file = "store.db";
 const key_file = "pickle-key";
 const last_file = "last";
-const since_file = "since";
 
 /// The variables of the XDG Base Directory Specification that place the
 /// directory.
@@ -189,29 +188,6 @@ pub fn readKey(accounts: *Accounts, name: Name, key: *Key) bool {
     return isKey(read);
 }
 
-/// Keeps when the device of `name` signed in, in milliseconds since the
-/// epoch, which tells a message sent before the device from one whose key
-/// is only late.
-pub fn writeSince(accounts: *Accounts, name: Name, since_ms: i64) !void {
-    const io = accounts.io;
-    var buffer: [20]u8 = undefined;
-    const text = std.mem.print(&buffer, "{d}", .{since_ms}) catch unreachable;
-    var dir = try accounts.handle.openDir(io, &name, .{});
-    defer dir.close(io);
-    try dir.writeFile(io, .{ .sub_path = since_file, .data = text, .flags = .{ .permissions = file_permissions } });
-}
-
-/// When the device of `name` signed in, or null for an account that kept
-/// no time.
-pub fn readSince(accounts: *Accounts, name: Name) ?i64 {
-    const io = accounts.io;
-    var dir = accounts.handle.openDir(io, &name, .{}) catch return null;
-    defer dir.close(io);
-    var buffer: [20]u8 = undefined;
-    const read = dir.readFile(io, since_file, &buffer) catch return null;
-    return std.fmt.parseInt(i64, read, 10) catch null;
-}
-
 fn isHex(bytes: []const u8) bool {
     for (bytes) |c| if (!std.ascii.isHex(c)) return false;
     return true;
@@ -238,9 +214,6 @@ test "an account's directory and its files are its user's alone, and go with it"
     var read: Key = undefined;
     try testing.expect(accounts.readKey(name, &read));
     try testing.expectEqualSlices(u8, &key, &read);
-    try testing.expectEqual(null, accounts.readSince(name));
-    try accounts.writeSince(name, 1_797_525_297_275);
-    try testing.expectEqual(1_797_525_297_275, accounts.readSince(name).?);
 
     const store_path = try accounts.storePath(testing.allocator, name);
     defer testing.allocator.free(store_path);
@@ -250,7 +223,7 @@ test "an account's directory and its files are its user's alone, and go with it"
     }
     var dir = try accounts.handle.openDir(testing.io, &name, .{});
     defer dir.close(testing.io);
-    for ([_][]const u8{ store_file, key_file, since_file }) |file| {
+    for ([_][]const u8{ store_file, key_file }) |file| {
         const stat = try dir.statFile(testing.io, file, .{});
         try testing.expectEqual(0o600, stat.permissions.toMode() & 0o777);
     }

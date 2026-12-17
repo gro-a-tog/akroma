@@ -273,7 +273,9 @@ fn restore(w: *Worker, batch: *Batch) !?Trust.Failure {
 pub fn afterSync(w: *Worker, batch: *Batch, changes: *const matrix.Changes) !void {
     if (w.client.crypto == null) return;
     for (changes.rooms.items) |change| {
-        if (change.decrypted_events != 0 or change.checked_events != 0) try addDecrypted(w, batch, change.room);
+        // matrix-sdk notes `missing` when it learns anew why an event waits
+        // for its key, and the line that says why reads otherwise.
+        if (change.decrypted_events != 0 or change.checked_events != 0 or change.what.missing) try addDecrypted(w, batch, change.room);
         if ((change.what.joined or change.what.members) and change.room.encryption != null) {
             try addUsers(w, batch, change.room.members.keys());
         }
@@ -281,8 +283,15 @@ pub fn afterSync(w: *Worker, batch: *Batch, changes: *const matrix.Changes) !voi
     if (changes.identities.len != 0) {
         var users: std.ArrayList([]const u8) = .empty;
         defer users.deinit(w.gpa);
-        for (changes.identities) |change| try users.append(w.gpa, change.user_id);
+        var is_own = false;
+        for (changes.identities) |change| {
+            try users.append(w.gpa, change.user_id);
+            if (std.mem.eql(u8, change.user_id, w.client.user_id orelse "")) is_own = true;
+        }
         try addUsers(w, batch, users.items);
+        // The account's own trust changes when another of its devices signs
+        // in or out, or is verified elsewhere, and the device list with it.
+        if (is_own) _ = try addSecurity(w, batch);
     }
     if (changes.has_verifications) {
         startReady(w);
@@ -329,29 +338,16 @@ fn addAfterFlows(w: *Worker, batch: *Batch) !void {
     _ = try addSecurity(w, batch);
 }
 
-/// How many room keys this device holds that the key backup lacks, up to
-/// `Trust.max_counted_keys`. matrix-sdk has no call that says so, so the store's list
-/// of them is read (`.audit/probes/client-trust/sdk-gaps.md`, entry 5).
-/// A key restored from the backup is in it already, and the list leaves it
-/// out.
+/// How many room keys this device holds that the key backup lacks. A key
+/// restored from the backup is in it already.
 fn countUnbacked(w: *Worker) !usize {
     if (w.client.crypto == null) return 0;
-    const Counter = struct {
-        count: usize = 0,
-
-        pub fn session(counter: *@This(), _: matrix.Store.UnbackedRow) !void {
-            counter.count += 1;
-        }
-    };
-    var counter: Counter = .{};
-    try w.client.store.loadUnbacked(Trust.max_counted_keys, &counter);
-    return counter.count;
+    return @intCast(try w.client.countUnbackedKeys());
 }
 
 fn holdsBackupKey(w: *Worker) !bool {
-    const m = if (w.client.crypto) |*m| m else return false;
-    const b = try matrix.crypto.Trust.loadBackup(m, &w.client.store);
-    return b.decryption != null;
+    if (w.client.crypto == null) return false;
+    return (try w.client.getKeyStatus()).has_backup_key;
 }
 
 /// Hands the model every flow the client knows. `opened` names the one the
@@ -428,14 +424,9 @@ fn userTrustOf(w: *Worker, user_id: []const u8) Trust.UserTrust {
 /// encrypted, and null for one that did not.
 pub fn senderTrust(w: *Worker, entry: matrix.room.Timeline.Entry) ?Trust.SenderTrust {
     if (entry.encryption != .decrypted) return null;
-    const device_id = entry.sender_device orelse {
-        // matrix-sdk names no device for a message of this device's own
-        // session either, so a message of the account's own that names no
-        // device carries no mark (`.audit/probes/client-trust/
-        // sdk-gaps.md`, entry 4).
-        if (std.mem.eql(u8, entry.sender, w.client.user_id orelse "")) return null;
-        return .unknown_device;
-    };
+    // matrix-sdk names this device as the sender of a message of its own
+    // session, so only a key from the backup or another device names none.
+    const device_id = entry.sender_device orelse return .unknown_device;
     const device_trust = w.client.deviceTrust(entry.sender, device_id) catch return .unverified;
     return switch (device_trust) {
         inline else => |t| @field(Trust.SenderTrust, @tagName(t)),
@@ -443,16 +434,17 @@ pub fn senderTrust(w: *Worker, entry: matrix.room.Timeline.Entry) ?Trust.SenderT
 }
 
 /// Tells the model how every message that came encrypted in `r` reads
-/// now. Its cost grows with the events the client holds of the room, so
-/// it runs only when a sync or a restore says keys came or senders were
-/// checked.
+/// now, and why each that still waits for its key does. Its cost grows
+/// with the events the client holds of the room, so it runs only when a
+/// sync or a restore says keys came, senders were checked, or a reason to
+/// wait changed.
 fn addDecrypted(w: *Worker, batch: *Batch, r: *const matrix.Room) !void {
     const arena = batch.arena();
     var events: std.ArrayList(Decrypted) = .empty;
     const timeline = &r.timeline;
     for (0..timeline.len()) |i| {
         const entry = timeline.get(i);
-        if (entry.encryption != .decrypted) continue;
+        if (entry.encryption != .decrypted and entry.encryption != .missing_session) continue;
         const happening = try w.happeningOf(batch, r.id, entry);
         try events.append(arena, .{
             .event_id = try batch.dupe(entry.id),
@@ -467,46 +459,34 @@ fn addDecrypted(w: *Worker, batch: *Batch, r: *const matrix.Room) !void {
 /// Reads where the account stands, and tells the model, with its devices.
 fn addSecurity(w: *Worker, batch: *Batch) !Trust.Security {
     const security = try securityOf(w);
-    const devices = try devicesOf(w, batch, security);
+    const devices = try devicesOf(w, batch);
     try add(batch, .{ .security = .{ .security = security, .devices = devices } });
     w.trust_state.security = security;
     return security;
 }
 
-/// Where the account stands. matrix-sdk's `Client` has no call that says
-/// whether this device holds the private cross-signing keys or the
-/// backup's, or whether the account's self-signing key signed this device,
-/// since `deviceTrust` calls this device verified whatever signed it, so
-/// they are read from its `crypto.Trust` (`.audit/probes/client-trust/
-/// sdk-gaps.md`, entries 1 and 2). matrix-sdk signs this device whenever
-/// it takes the self-signing key, so holding the key that the account's
-/// identity shows is what says this device is signed.
+/// Where the account stands, as matrix-sdk's `Client` says: which private
+/// keys this device holds, whether it backs up, and whether the account's
+/// self-signing key signed it, which `deviceTrust` judges by signatures.
 fn securityOf(w: *Worker) !Trust.Security {
     const c = &w.client;
     const me = c.user_id orelse return .{};
-    const m = if (c.crypto) |*m| m else return .{};
-    const store = &c.store;
-    const private = try matrix.crypto.Trust.privateKeys(m, store);
-    const backup = try matrix.crypto.Trust.loadBackup(m, store);
-    const identity = try matrix.crypto.Trust.getIdentity(m, store, me);
-    const is_signed = if (identity) |i| if (i.self_signing) |shown| if (private.publicKey(.self_signing)) |held|
-        std.mem.eql(u8, &shown, &held)
-    else
-        false else false else false;
+    const this = c.device_id orelse return .{};
+    if (c.crypto == null) return .{};
+    const status = try c.getKeyStatus();
     return .{
-        .has_identity = identity != null,
-        .is_verified = is_signed and try c.userTrust(me) == .verified,
-        .holds_keys = private.has(.master) and private.has(.self_signing) and private.has(.user_signing),
-        .has_backup = backup.decryption != null,
-        .is_backing_up = backup.version != null and backup.decryption != null,
+        .has_identity = try c.masterKey(me) != null,
+        .is_verified = try c.deviceTrust(me, this) == .verified,
+        .holds_keys = status.has_master and status.has_self_signing and status.has_user_signing,
+        .has_backup = status.has_backup_key,
+        .is_backing_up = status.is_backing_up,
         .has_storage = w.trust_state.has_made_storage or c.account_data.contains("m.secret_storage.default_key"),
     };
 }
 
 /// The account's devices, this one first, with their strings in the
-/// batch. This one is as verified as `security` says, since matrix-sdk's
-/// `deviceTrust` calls this device verified whatever signed it.
-fn devicesOf(w: *Worker, batch: *Batch, security: Trust.Security) ![]const Trust.Device {
+/// batch.
+fn devicesOf(w: *Worker, batch: *Batch) ![]const Trust.Device {
     const c = &w.client;
     const me = c.user_id orelse return &.{};
     const this = c.device_id orelse return &.{};
@@ -524,8 +504,7 @@ fn devicesOf(w: *Worker, batch: *Batch, security: Trust.Security) ![]const Trust
     var visitor: Visitor = .{ .arena = arena };
     try c.loadDevices(me, &visitor);
     var devices: std.ArrayList(Trust.Device) = .empty;
-    const this_trust: Trust.DeviceTrust = if (security.is_verified) .verified else .unverified;
-    try devices.append(arena, .{ .id = try batch.dupe(this), .trust = this_trust, .is_this = true });
+    try devices.append(arena, .{ .id = try batch.dupe(this), .trust = deviceTrustOf(w, me, this), .is_this = true });
     // The trust of a device reads the store, so it waits until the
     // statement that lists them is done.
     for (visitor.ids.items) |id| {
@@ -848,11 +827,11 @@ test "a new device reads the messages from before once the recovery key opens th
 
     try second.model.trust.recover(key, .recovery_key);
     try serveUntil(&.{&second}, &second, readsBefore);
-    // A key from the backup names no device that sent the message, and
-    // a message of the account's own then carries no mark.
+    // A key from the backup names no device that sent the message, so this
+    // device cannot confirm its sender, the account's own as any other.
     const vault = second.model.roomById(vault_id).?;
     for (vault.items.items) |item| {
-        if (std.mem.eql(u8, item.body() orelse "", "before the new device")) try testing.expectEqual(null, item.sender_trust);
+        if (std.mem.eql(u8, item.body() orelse "", "before the new device")) try testing.expectEqual(Trust.SenderTrust.unknown_device, item.sender_trust.?);
     }
     try serveUntil(&.{&second}, &second, struct {
         fn f(d: *Device) bool {
@@ -861,9 +840,8 @@ test "a new device reads the messages from before once the recovery key opens th
     }.f);
     try testing.expect(second.model.trust.security.?.holds_keys);
     try testing.expect(second.model.trust.security.?.has_backup);
-    // matrix-sdk has no call that adopts the backup a device restored
-    // from (sdk-gaps.md, entry 3).
-    try testing.expect(!second.model.trust.security.?.is_backing_up);
+    // The device adds its own room keys to the backup it restored from.
+    try testing.expect(second.model.trust.security.?.is_backing_up);
     try testing.expectEqual(null, second.model.trust.secret);
 }
 
@@ -914,7 +892,8 @@ test "two devices of alice verify each other by emoji, and the new one reads the
     try second.open();
     defer second.close();
     try signIn(&second, s, isUnverifiedAsked);
-    // The new device's list marks it as its status does, not verified.
+    // The new device's list marks it as its status does, not verified,
+    // since matrix-sdk judges this device by its signatures.
     try testing.expect(second.model.trust.devices[0].is_this);
     try testing.expectEqual(Trust.DeviceTrust.unverified, second.model.trust.devices[0].trust);
     try second.model.trust.verifyThisDevice();
@@ -1035,6 +1014,48 @@ fn isSignedOut(d: *Device) bool {
 
 fn isSignOutAsked(d: *Device) bool {
     return isStep(d, .sign_out);
+}
+
+/// Whether `d` lists `count` devices of its account.
+fn listsDevices(comptime count: usize) fn (*Device) bool {
+    return struct {
+        fn f(d: *Device) bool {
+            return d.model.trust.devices.len == count;
+        }
+    }.f;
+}
+
+fn isSignedOutOrAsked(d: *Device) bool {
+    return isSignedOut(d) or isSignOutAsked(d);
+}
+
+test "a device of the account that signs in or out changes the others' list, which a sync names" {
+    const s = try Server.start();
+    defer s.stop();
+    var first: Device = undefined;
+    try first.open();
+    defer first.close();
+    const key = try setUpFirst(&first, s);
+    testing.allocator.free(key);
+    try testing.expectEqual(1, first.model.trust.devices.len);
+
+    var second: Device = undefined;
+    try second.open();
+    defer second.close();
+    try signIn(&second, s, isUnverifiedAsked);
+    // The first device's sync names the account's trust changed, and its
+    // list takes the new device, which it has not verified.
+    try serveUntil(&.{ &first, &second }, &first, listsDevices(2));
+    try testing.expectEqual(Trust.DeviceTrust.unverified, first.model.trust.devices[1].trust);
+
+    second.model.trust.show(.none);
+    try second.model.trust.signOut();
+    try serveUntil(&.{&second}, &second, isSignedOutOrAsked);
+    if (!isSignedOut(&second)) {
+        try second.model.trust.signOutAnyway();
+        try serveUntil(&.{&second}, &second, isSignedOut);
+    }
+    try serveUntil(&.{&first}, &first, listsDevices(1));
 }
 
 test "a sign-out goes at once when the backup holds every key, and warns when it lacks some" {

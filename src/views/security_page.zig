@@ -145,6 +145,7 @@ pub fn trustMark(ui: *Ui, trust: Trust.DeviceTrust) void {
         .verified => .{ comptime &.{ .named("trust-mark"), .named("verified") }, icons.shield_check, "Verified" },
         .cross_signed => .{ comptime &.{.named("trust-mark")}, icons.shield_check, "Signed by its owner" },
         .unverified => .{ comptime &.{ .named("trust-mark"), .named("warning") }, icons.shield_alert, "Not verified" },
+        .unknown => .{ comptime &.{ .named("trust-mark"), .named("warning") }, icons.shield_alert, "Unknown" },
     };
     const node = ui.open(.{ .direction = .row, .align_cross = .center, .gap = 4, .classes = classes });
     defer ui.close(node);

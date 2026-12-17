@@ -53,10 +53,6 @@ unbacked_keys: usize = 0,
 /// Moves with every change of trust.
 revision: u64 = 0,
 
-/// The most room keys that a source counts before a sign-out, which is
-/// enough to say that the sign-out loses some.
-pub const max_counted_keys = 10_000;
-
 /// What `Security` says of the account and this device.
 pub const Security = struct {
     /// The account has cross-signing keys on the server.
@@ -161,6 +157,9 @@ pub const DeviceTrust = enum {
     /// Its owner signed it, and this account has not verified the owner.
     cross_signed,
     verified,
+    /// It is not among its owner's devices that the client knows: one that
+    /// signed out since, or one the client never saw.
+    unknown,
 };
 
 /// How far the sender of a decrypted message is known: the trust of the
@@ -175,6 +174,9 @@ pub const SenderTrust = enum {
     unverified,
     cross_signed,
     verified,
+    /// It names a device that is not among its sender's devices that the
+    /// client knows: one that signed out since, or one it never saw.
+    unknown,
 };
 
 /// One of the account's devices.

@@ -209,8 +209,7 @@ fn signOut(ui: *Ui, trust: *Trust, is_cancelled: bool) !void {
     const count = trust.unbacked_keys;
     const is_one = count == 1;
     var buffer: [320]u8 = undefined;
-    const words = std.mem.print(&buffer, "{s}{d} {s} on this device and not in your key backup. Sign out now, and the messages {s} stay locked for good, here and on any device you sign in on later.", .{
-        if (count >= Trust.max_counted_keys) "At least " else "",
+    const words = std.mem.print(&buffer, "{d} {s} on this device and not in your key backup. Sign out now, and the messages {s} stay locked for good, here and on any device you sign in on later.", .{
         count,
         if (is_one) "key of your encrypted messages is" else "keys of your encrypted messages are",
         if (is_one) "it opens" else "they open",

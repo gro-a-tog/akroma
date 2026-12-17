@@ -229,6 +229,10 @@ pub const Content = union(enum) {
         before_device,
         /// Its room key has not come yet, and may still.
         missing_key,
+        /// This device holds its room key only from a later message on,
+        /// which cannot open it. An older copy, from the key backup or
+        /// another device, can.
+        later_key,
         /// The sender's device chose not to share the room key with this
         /// one.
         withheld: Withheld,
@@ -245,7 +249,7 @@ pub const Content = union(enum) {
         /// device, may still open it.
         pub fn isOpenable(unreadable: Unreadable) bool {
             return switch (unreadable) {
-                .before_device, .missing_key => true,
+                .before_device, .missing_key, .later_key => true,
                 .withheld, .unknown_algorithm, .bad => false,
             };
         }

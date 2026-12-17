@@ -5,6 +5,7 @@
 
 pub const Model = @import("Model.zig");
 pub const Room = @import("Room.zig");
+pub const Trust = @import("Trust.zig");
 pub const sheet = @import("sheet.zig");
 pub const views = struct {
     pub const Shell = @import("views/Shell.zig");
@@ -24,6 +25,8 @@ pub const demo = struct {
 test {
     _ = Model;
     _ = Room;
+    _ = Trust;
+    _ = @import("homeserver/trust.zig");
     _ = demo.Source;
     _ = homeserver.Source;
     _ = homeserver.Accounts;
@@ -37,4 +40,5 @@ test {
     _ = @import("views/Timeline.zig");
     _ = @import("views/Message.zig");
     _ = @import("views/Shell.zig");
+    _ = @import("views/TrustPage.zig");
 }

@@ -191,6 +191,9 @@ fn take(source: *Source, request: Model.Request, now_ms: i64) Allocator.Error!vo
         .create => |create| try source.later(now_ms + delays.membership, .{ .created = create.name }),
         // The server takes these as they are, and the model shows them.
         .edit, .react, .redact, .read, .typing => {},
+        // The demo encrypts nothing, so it sets no trust up and verifies
+        // no one; its model shows no step that asks for a secret.
+        .trust => {},
     }
 }
 

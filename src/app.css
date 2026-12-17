@@ -315,3 +315,104 @@
   outline: 2px solid var(--focus-ring);
   outline-offset: 3px;
 }
+
+/* Trust: the card of the trust and security pages, the marks of how far
+   someone is trusted, the emoji of a verification, and the banner of a
+   request. Meniscus has no emoji tile, mark or banner of a request, so
+   they are written here from its tokens. */
+.trust-card {
+  border-radius: var(--radius-container);
+  box-shadow: var(--glass-shadow);
+}
+
+.trust-icon {
+  color: var(--accent-ink);
+}
+
+.trust-icon.verified {
+  color: var(--success);
+}
+
+.trust-icon.warning {
+  color: var(--warning);
+}
+
+.trust-icon.cancelled {
+  color: var(--danger);
+}
+
+.recovery-key {
+  color: var(--ink-strong);
+  font-size: 17px;
+  letter-spacing: 0.04em;
+  line-height: 1.6;
+}
+
+.choice {
+  border-radius: var(--radius-button);
+  background-color: var(--well);
+  cursor: pointer;
+}
+
+.choice:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
+.status {
+  border-radius: var(--radius-button);
+  background-color: var(--well);
+}
+
+.device {
+  border-radius: var(--radius-button);
+}
+
+.device:hover {
+  background-color: var(--current-line);
+}
+
+.emoji-tile {
+  border-radius: var(--radius-button);
+  background-color: var(--well);
+  box-shadow: var(--shadow);
+}
+
+.emoji-name {
+  color: var(--ink-secondary);
+}
+
+.trust-mark {
+  color: var(--ink-secondary);
+  cursor: default;
+}
+
+.trust-mark.verified {
+  color: var(--success);
+}
+
+.trust-mark.warning {
+  color: var(--warning);
+}
+
+/* The tool that asks a member to verify shows while the pointer or the
+   focus is on the member, as a message's tool does. */
+.member .verify {
+  opacity: 0;
+}
+
+.member:hover .verify,
+.member:focus-within .verify {
+  opacity: 1;
+}
+
+.request-banner {
+  background-color: var(--wash);
+  border-bottom: 1px solid var(--line);
+}
+
+.request-banner .droplet,
+.request-banner .tool {
+  min-height: 28px;
+  padding: 3px 12px;
+}

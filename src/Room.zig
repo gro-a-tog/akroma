@@ -19,6 +19,7 @@ const Room = @This();
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
+const Trust = @import("Trust.zig");
 
 /// Names a room for as long as the program runs, so that a view or an
 /// action can name it while rooms come and go and the list reorders.
@@ -148,6 +149,10 @@ pub const Item = struct {
     /// The users whose latest read receipt is this message.
     readers: std.ArrayList([]const u8) = .empty,
     send_state: SendState = .remote,
+    /// How far the device that sent it is trusted, for a message that came
+    /// encrypted, and null for one that came in the clear or that the
+    /// account sent from a device matrix-sdk does not name.
+    sender_trust: ?Trust.SenderTrust = null,
     /// Whether it was the oldest item the room held when a page of older
     /// ones came in front of it. A message after the page goes on no group
     /// of the page's, so that its row keeps the height it had.

@@ -3,6 +3,8 @@
 //! `example.org` is the one RFC 2606 keeps for examples, and the pictures
 //! are drawn by `pictures.zig`.
 
+const Room = @import("../Room.zig");
+
 /// The one account the demo signs in.
 pub const account = struct {
     pub const homeserver = "https://example.org";
@@ -51,6 +53,8 @@ pub const Line = struct {
     replies_back: ?u8 = null,
     is_edited: bool = false,
     reactions: []const Reacted = &.{},
+    /// Why the device cannot read it, for an encrypted message it cannot.
+    unreadable: ?Room.Content.Unreadable = null,
 };
 
 pub const Reacted = struct { key: []const u8, who: []const u8 };
@@ -252,7 +256,23 @@ pub const rooms = [_]RoomSpec{
     .{ .id = "!games:example.org", .name = "Board games", .members = &.{ 0, 7, 11 }, .lines = &.{.{ .who = 11, .minutes_ago = 6000, .text = "Rematch next week?" }} },
     .{ .id = "!music:example.org", .name = "Music", .members = &.{ 0, 1, 9 }, .lines = &.{.{ .who = 1, .minutes_ago = 7000, .text = "This album has been on repeat all week." }} },
     .{ .id = "!release:example.org", .name = "Release planning", .topic = "What ships, and when", .is_encrypted = true, .members = &.{ 0, 4, 5, 8 }, .admins = &.{ 0, 4 }, .lines = &.{.{ .who = 4, .minutes_ago = 180, .text = "Freeze is on Thursday. Anything not reviewed by then waits for the next one." }} },
-    .{ .id = "!security:example.org", .name = "Security", .is_encrypted = true, .members = &.{ 0, 8, 10 }, .lines = &.{.{ .who = 10, .minutes_ago = 2500, .text = "Rotated the signing keys." }} },
+    .{
+        .id = "!security:example.org",
+        .name = "Security",
+        .is_encrypted = true,
+        .members = &.{ 0, 8, 10 },
+        // One message for each reason that a device cannot read one. The
+        // two that a key may still open come first, as one run.
+        .lines = &.{
+            .{ .who = 8, .minutes_ago = 2520, .unreadable = .before_device },
+            .{ .who = 8, .minutes_ago = 2519, .unreadable = .missing_key },
+            .{ .who = 10, .minutes_ago = 2515, .unreadable = .{ .withheld = .unverified } },
+            .{ .who = 10, .minutes_ago = 2514, .unreadable = .{ .withheld = .blacklisted } },
+            .{ .who = 8, .minutes_ago = 2509, .unreadable = .unknown_algorithm },
+            .{ .who = 8, .minutes_ago = 2508, .unreadable = .bad },
+            .{ .who = 10, .minutes_ago = 2500, .text = "Rotated the signing keys." },
+        },
+    },
     .{ .id = "!infra:example.org", .name = "Infrastructure", .members = &.{ 0, 5, 9 }, .lines = &.{.{ .who = 9, .minutes_ago = 330, .text = "The disk on the build machine is at 91%." }} },
     .{ .id = "!random:example.org", .name = "Random", .members = &.{ 0, 1, 2, 3, 4, 5, 6, 7 }, .lines = &.{.{ .who = 7, .minutes_ago = 75, .text = "Anyone else's cat sit exactly on the keyboard during calls?" }} },
     .{ .id = "!announce:example.org", .name = "Announcements", .members = &.{ 0, 4 }, .admins = &.{4}, .lines = &.{.{ .who = 4, .minutes_ago = 10000, .text = "Welcome to the example.org community! Read the rules in the topic of each room." }} },

@@ -376,7 +376,9 @@ fn itemOf(source: *Source, model: *Model, line: content.Line, ts: i64) Allocator
         .event_id = try source.newEventId(model),
         .sender = content.people[line.who].user_id,
         .ts = ts,
-        .content = if (line.picture) |at|
+        .content = if (line.unreadable) |why|
+            .{ .unreadable = why }
+        else if (line.picture) |at|
             .{ .image = .{ .caption = if (line.text.len != 0) line.text else null, .picture = source.landscapes[at] } }
         else
             .{ .text = .{ .body = line.text, .language = line.language } },

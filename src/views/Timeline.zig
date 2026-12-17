@@ -38,7 +38,12 @@ pub const Props = struct {
     editing: ?[]const u8,
     user_id: []const u8,
     now_ms: i64,
+    /// The ways this device has to get a key it lacks, which show below
+    /// the last of a run of messages that a key may open.
+    key_offers: KeyOffers,
 };
+
+pub const KeyOffers = Message.KeyOffers;
 
 /// How far from the top, in rows, the list asks for older messages.
 const page_margin = 4;
@@ -73,13 +78,15 @@ pub fn render(timeline: *Timeline, ui: *Ui, props: Props) !void {
     for (list.first..list.end) |row| {
         const index = row + added;
         const item = &items[index];
+        const layout = layoutOf(r, index);
         _ = ui.mount(Message, .{
             .model = props.model,
             .state = props.state,
             .room = r,
             .index = @intCast(index),
             .revision = item.revision,
-            .layout = layoutOf(r, index),
+            .layout = layout,
+            .key_offers = if (layout.has_key_offers) props.key_offers else .{},
             .user_id = props.user_id,
             .now_ms = props.now_ms,
             .mark = if (props.editing != null and std.mem.eql(u8, props.editing.?, item.event_id))
@@ -115,7 +122,8 @@ pub fn render(timeline: *Timeline, ui: *Ui, props: Props) !void {
 
 /// How the message at `index` stands among its neighbours: whether it
 /// goes on from a message of its sender just before, which shows no second
-/// name and avatar, and whether a day begins after it. A row decides
+/// name and avatar, whether a day begins after it, and whether the ways to
+/// get a missing key show below it. A row decides
 /// nothing by the message before it that a page of older ones could
 /// change: the first of the room shows its day only once no history is
 /// left, and a message that was first when a page came stays a group's
@@ -134,6 +142,16 @@ pub fn layoutOf(r: *const Room, index: usize) Message.Layout {
         .is_continuation = is_continuation,
         .is_start = index == 0 and !r.has_more,
         .day_below = if (after) |next| if (time.isSameDay(item.ts, next.ts)) null else next.ts else null,
+        .has_key_offers = isAwaitingKey(item) and !(if (after) |next| isAwaitingKey(next.*) else false),
+    };
+}
+
+/// Whether `item` is a message this device cannot read that a key may
+/// still open.
+fn isAwaitingKey(item: Room.Item) bool {
+    return switch (item.content) {
+        .unreadable => |why| why.isOpenable(),
+        else => false,
     };
 }
 
@@ -146,9 +164,28 @@ test "messages of one sender a minute apart group, and a new day does not" {
     _ = try r.append(arena, .{ .serial = 0, .event_id = "$1", .sender = "@ada:example.org", .ts = 10 * day, .content = .{ .text = .{ .body = "one" } } });
     _ = try r.append(arena, .{ .serial = 0, .event_id = "$2", .sender = "@ada:example.org", .ts = (10 * day) + std.time.ms_per_min, .content = .{ .text = .{ .body = "two" } } });
     _ = try r.append(arena, .{ .serial = 0, .event_id = "$3", .sender = "@ada:example.org", .ts = 11 * day, .content = .{ .text = .{ .body = "three" } } });
-    try std.testing.expectEqual(Message.Layout{ .is_continuation = false, .is_start = true, .day_below = null }, layoutOf(&r, 0));
-    try std.testing.expectEqual(Message.Layout{ .is_continuation = true, .is_start = false, .day_below = 11 * day }, layoutOf(&r, 1));
-    try std.testing.expectEqual(Message.Layout{ .is_continuation = false, .is_start = false, .day_below = null }, layoutOf(&r, 2));
+    try std.testing.expectEqual(Message.Layout{ .is_continuation = false, .is_start = true, .day_below = null, .has_key_offers = false }, layoutOf(&r, 0));
+    try std.testing.expectEqual(Message.Layout{ .is_continuation = true, .is_start = false, .day_below = 11 * day, .has_key_offers = false }, layoutOf(&r, 1));
+    try std.testing.expectEqual(Message.Layout{ .is_continuation = false, .is_start = false, .day_below = null, .has_key_offers = false }, layoutOf(&r, 2));
+}
+
+test "the ways to get a key show once, below a run of messages that a key may open" {
+    var arena_state: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var r: Room = .{ .key = @fromBackingInt(0), .id = "!a:example.org", .name = "A", .has_more = false };
+    const contents = [_]Room.Content{
+        .{ .unreadable = .before_device },
+        .{ .unreadable = .missing_key },
+        .{ .unreadable = .{ .withheld = .unverified } },
+        .{ .unreadable = .before_device },
+        .{ .text = .{ .body = "read" } },
+    };
+    for (contents, 0..) |content, i| {
+        _ = try r.append(arena, .{ .serial = 0, .event_id = "$e", .sender = "@ada:example.org", .ts = @intCast(i * 1000), .content = content });
+    }
+    const offers = [_]bool{ false, true, false, true, false };
+    for (offers, 0..) |has_key_offers, i| try std.testing.expectEqual(has_key_offers, layoutOf(&r, i).has_key_offers);
 }
 
 test "a page in front changes no row that was there" {

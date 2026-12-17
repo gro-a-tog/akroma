@@ -604,12 +604,9 @@ fn applyDecrypted(model: *Model, room_id: []const u8, events: []const Decrypted)
 
 const Source = @import("Source.zig");
 
-/// Whether `item` is the line that says its message could not be read.
+/// Whether `item` is a message that this device could not read.
 fn isUnreadable(item: Model.Room.Item) bool {
-    return switch (item.content) {
-        .notice => |text| std.mem.eql(u8, text.body, Worker.unreadable),
-        else => false,
-    };
+    return item.content == .unreadable;
 }
 
 const testing = std.testing;
@@ -766,12 +763,17 @@ fn readsBefore(d: *Device) bool {
     return false;
 }
 
+/// Whether the vault shows two messages that this device cannot read
+/// because they came before it signed in.
 fn isVaultUnread(d: *Device) bool {
     const r = d.model.roomById(vault_id) orelse return false;
     var count: usize = 0;
-    for (r.items.items) |item| {
-        if (std.mem.eql(u8, item.body() orelse "", Worker.unreadable)) count += 1;
-    }
+    for (r.items.items) |item| switch (item.content) {
+        .unreadable => |why| if (why == .before_device) {
+            count += 1;
+        },
+        else => {},
+    };
     return count >= 2;
 }
 

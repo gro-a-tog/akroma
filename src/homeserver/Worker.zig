@@ -82,6 +82,10 @@ backoff_ms: u32 = 0,
 fetcher: ?*Fetcher = null,
 /// What the jobs of trust keep between them.
 trust_state: trust.State = .{},
+/// When this device signed in, in milliseconds since the epoch, or null
+/// for an account whose store kept no time. A message that never
+/// decrypted and is older than this was sent before the device existed.
+since_ms: ?i64 = null,
 
 pub const Options = struct {
     /// The file of matrix-sdk's store, or ":memory:" for a store that ends
@@ -127,6 +131,9 @@ pub const Job = struct {
 pub const Store = struct {
     path: [:0]const u8,
     pickle_key: []const u8,
+    /// When the device of the store signed in, in milliseconds since the
+    /// epoch, or null for a store that kept no time.
+    since_ms: ?i64 = null,
 };
 
 const Signal = union(enum) {
@@ -578,6 +585,8 @@ fn signIn(w: *Worker, batch: *Batch, homeserver: []const u8, user: []const u8, p
         if (store != null) try w.restart();
         return batch.add(.{ .sign_in_failed = why });
     }
+    const since_ms = if (store) |s| s.since_ms else null;
+    w.since_ms = since_ms orelse Io.Clock.real.now(w.io).toMilliseconds();
     try w.addSession(batch);
 }
 
@@ -596,6 +605,7 @@ fn restore(w: *Worker, batch: *Batch, store: Store) !void {
         return batch.add(.restore_failed);
     }
     w.replaceClient(client);
+    w.since_ms = store.since_ms;
     try w.addSession(batch);
     try w.readDirect();
     for (w.client.rooms.values()) |r| {
@@ -698,6 +708,7 @@ fn replaceClient(w: *Worker, client: matrix.Client) void {
     w.direct.clearRetainingCapacity();
     _ = w.direct_arena.reset(.retain_capacity);
     w.trust_state = .{};
+    w.since_ms = null;
 }
 
 fn forgetReactions(w: *Worker) void {
@@ -1035,8 +1046,20 @@ fn readJson(comptime T: type, batch: *Batch, json: []const u8) ?T {
     }) catch null;
 }
 
-/// What the app shows of a message that it could not decrypt.
-pub const unreadable = "This message is encrypted, and this device cannot read it.";
+/// Why this device cannot read `entry`, an encrypted event that did not
+/// decrypt.
+fn unreadableOf(w: *const Worker, entry: matrix.room.Timeline.Entry) Room.Content.Unreadable {
+    if (entry.encryption == .failed) return switch (entry.failure) {
+        .unsupported_algorithm => .unknown_algorithm,
+        .none, .bad_event, .mismatched, .bad_message, .replayed => .bad,
+    };
+    switch (entry.withheld) {
+        .none => {},
+        inline else => |code| return .{ .withheld = @field(Room.Content.Unreadable.Withheld, @tagName(code)) },
+    }
+    const since_ms = w.since_ms orelse return .missing_key;
+    return if (entry.origin_server_ts < since_ms) .before_device else .missing_key;
+}
 
 /// What `entry` of the room `room_id` does to the room as the app shows it,
 /// or null for an event the app does not show.
@@ -1100,7 +1123,7 @@ pub fn happeningOf(w: *Worker, batch: *Batch, room_id: []const u8, entry: matrix
             // A redaction empties an encrypted event's content, which then
             // cannot decrypt, and the message shows as deleted.
             if (entry.is_redacted) return .{ .message = item };
-            item.content = .{ .notice = .{ .body = unreadable } };
+            item.content = .{ .unreadable = w.unreadableOf(entry) };
             return .{ .message = item };
         },
         .none, .decrypted => {},
@@ -1168,6 +1191,40 @@ test "a deleted encrypted message shows as deleted, not as one this device canno
     try timeline.append(gpa, .{ .raw = "{}", .id = "$gone", .type = "m.room.encrypted", .sender = "@bob:x", .is_redacted = true }, .{}, .{ .chunk = 1 }, .{ .encryption = .failed, .failure = .unsupported_algorithm });
     const happening = (try w.happeningOf(batch, "!a:x", timeline.get(0))).?;
     try std.testing.expect(happening.message.content == .redacted);
+}
+
+test "a message this device cannot read says why" {
+    const gpa = std.testing.allocator;
+    const w = try Worker.create(gpa, std.testing.io, .{});
+    defer w.destroy();
+    const batch = try Batch.create(gpa);
+    defer batch.destroy(gpa);
+    var timeline: matrix.room.Timeline = .empty;
+    defer timeline.deinit(gpa);
+    const Clear = matrix.room.Timeline.Clear;
+    const cases = [_]struct { ts: i64, clear: Clear, why: Room.Content.Unreadable }{
+        .{ .ts = 1_000, .clear = .{ .encryption = .missing_session }, .why = .before_device },
+        .{ .ts = 3_000, .clear = .{ .encryption = .missing_session }, .why = .missing_key },
+        .{ .ts = 1_000, .clear = .{ .encryption = .missing_session, .withheld = .unverified }, .why = .{ .withheld = .unverified } },
+        .{ .ts = 3_000, .clear = .{ .encryption = .missing_session, .withheld = .no_olm }, .why = .{ .withheld = .no_olm } },
+        .{ .ts = 3_000, .clear = .{ .encryption = .failed, .failure = .unsupported_algorithm }, .why = .unknown_algorithm },
+        .{ .ts = 1_000, .clear = .{ .encryption = .failed, .failure = .bad_message }, .why = .bad },
+    };
+    for (cases, 0..) |case, i| {
+        try timeline.append(gpa, .{ .raw = "{}", .id = "$e", .type = "m.room.encrypted", .sender = "@bob:x", .origin_server_ts = case.ts }, .{}, .{ .chunk = 1, .index = @intCast(i) }, case.clear);
+    }
+
+    // The device signed in between the old messages and the new.
+    w.since_ms = 2_000;
+    for (cases, 0..) |case, i| {
+        const happening = (try w.happeningOf(batch, "!a:x", timeline.get(i))).?;
+        try std.testing.expectEqual(case.why, happening.message.content.unreadable);
+    }
+    // A store that kept no time cannot tell a message from before the
+    // device, and says only that its key has not come.
+    w.since_ms = null;
+    const happening = (try w.happeningOf(batch, "!a:x", timeline.get(0))).?;
+    try std.testing.expectEqual(Room.Content.Unreadable.missing_key, happening.message.content.unreadable);
 }
 
 test readUpTo {

@@ -217,12 +217,15 @@ pub fn answerSecret(source: *Source, model: *Model, answered: zui.desktop.Secret
     }
 }
 
-/// Hands the worker the store of the account of the last run with its key.
+/// Hands the worker the store of the account of the last run with its key,
+/// and when its device signed in.
 fn openAccount(source: *Source) Allocator.Error!void {
-    const path = try source.accounts.?.storePath(source.gpa, source.account.?);
+    const accounts = source.accounts.?;
+    const name = source.account.?;
+    const path = try accounts.storePath(source.gpa, name);
     source.forgetStorePath();
     source.store_path = path;
-    source.worker.open(.{ .path = path, .pickle_key = &source.key });
+    source.worker.open(.{ .path = path, .pickle_key = &source.key, .since_ms = accounts.readSince(name) });
 }
 
 /// Makes the store and the key of the account a sign-in opens, or none
@@ -243,7 +246,13 @@ fn prepareAccount(source: *Source) Allocator.Error!?Worker.Store {
     source.is_restoring = false;
     source.forgetStorePath();
     source.store_path = try accounts.storePath(source.gpa, name);
-    return .{ .path = source.store_path.?, .pickle_key = &source.key };
+    // The device signs in now. Without the time on disk, the next launch
+    // tells a message from before the device only as one whose key is late.
+    const since_ms = Io.Clock.real.now(source.io).toMilliseconds();
+    accounts.writeSince(name, since_ms) catch |err| {
+        log.warn("cannot keep when the device signed in: {t}", .{err});
+    };
+    return .{ .path = source.store_path.?, .pickle_key = &source.key, .since_ms = since_ms };
 }
 
 /// Follows what `update` means for the account on disk: a sign-in keeps
@@ -595,7 +604,7 @@ fn keepContent(model: *Model, r: *const Room, content: Room.Content) Allocator.E
             if (change.target) |target| change.target = try keepUser(model, r, target);
             if (change.name) |name| change.name = try model.keep(name);
         },
-        .redacted => {},
+        .redacted, .unreadable => {},
     }
     return kept;
 }

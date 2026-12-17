@@ -38,6 +38,9 @@ pub const Props = struct {
     index: u32,
     revision: u64,
     layout: Layout,
+    /// The ways to get a missing key that show below the message: none
+    /// but on the last of a run of messages that a key may open.
+    key_offers: KeyOffers,
     user_id: []const u8,
     now_ms: i64,
     mark: Mark,
@@ -56,10 +59,30 @@ pub const Layout = struct {
     /// When the message after it begins a new day, that message's time,
     /// whose day a separator below names.
     day_below: ?i64,
+    /// It is the last of a run of messages that a key may still open, and
+    /// the ways to get the key show below it, once for the run.
+    has_key_offers: bool,
 };
 
 /// Whether the composer replies to the message or edits it.
 pub const Mark = enum { none, replying, editing };
+
+/// The ways this device has to get the key of a message it cannot read.
+pub const KeyOffers = struct {
+    /// The account has an identity that has not verified this device.
+    is_verifiable: bool = false,
+    /// The account keeps a key backup behind a recovery key, and this
+    /// device does not hold the backup's key.
+    is_recoverable: bool = false,
+
+    pub fn of(security: ?Model.Trust.Security) KeyOffers {
+        const s = security orelse return .{};
+        return .{
+            .is_verifiable = s.has_identity and !s.is_verified,
+            .is_recoverable = s.has_storage and !s.has_backup,
+        };
+    }
+};
 
 /// The reactions the menu offers.
 pub const quick_reactions = [_][]const u8{ "👍", "❤️", "😂", "🎉", "😮", "🙏" };
@@ -283,8 +306,55 @@ fn content(ui: *Ui, props: Props, item: *const Room.Item) !void {
             if (attachment.caption) |caption| writeBody(ui, caption, null, false);
         },
         .redacted => look.text(ui, "This message was deleted.", comptime &.{ .named("type-tertiary"), .named("deleted") }, .{}),
+        .unreadable => |why| unreadable(ui, props.model, why, props.key_offers),
         .membership => {},
     }
+}
+
+/// Why this device cannot read an encrypted message, and `offers`, what
+/// gets the key: verifying this device, and the recovery key that opens
+/// the key backup. Each opens its trust page, and when the key comes the
+/// message redraws readable.
+fn unreadable(ui: *Ui, model: *Model, why: Room.Content.Unreadable, offers: KeyOffers) void {
+    const column = ui.open(.{ .id = .named("unreadable"), .direction = .column, .gap = 6, .width = .fill });
+    defer ui.close(column);
+    const line = ui.open(.{ .direction = .row, .gap = 6, .align_cross = .center, .width = .fill, .classes = look.classes.tertiary });
+    ui.icon(icons.lock, .{ .size = 14 });
+    look.text(ui, reason(why), look.classes.tertiary, .{ .width = .fill, .wrap = .words });
+    ui.describe(line, .{ .role = .status, .name = reason(why) });
+    ui.close(line);
+
+    if (!offers.is_verifiable and !offers.is_recoverable) return;
+    const trust = &model.trust;
+    const row = ui.open(.{ .direction = .row, .gap = 6, .wrap = .wrap, .line_gap = 6 });
+    defer ui.close(row);
+    const edged: []const Class = comptime &.{ .named("tool"), .named("edged") };
+    if (offers.is_verifiable) {
+        const verify = look.tool(ui, .named("verify-this"), icons.shield_alert, "Verify this device", .icon_and_name, edged);
+        if (ui.wasClicked(verify)) trust.show(.unverified);
+    }
+    if (offers.is_recoverable) {
+        const recover = look.tool(ui, .named("recovery-key"), icons.key_round, "Enter recovery key", .icon_and_name, edged);
+        if (ui.wasClicked(recover)) trust.show(.recovery);
+    }
+}
+
+/// The words that say why this device cannot read a message.
+fn reason(why: Room.Content.Unreadable) []const u8 {
+    return switch (why) {
+        .before_device => "Sent before this device signed in, so this device does not have its key.",
+        .missing_key => "The key of this message has not reached this device yet.",
+        .withheld => |code| switch (code) {
+            .blacklisted => "The sender's device did not share the key of this message: it has blocked this device.",
+            .unverified => "The sender's device did not share the key of this message: it shares keys only with verified devices.",
+            .unauthorised => "The sender's device did not share the key of this message: this device may not have it.",
+            .unavailable => "The sender's device did not share the key of this message: it does not have the key.",
+            .no_olm => "The sender's device did not share the key of this message: it could not reach this device securely.",
+            .other => "The sender's device did not share the key of this message.",
+        },
+        .unknown_algorithm => "This message is encrypted in a way this app cannot read.",
+        .bad => "This message is damaged, and this device cannot read it.",
+    };
 }
 
 /// A picture as large as the message says, 320 points wide at most, and
@@ -477,6 +547,36 @@ fn membershipLine(ui: *Ui, r: *const Room, item: *const Room.Item) void {
     const line = ui.open(.{ .width = .fill, .align_cross = .center, .padding = .symmetric(0, 4) });
     defer ui.close(line);
     look.print(ui, "{s} {s}", .{ r.changedName(item.sender, change), change.phrase() }, look.classes.caption, .{});
+}
+
+test "a message this device cannot read says why, and offers the key once for a run" {
+    const Shell = @import("Shell.zig");
+    var proof: Shell.Proof = undefined;
+    try proof.init(std.testing.allocator);
+    defer proof.deinit();
+    try proof.source.signInNow(&proof.model, proof.now_ms);
+    proof.state.show(proof.model.roomById("!security:example.org").?);
+    // A device that is not verified, of an account with a backup.
+    proof.model.trust.setSecurity(.{ .has_identity = true, .has_storage = true }, &.{});
+    try proof.open();
+    const w = proof.driver;
+    try w.expectText(reason(.before_device));
+    try w.expectText(reason(.missing_key));
+    try w.expectText(reason(.{ .withheld = .unverified }));
+    try w.expectText(reason(.bad));
+    // Both messages that a key may open share one row of offers, and a
+    // second would make the target ambiguous.
+    _ = try w.find(.{ .id = .named("verify-this") });
+    try w.click(.{ .id = .named("recovery-key") });
+    try std.testing.expectEqual(Model.Trust.Step.recovery, proof.model.trust.step);
+    proof.model.trust.show(.none);
+
+    // Once the device is verified and holds the backup's key, nothing is
+    // left to offer, and the row redraws without the offers.
+    proof.model.trust.setSecurity(.{ .has_identity = true, .is_verified = true, .has_storage = true, .has_backup = true }, &.{});
+    try proof.wait(0);
+    try std.testing.expectError(error.TargetNotFound, w.find(.{ .id = .named("recovery-key") }));
+    try std.testing.expectError(error.TargetNotFound, w.find(.{ .id = .named("verify-this") }));
 }
 
 test "a link is found up to its end, without the stop after it" {

@@ -44,6 +44,8 @@ pub const Props = struct {
     now_ms: i64,
     /// The model's form that invites someone, which the view reads.
     inviting: Model.Form,
+    /// The ways this device has to get a key it lacks.
+    key_offers: Timeline.KeyOffers,
 };
 
 /// How long a room shows before it counts as read, in milliseconds.
@@ -70,6 +72,7 @@ pub fn render(view: *RoomView, ui: *Ui, props: Props) !void {
         .editing = props.editing,
         .user_id = model.userId(),
         .now_ms = props.now_ms,
+        .key_offers = props.key_offers,
     }, .{ .id = .named("timeline"), .width = .fill, .height = .fill });
 
     {

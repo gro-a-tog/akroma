@@ -273,6 +273,7 @@ pub fn preview(buffer: []u8, r: *const Room, user_id: []const u8) []const u8 {
             };
         },
         .redacted => "deleted a message",
+        .unreadable => "sent an encrypted message",
     };
     const is_own = std.mem.eql(u8, newest.sender, user_id);
     if (r.is_direct and !is_own and !newest.hasFile()) return what;

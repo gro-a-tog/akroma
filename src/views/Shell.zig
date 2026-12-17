@@ -135,6 +135,7 @@ fn panes(ui: *Ui, model: *Model, state: *State, shown: ?*Room) !void {
             .wants_focus = state.focus == .composer,
             .now_ms = state.now_ms,
             .inviting = model.inviting,
+            .key_offers = .of(model.trust.security),
         }, .{ .id = .index(@backingInt(r.key)), .width = .fill, .height = .fill, .classes = comptime &.{.named("room-pane")} });
         if (state.is_members_shown) {
             _ = ui.mount(Members, .{ .model = model, .room = r, .revision = r.revision, .trust_revision = model.trust.revision, .media = model.media }, .{

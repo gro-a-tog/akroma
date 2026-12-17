@@ -171,7 +171,7 @@ pub const Item = struct {
             .text, .emote, .notice => |text| text.body,
             .image => |image| image.caption,
             .file, .video, .audio => |attachment| attachment.caption,
-            .membership, .redacted => null,
+            .membership, .redacted, .unreadable => null,
         };
     }
 
@@ -179,7 +179,7 @@ pub const Item = struct {
     pub fn isText(item: Item) bool {
         return switch (item.content) {
             .text, .emote, .notice => true,
-            .image, .file, .video, .audio, .membership, .redacted => false,
+            .image, .file, .video, .audio, .membership, .redacted, .unreadable => false,
         };
     }
 
@@ -188,7 +188,7 @@ pub const Item = struct {
     pub fn hasFile(item: Item) bool {
         return switch (item.content) {
             .image, .file, .video, .audio => true,
-            .text, .emote, .notice, .membership, .redacted => false,
+            .text, .emote, .notice, .membership, .redacted, .unreadable => false,
         };
     }
 
@@ -196,7 +196,7 @@ pub const Item = struct {
     /// neighbours and has a menu.
     pub fn isMessage(item: Item) bool {
         return switch (item.content) {
-            .text, .emote, .notice, .image, .file, .video, .audio => true,
+            .text, .emote, .notice, .image, .file, .video, .audio, .unreadable => true,
             .membership, .redacted => false,
         };
     }
@@ -218,6 +218,38 @@ pub const Content = union(enum) {
     membership: MembershipChange,
     /// A message a redaction emptied.
     redacted,
+    /// An encrypted message that this device cannot read, and why.
+    unreadable: Unreadable,
+
+    /// Why this device cannot read an encrypted message.
+    pub const Unreadable = union(enum) {
+        /// Its room key never came, and it is older than this device: its
+        /// sender shared the key only with the devices the account had
+        /// then.
+        before_device,
+        /// Its room key has not come yet, and may still.
+        missing_key,
+        /// The sender's device chose not to share the room key with this
+        /// one.
+        withheld: Withheld,
+        /// It names an algorithm that the client does not decrypt.
+        unknown_algorithm,
+        /// It is damaged, or not what it claims to be.
+        bad,
+
+        /// Why a sender's device withheld a room key, by the codes of the
+        /// specification, and `other` for one it does not name.
+        pub const Withheld = enum { blacklisted, unverified, unauthorised, unavailable, no_olm, other };
+
+        /// Whether a key that comes later, from the backup or another
+        /// device, may still open it.
+        pub fn isOpenable(unreadable: Unreadable) bool {
+            return switch (unreadable) {
+                .before_device, .missing_key => true,
+                .withheld, .unknown_algorithm, .bad => false,
+            };
+        }
+    };
 
     pub const Text = struct {
         body: []const u8,
@@ -407,7 +439,7 @@ pub fn edit(room: *Room, index: usize, body: []const u8) void {
         .text, .emote, .notice => |*text| text.body = body,
         .image => |*image| image.caption = body,
         .file, .video, .audio => |*attachment| attachment.caption = body,
-        .membership, .redacted => return,
+        .membership, .redacted, .unreadable => return,
     }
     item.is_edited = true;
     room.touchItem(index);

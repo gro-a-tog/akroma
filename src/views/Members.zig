@@ -8,6 +8,7 @@ const zui = @import("zui");
 const icons = @import("icons");
 const Ui = zui.Ui;
 const Room = @import("../Room.zig");
+const Cache = @import("../media.zig").Cache;
 const keys = @import("keys.zig");
 const look = @import("look.zig");
 
@@ -15,7 +16,12 @@ const look = @import("look.zig");
 /// list, which the body sorts when the room changes.
 order: [max_sorted]u16 = undefined,
 
-pub const Props = struct { room: *Room, revision: u64 };
+pub const Props = struct {
+    room: *Room,
+    revision: u64,
+    /// Where the avatars come from.
+    media: ?*Cache = null,
+};
 
 /// How many members the panel sorts. Past them, members show in the
 /// order the room keeps them.
@@ -61,7 +67,7 @@ pub fn render(members: *Members, ui: *Ui, props: Props) !void {
         const member = all[if (row < sorted) members.order[row] else row];
         const line = ui.open(.{ .id = .index(row), .direction = .row, .width = .fill, .height = .{ .fixed = row_height }, .align_cross = .center, .gap = 10, .focusable = true, .classes = comptime &.{ .named("row"), .named("member") } });
         defer ui.close(line);
-        look.avatar(ui, .named("avatar"), member.display_name, member.user_id, member.avatar, 32);
+        try look.avatar(ui, props.media, .named("avatar"), member.display_name, member.user_id, member.avatar, 32);
         const names = ui.open(.{ .width = .fill, .gap = 0 });
         look.text(ui, member.display_name, &.{}, .{ .overflow = .ellipsis, .max_lines = 1, .width = .fill });
         look.text(ui, member.user_id, look.classes.caption, .{ .overflow = .ellipsis, .max_lines = 1, .width = .fill });

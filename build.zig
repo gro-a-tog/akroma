@@ -15,7 +15,9 @@ const std = @import("std");
 pub fn build(b: *std.Build) void {
     const target = b.standardTargetOptions(.{});
     const optimize = b.standardOptimizeOption(.{});
-    const zui_dependency = b.dependency("zui", .{ .target = target, .optimize = optimize });
+    // zui plays the videos and sounds that messages carry, through FFmpeg
+    // and PipeWire, which only its `video` option builds and links.
+    const zui_dependency = b.dependency("zui", .{ .target = target, .optimize = optimize, .video = true });
     const zui = zui_dependency.module("zui");
     const meniscus = b.dependency("meniscus", .{}).module("meniscus");
     const matrix_sdk_dependency = b.dependency("matrix_sdk", .{ .target = target, .optimize = optimize });

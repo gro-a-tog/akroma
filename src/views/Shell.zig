@@ -7,7 +7,8 @@
 //! window's width, so that a resize runs no body. The root takes the
 //! actions that concern the whole window, from a key or from a view that
 //! dispatches them, since every action passes it: moving between rooms,
-//! the members, going back, and the question before leaving a room.
+//! the members, going back, and the question before leaving a room. Over
+//! it all, the viewer shows a picture whole.
 
 const Shell = @This();
 
@@ -24,6 +25,7 @@ const sign_in = @import("sign_in.zig");
 const RoomList = @import("RoomList.zig");
 const RoomView = @import("RoomView.zig");
 const Members = @import("Members.zig");
+const Viewer = @import("Viewer.zig");
 
 /// The room the question to leave asks about, by key.
 leaving: ?Room.Key = null,
@@ -86,7 +88,7 @@ pub fn render(shell: *Shell, ui: *Ui, props: Props) !void {
             .inviting = model.inviting,
         }, .{ .id = .index(@backingInt(r.key)), .width = .fill, .height = .fill, .classes = comptime &.{.named("room-pane")} });
         if (state.is_members_shown) {
-            _ = ui.mount(Members, .{ .room = r, .revision = r.revision }, .{
+            _ = ui.mount(Members, .{ .room = r, .revision = r.revision, .media = model.media }, .{
                 .id = .named("members"),
                 .height = .fill,
                 .classes = comptime &.{ .named("members-pane"), .named("glass-utility"), .named("line-start") },
@@ -97,6 +99,16 @@ pub fn render(shell: *Shell, ui: *Ui, props: Props) !void {
         defer ui.close(empty);
         look.text(ui, "No room is open", look.classes.title, .{});
         look.text(ui, "Choose a room from the list, or press Ctrl+K to find one.", look.classes.secondary, .{});
+    }
+    // Last, so that it draws over the rest.
+    if (state.viewing) |viewing| {
+        const viewed = model.room(viewing.room);
+        _ = ui.mount(Viewer, .{
+            .model = model,
+            .state = state,
+            .viewing = viewing,
+            .revision = if (viewed) |v| v.revision else 0,
+        }, .{ .id = .named("viewer") });
     }
 }
 

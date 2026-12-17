@@ -4,6 +4,7 @@ const zui = @import("zui");
 const Ui = zui.Ui;
 const Class = zui.Tape.Class;
 const Room = @import("../Room.zig");
+const Cache = @import("../media.zig").Cache;
 const keys = @import("keys.zig");
 const look = @import("look.zig");
 const time = @import("time.zig");
@@ -18,6 +19,8 @@ pub const Props = struct {
     place: u32,
     /// The account's user id, whose messages the preview calls "You".
     user_id: []const u8,
+    /// Where the avatar comes from.
+    media: ?*Cache,
 };
 
 pub fn render(_: *@This(), ui: *Ui, props: Props) !void {
@@ -33,7 +36,7 @@ pub fn render(_: *@This(), ui: *Ui, props: Props) !void {
     defer ui.close(row);
     if (ui.wasClicked(row)) ui.dispatchAction(keys.JumpToRoom{ .key = r.key });
 
-    look.avatar(ui, .named("avatar"), r.name, r.id, r.avatar, 40);
+    try look.avatar(ui, props.media, .named("avatar"), r.name, r.id, r.avatar, 40);
     const lines = ui.open(.{ .width = .fill, .gap = 2 });
     defer ui.close(lines);
     {

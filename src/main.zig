@@ -9,6 +9,15 @@
 //! window changed when the model moved. The homeserver source answers from
 //! a task of its own, and wakes the loop through `App.invalidator`.
 //!
+//! The media the views fetch, avatars, pictures, videos and files, go
+//! through one cache, which outlives the window, since zui keeps a picture
+//! under the address of its bytes. Videos and sounds go to disk to play,
+//! in a directory of the runtime directory that the program deletes when
+//! it ends. The device's keys live in a store in memory, under a key made
+//! for each run, so that the account reads and sends in encrypted rooms.
+//! When the program ends it logs how many frames it drew and how many
+//! bodies it ran, the cost of what it showed.
+//!
 //! Options:
 //!
 //!     --light, --dark      the color scheme, over the desktop's
@@ -30,6 +39,7 @@ const app_module = @import("app");
 const Model = app_module.Model;
 const demo = app_module.demo;
 const homeserver = app_module.homeserver;
+const media = app_module.media;
 const State = app_module.views.State;
 const Shell = app_module.views.Shell;
 const keys = app_module.views.keys;
@@ -127,20 +137,46 @@ pub fn main(init: std.process.Init) !void {
     const options = try Options.parse(args[1..]);
     const clock: Clock = .init(io, options.now_ms);
 
-    // The model and the state outlive the window that shows them. The
-    // source goes first: its worker reads the strings of the model's
-    // requests, and wakes the app, until it stops.
+    // The model, the state and the media cache outlive the window that
+    // shows them. The source goes first: its worker reads the strings of
+    // the model's requests, and wakes the app, and its fetcher fills the
+    // cache, until they stop.
     var model: Model = .init(gpa);
     defer model.deinit();
+    var media_dir_buffer: [std.Io.Dir.max_path_bytes]u8 = undefined;
+    const media_dir = try makeMediaDir(io, init.environ_map, &media_dir_buffer);
+    defer std.Io.Dir.cwd().deleteTree(io, media_dir) catch |err| log.warn("cannot delete {s}: {t}", .{ media_dir, err });
+    var cache: media.Cache = .init(gpa, io, .{ .dir = media_dir });
+    defer cache.deinit();
+    if (!options.is_demo) model.media = &cache;
+    var sdk_dir_buffer: [std.Io.Dir.max_path_bytes]u8 = undefined;
+    const sdk_dir = try std.mem.print(&sdk_dir_buffer, "{s}/sdk", .{media_dir});
+    // The store is in memory, so the key need last no longer than the run.
+    var pickle_key: [32]u8 = undefined;
+    try io.randomSecure(&pickle_key);
+    const pickle_hex = std.fmt.bytesToHex(pickle_key, .lower);
     var state: State = try .init(gpa);
     defer state.deinit();
     state.now_ms = toMinute(clock.now(io));
     var app: zui.App(Native) = try .init(gpa, io, .{ .app_id = "io.github.gro_a_tog.Akroma" });
     defer app.deinit();
+    defer log.info("{d} wakeups, {d} events, {d} frames, {d} bodies rendered, {d} bodies in event passes, {d} layouts", .{
+        app.stats.wakeups,
+        app.stats.events,
+        app.stats.frames,
+        app.stats.views_rendered,
+        app.stats.event_views,
+        app.stats.layouts,
+    });
     var source: Source = if (options.is_demo)
         .{ .demo = try .init(gpa, .{ .is_lively = !options.is_still }) }
     else
-        .{ .homeserver = try .init(gpa, io, .{ .wake = app.invalidator(.named("homeserver")) }) };
+        .{ .homeserver = try .init(gpa, io, .{
+            .wake = app.invalidator(.named("homeserver")),
+            .pickle_key = &pickle_hex,
+            .media = &cache,
+            .media_cache_path = sdk_dir,
+        }) };
     defer source.deinit();
     if (options.is_demo) model.sign_in.hint = demo.Source.hint;
     if (options.is_signed_in) try source.demo.signInNow(&model, clock.now(io));
@@ -192,6 +228,19 @@ pub fn main(init: std.process.Init) !void {
         }
         if (is_changed) window.invalidate();
     }
+}
+
+/// Makes the directory the media to play go in: one of its own in the
+/// runtime directory, which only the user reads, named at random so that
+/// two runs never share it, or in the system's temporary directory where
+/// the session has no runtime directory.
+fn makeMediaDir(io: std.Io, environ: *const std.process.Environ.Map, buffer: []u8) ![]const u8 {
+    const base = environ.get("XDG_RUNTIME_DIR") orelse "/tmp";
+    var name: [8]u8 = undefined;
+    io.random(&name);
+    const path = try std.mem.print(buffer, "{s}/akroma-{x}", .{ base, name });
+    try std.Io.Dir.cwd().createDir(io, path, .fromMode(0o700));
+    return path;
 }
 
 fn toMinute(ms: i64) i64 {

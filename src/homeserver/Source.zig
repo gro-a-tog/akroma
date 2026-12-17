@@ -13,10 +13,11 @@
 //! The model must outlive the source, since the worker reads the strings of
 //! the requests it was handed until it ends.
 //!
-//! Not wired yet: pictures (avatars and images, which need matrix-sdk's
-//! media calls and a decoder), end-to-end encryption (a pickle key, which
-//! needs a place to keep it), and a store on disk that keeps the session
-//! between runs. What matrix-sdk lacks is in
+//! With `Options.media`, a `Worker.Fetcher` on a task of its own fills the
+//! media cache that the views ask for avatars, pictures, videos and files.
+//! With `Options.pickle_key`, the client encrypts and decrypts.
+//!
+//! Not wired yet: a store on disk that keeps the session between runs. What matrix-sdk lacks is in
 //! `.audit/probes/app-frontend/sdk-gaps.md`.
 
 const Source = @This();
@@ -32,6 +33,8 @@ gpa: Allocator,
 io: Io,
 worker: *Worker,
 task: Io.Future(void),
+/// The fetcher's task, while the worker has a fetcher.
+fetch_task: ?Io.Future(void) = null,
 /// The requests, jobs and batches of the last `serve`, kept for their
 /// capacity.
 requests: std.ArrayList(Model.Request) = .empty,
@@ -52,11 +55,14 @@ pub const Options = Worker.Options;
 pub fn init(gpa: Allocator, io: Io, options: Options) !Source {
     const worker = try Worker.create(gpa, io, options);
     errdefer worker.destroy();
+    var fetch_task: ?Io.Future(void) = if (worker.fetcher) |f| try io.concurrent(Worker.Fetcher.run, .{f}) else null;
+    errdefer if (fetch_task) |*task| task.cancel(io);
     return .{
         .gpa = gpa,
         .io = io,
         .worker = worker,
         .task = try io.concurrent(Worker.run, .{worker}),
+        .fetch_task = fetch_task,
     };
 }
 
@@ -65,6 +71,7 @@ pub fn init(gpa: Allocator, io: Io, options: Options) !Source {
 pub fn deinit(source: *Source) void {
     source.worker.stop();
     source.task.cancel(source.io);
+    if (source.fetch_task) |*task| task.cancel(source.io);
     source.worker.destroy();
     for (source.batches.items) |batch| batch.destroy(source.gpa);
     source.batches.deinit(source.gpa);
@@ -133,14 +140,24 @@ fn apply(model: *Model, update: Worker.Update) Allocator.Error!void {
             .user_id = try model.keep(session.user_id),
             .device_id = try model.keep(session.device_id),
             .display_name = try model.keep(session.display_name),
+            .avatar = try keepPicture(model, null, session.avatar),
         }),
         .sign_in_failed => |failure| model.refuseSignIn(failure),
-        .profile => |profile| model.setDisplayName(try model.keep(profile.display_name)),
+        .profile => |profile| {
+            model.setDisplayName(try model.keep(profile.display_name));
+            const old = if (model.session) |session| session.avatar else null;
+            model.setAvatar(try keepPicture(model, old, profile.avatar));
+        },
         .signed_out => model.finishSignOut(),
         .room => |room_update| try applyRoom(model, room_update),
         .sent => |sent| {
             const r = model.roomById(sent.room_id) orelse return;
+            if (sent.content) |content| model.setSentContent(r, sent.transaction_id, try keepContent(model, r, content));
             model.confirmSent(r, sent.transaction_id, try model.keep(sent.event_id), sent.ts);
+        },
+        .upload_progress => |progress| {
+            const r = model.roomById(progress.room_id) orelse return;
+            model.progressUpload(r, progress.transaction_id, progress.sent, progress.size);
         },
         .send_failed => |failed| {
             const r = model.roomById(failed.room_id) orelse return;
@@ -183,6 +200,7 @@ fn applyRoom(model: *Model, update: Worker.RoomUpdate) Allocator.Error!void {
         r.topic = try keepOptional(model, r.topic, state.topic);
         r.encryption = try keepOptional(model, r.encryption, state.encryption);
         r.is_direct = state.is_direct;
+        r.avatar = try keepPicture(model, r.avatar, state.avatar);
     }
     const arena = model.arena();
     if (update.members) |members| {
@@ -231,6 +249,18 @@ fn keepMember(model: *Model, m: Room.Member) Allocator.Error!Room.Member {
     var kept = m;
     kept.user_id = try model.keep(m.user_id);
     kept.display_name = if (std.mem.eql(u8, m.display_name, m.user_id)) kept.user_id else try model.keep(m.display_name);
+    kept.avatar = try keepPicture(model, null, m.avatar);
+    return kept;
+}
+
+/// `old` when it names the picture `new` names, else a copy of `new`, so
+/// that a room's state that moved for another reason copies no avatar.
+fn keepPicture(model: *Model, old: ?Room.Picture, new: ?Room.Picture) Allocator.Error!?Room.Picture {
+    const picture = new orelse return null;
+    if (old) |had| if (had.source != null and picture.source != null and had.source.?.eql(picture.source.?)) return had;
+    var kept = picture;
+    if (picture.bytes.len != 0) kept.bytes = try model.keep(picture.bytes);
+    if (picture.source) |source| kept.source = try source.clone(model.arena());
     return kept;
 }
 
@@ -313,11 +343,21 @@ fn keepItem(model: *Model, r: *const Room, item: Room.Item) Allocator.Error!Room
     kept.event_id = try model.keep(item.event_id);
     kept.sender = try keepUser(model, r, item.sender);
     if (item.reply_to) |id| kept.reply_to = try model.keep(id);
-    switch (kept.content) {
+    kept.content = try keepContent(model, r, item.content);
+    return kept;
+}
+
+/// A copy of `content` whose strings live in the model.
+fn keepContent(model: *Model, r: *const Room, content: Room.Content) Allocator.Error!Room.Content {
+    var kept = content;
+    switch (kept) {
         .text, .emote, .notice => |*text| text.body = try model.keep(text.body),
-        .image => |*image| if (image.caption) |caption| {
-            image.caption = try model.keep(caption);
+        .image => |*image| {
+            if (image.caption) |caption| image.caption = try model.keep(caption);
+            image.picture = (try keepPicture(model, null, image.picture)).?;
+            if (image.file) |file| image.file = try file.clone(model.arena());
         },
+        .file, .video, .audio => |*attachment| attachment.* = try attachment.clone(model.arena()),
         .membership => |*change| if (change.target) |target| {
             change.target = try keepUser(model, r, target);
         },

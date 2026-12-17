@@ -86,6 +86,7 @@ pub fn render(list: *RoomList, ui: *Ui, props: Props) !void {
             .now_ms = props.now_ms,
             .place = @intCast(place),
             .user_id = model.userId(),
+            .media = model.media,
         }, .{ .id = .index(@backingInt(r.key)), .width = .fill, .height = .{ .fixed = row_height }, .padding = .symmetric(0, 1) });
     }
     ui.close(rows.node);
@@ -96,7 +97,7 @@ fn head(list: *RoomList, ui: *Ui, model: *Model, state: *State) !void {
     const session = model.session.?;
     const row = ui.open(.{ .id = .named("head"), .direction = .row, .width = .fill, .align_cross = .center, .gap = 8, .padding = .symmetric(4, 0) });
     defer ui.close(row);
-    look.avatar(ui, .named("me"), session.display_name, session.user_id, null, 30);
+    try look.avatar(ui, model.media, .named("me"), session.display_name, session.user_id, session.avatar, 30);
     {
         const names = ui.open(.{ .width = .fill, .gap = 0 });
         defer ui.close(names);
@@ -254,11 +255,14 @@ pub fn preview(buffer: []u8, r: *const Room, user_id: []const u8) []const u8 {
         .text, .notice => first_line,
         .emote => first_line,
         .image => "sent a picture",
+        .file => "sent a file",
+        .video => "sent a video",
+        .audio => "sent a sound",
         .membership => "changed the members",
         .redacted => "deleted a message",
     };
     const is_own = std.mem.eql(u8, newest.sender, user_id);
-    if (r.is_direct and !is_own and newest.content != .image) return what;
+    if (r.is_direct and !is_own and !newest.hasFile()) return what;
     const who = if (is_own) "You" else firstName(r.displayName(newest.sender));
     return std.mem.print(buffer, "{s}: {s}", .{ who, what }) catch what;
 }

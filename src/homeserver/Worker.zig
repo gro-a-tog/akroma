@@ -31,6 +31,10 @@ const matrix = @import("matrix");
 const zui = @import("zui");
 const Model = @import("../Model.zig");
 const Room = Model.Room;
+const media = @import("../media.zig");
+const media_content = @import("media_content.zig");
+const send_media = @import("send_media.zig");
+pub const Fetcher = @import("Fetcher.zig");
 
 const log = std.log.scoped(.homeserver);
 
@@ -69,6 +73,9 @@ direct_arena: std.heap.ArenaAllocator,
 sync_error: ?anyerror = null,
 /// How long the next sync waits before it asks, after one failed.
 backoff_ms: u32 = 0,
+/// Fetches the media the views ask for, with a client of its own, which
+/// the worker hands each session. Null without `Options.media`.
+fetcher: ?*Fetcher = null,
 
 pub const Options = struct {
     /// The file of matrix-sdk's store, or ":memory:" for a store that ends
@@ -78,6 +85,15 @@ pub const Options = struct {
     timeout_ms: u32 = 30_000,
     /// Posted when the worker has answers for the model.
     wake: ?zui.input.Invalidator = null,
+    /// The key that encrypts the device's keys in the store, which turns
+    /// end-to-end encryption on (matrix-sdk's `Options.pickle_key`).
+    pickle_key: ?[]const u8 = null,
+    /// The cache the views ask for media, which a `Fetcher` fills, or null
+    /// for none.
+    media: ?*media.Cache = null,
+    /// Where the fetcher's client keeps the files it downloads, as
+    /// `Fetcher.Options.sdk_cache_path`.
+    media_cache_path: ?[]const u8 = null,
 };
 
 /// How many older events one page brings.
@@ -142,13 +158,18 @@ pub const Batch = struct {
 pub const Update = union(enum) {
     signed_in: Model.Session,
     sign_in_failed: Model.SignIn.Failure,
-    /// The account's display name changed, as its profile gives it.
-    profile: struct { display_name: []const u8 },
+    /// The account's display name or avatar changed, as its profile gives
+    /// them.
+    profile: struct { display_name: []const u8, avatar: ?Room.Picture },
     signed_out,
     room: RoomUpdate,
     /// The server took the message the model sends as `transaction_id`.
-    sent: struct { room_id: []const u8, transaction_id: []const u8, event_id: []const u8, ts: i64 },
+    /// With a file, `content` is what the message shows of it.
+    sent: struct { room_id: []const u8, transaction_id: []const u8, event_id: []const u8, ts: i64, content: ?Room.Content = null },
     send_failed: struct { room_id: []const u8, transaction_id: []const u8 },
+    /// `sent` bytes of the file of the message `transaction_id` went up, of
+    /// `size`.
+    upload_progress: struct { room_id: []const u8, transaction_id: []const u8, sent: u64, size: u64 },
     /// Older events, oldest first, for the front of the room.
     page: struct { room_id: []const u8, happenings: []const Happening, has_more: bool },
     /// The server made the room the user asked for.
@@ -181,6 +202,9 @@ pub const RoomUpdate = struct {
         topic: ?[]const u8,
         encryption: ?[]const u8,
         is_direct: bool,
+        /// `m.room.avatar`, or for a direct chat with none, the other
+        /// member's.
+        avatar: ?Room.Picture = null,
     };
 
     pub const Receipt = struct { user_id: []const u8, event_id: []const u8 };
@@ -214,6 +238,8 @@ pub fn create(gpa: Allocator, io: Io, options: Options) !*Worker {
         .direct_arena = .init(gpa),
     };
     w.signals = .init(&w.signal_buffer);
+    errdefer w.client.deinit();
+    if (options.media) |cache| w.fetcher = try Fetcher.create(gpa, io, cache, .{ .sdk_cache_path = options.media_cache_path });
     return w;
 }
 
@@ -221,12 +247,14 @@ fn openClient(gpa: Allocator, io: Io, options: Options) !matrix.Client {
     return matrix.Client.init(gpa, io, .{
         .store_path = options.store_path,
         .device_display_name = "akroma",
+        .pickle_key = options.pickle_key,
     });
 }
 
 /// Frees the worker, after `run` returned.
 pub fn destroy(w: *Worker) void {
     const gpa = w.gpa;
+    if (w.fetcher) |f| f.destroy();
     w.client.deinit();
     w.jobs.deinit(gpa);
     w.taken.deinit(gpa);
@@ -398,6 +426,7 @@ fn runJob(w: *Worker, batch: *Batch, job: Job) !void {
         .sign_in => |form| try w.signIn(batch, form.homeserver, form.user, form.password),
         .sign_out => try w.signOut(batch),
         .send => |send| try w.sendMessage(batch, job.room_id, send.transaction_id, send.body, send.reply_to),
+        .send_file => |send| try w.sendFile(batch, job.room_id, send.transaction_id, send.path),
         .edit => |edit| try w.sendEdit(job.room_id, edit.event_id, edit.body),
         .react => |reaction| try w.react(job.room_id, reaction.event_id, reaction.key, reaction.is_on),
         .redact => |redact| {
@@ -460,18 +489,33 @@ fn signIn(w: *Worker, batch: *Batch, homeserver: []const u8, user: []const u8, p
         } });
     };
     const user_id = w.client.user_id.?;
+    if (w.fetcher) |f| try f.setSession(.{
+        .homeserver = w.client.homeserver.?,
+        .user_id = user_id,
+        .device_id = w.client.device_id.?,
+        .access_token = w.client.access_token.?,
+    });
     // A profile that does not come leaves the localpart, which a sync's
     // join of the account's own may still replace.
-    const display_name = if (w.client.fetchProfile(user_id)) |profile| profile.display_name else |err| name: {
+    const profile: matrix.Client.Profile = w.client.fetchProfile(user_id) catch |err| profile: {
         log.info("no profile of {s}: {t}", .{ user_id, err });
-        break :name null;
+        break :profile .{};
     };
     try batch.add(.{ .signed_in = .{
         .homeserver = try batch.dupe(w.client.homeserver.?),
         .user_id = try batch.dupe(user_id),
         .device_id = try batch.dupe(w.client.device_id.?),
-        .display_name = try batch.dupe(display_name orelse localpart(user_id)),
+        .display_name = try batch.dupe(profile.display_name orelse localpart(user_id)),
+        .avatar = try pictureOf(batch, profile.avatar_url),
     } });
+}
+
+/// The picture at the `mxc://` URI `url`, whose size the server says when
+/// it sends it, or null for none.
+fn pictureOf(batch: *Batch, url: ?[]const u8) Allocator.Error!?Room.Picture {
+    const uri = url orelse return null;
+    if (!std.mem.startsWith(u8, uri, "mxc://")) return null;
+    return .{ .source = .{ .url = try batch.dupe(uri) }, .width = 0, .height = 0 };
 }
 
 /// The localpart of `user_id`, which names a user who set no display name.
@@ -516,6 +560,7 @@ fn restart(w: *Worker) !void {
     const fresh = try openClient(w.gpa, w.io, w.options);
     w.client.deinit();
     w.client = fresh;
+    if (w.fetcher) |f| try f.setSession(null);
     w.forgetReactions();
     w.direct.clearRetainingCapacity();
     _ = w.direct_arena.reset(.retain_capacity);
@@ -550,6 +595,40 @@ fn sendMessage(w: *Worker, batch: *Batch, room_id: []const u8, transaction_id: [
         .transaction_id = try batch.dupe(transaction_id),
         .event_id = try batch.dupe(event_id),
         .ts = Io.Clock.real.now(w.io).toMilliseconds(),
+    } });
+}
+
+/// Sends the file at `path`, and tells the model how far it went up as it
+/// goes, each tenth in a batch of its own, so that the message shows its
+/// progress while the upload holds the worker.
+fn sendFile(w: *Worker, batch: *Batch, room_id: []const u8, transaction_id: []const u8, path: []const u8) !void {
+    const Progress = struct {
+        w: *Worker,
+        room_id: []const u8,
+        transaction_id: []const u8,
+
+        pub fn progress(p: @This(), sent: u64, size: u64) void {
+            const update = Batch.create(p.w.gpa) catch return;
+            update.add(.{ .upload_progress = .{
+                .room_id = update.dupe(p.room_id) catch return update.destroy(p.w.gpa),
+                .transaction_id = update.dupe(p.transaction_id) catch return update.destroy(p.w.gpa),
+                .sent = sent,
+                .size = size,
+            } }) catch return update.destroy(p.w.gpa);
+            p.w.publish(update);
+        }
+    };
+    const progress: Progress = .{ .w = w, .room_id = room_id, .transaction_id = transaction_id };
+    const sent = send_media.send(w.gpa, w.io, &w.client, try w.room(room_id), path, batch.arena(), progress) catch |err| {
+        log.warn("could not send {s} to {s}: {t}", .{ path, room_id, err });
+        return batch.add(.{ .send_failed = .{ .room_id = try batch.dupe(room_id), .transaction_id = try batch.dupe(transaction_id) } });
+    };
+    try batch.add(.{ .sent = .{
+        .room_id = try batch.dupe(room_id),
+        .transaction_id = try batch.dupe(transaction_id),
+        .event_id = try batch.dupe(sent.event_id),
+        .ts = Io.Clock.real.now(w.io).toMilliseconds(),
+        .content = sent.content,
     } });
 }
 
@@ -641,7 +720,10 @@ fn fillSync(w: *Worker, batch: *Batch, changes: *const matrix.Changes) !void {
     if (changes.has_account_data or changes.is_initial) try w.readDirect();
     if (changes.has_profile) {
         const own = w.client.profile.profile;
-        try batch.add(.{ .profile = .{ .display_name = try batch.dupe(own.display_name orelse localpart(w.client.user_id.?)) } });
+        try batch.add(.{ .profile = .{
+            .display_name = try batch.dupe(own.display_name orelse localpart(w.client.user_id.?)),
+            .avatar = try pictureOf(batch, own.avatar_url),
+        } });
     }
     for (changes.rooms.items) |change| try batch.add(.{ .room = try w.roomUpdateOf(batch, change) });
 }
@@ -669,12 +751,20 @@ fn readDirect(w: *Worker) !void {
 /// for, else by their id.
 fn memberOf(w: *Worker, batch: *Batch, r: *const matrix.Room, user_id: []const u8) !Room.Member {
     const kept = try batch.dupe(user_id);
-    if (r.members.get(user_id)) |m| if (m.display_name) |name| return .{ .user_id = kept, .display_name = try batch.dupe(name) };
+    if (r.members.get(user_id)) |m| if (m.display_name) |name| return .{
+        .user_id = kept,
+        .display_name = try batch.dupe(name),
+        .avatar = try pictureOf(batch, m.avatar_url),
+    };
     const profile = w.client.fetchProfile(user_id) catch |err| {
         log.info("no profile of {s}: {t}", .{ user_id, err });
         return .{ .user_id = kept, .display_name = kept };
     };
-    return .{ .user_id = kept, .display_name = if (profile.display_name) |name| try batch.dupe(name) else kept };
+    return .{
+        .user_id = kept,
+        .display_name = if (profile.display_name) |name| try batch.dupe(name) else kept,
+        .avatar = try pictureOf(batch, profile.avatar_url),
+    };
 }
 
 /// What `change` did to its room, as the model reads it, with its strings
@@ -698,6 +788,7 @@ fn roomUpdateOf(w: *Worker, batch: *Batch, change: matrix.Changes.Change) !RoomU
         .topic = if (r.topic) |topic| try batch.dupe(topic) else null,
         .encryption = if (r.encryption) |algorithm| try batch.dupe(algorithm) else null,
         .is_direct = w.direct.contains(r.id),
+        .avatar = try pictureOf(batch, r.avatar_url orelse if (w.direct.contains(r.id)) w.otherAvatar(r) else null),
     };
     // A member's level shows beside their name, so the members are read
     // again when the levels change.
@@ -718,6 +809,7 @@ fn roomUpdateOf(w: *Worker, batch: *Batch, change: matrix.Changes.Change) !RoomU
                 // 12 stays above every other level.
                 .power_level = std.math.lossyCast(i32, levels.getUserLevel(user_id)),
                 .membership = membership,
+                .avatar = try pictureOf(batch, m.avatar_url),
             });
         }
         update.members = members.items;
@@ -769,6 +861,17 @@ fn roomUpdateOf(w: *Worker, batch: *Batch, change: matrix.Changes.Change) !RoomU
     }
     update.happenings = happenings.items;
     return update;
+}
+
+/// The avatar of the first other member of `r` who has one, which a direct
+/// chat with no avatar of its own shows, as Fractal shows it.
+fn otherAvatar(w: *const Worker, r: *const matrix.Room) ?[]const u8 {
+    const me = w.client.user_id orelse return null;
+    for (r.members.keys(), r.members.values()) |user_id, m| {
+        if (std.mem.eql(u8, user_id, me) or m.membership != .join) continue;
+        if (m.avatar_url) |url| return url;
+    }
+    return null;
 }
 
 // Events.
@@ -871,7 +974,9 @@ fn happeningOf(w: *Worker, batch: *Batch, room_id: []const u8, entry: matrix.roo
         .none, .annotation, .thread, .other => item.content = .{ .text = .{ .body = body } },
     }
     const msgtype = content.msgtype orelse "m.text";
-    if (std.mem.eql(u8, msgtype, "m.emote")) {
+    if (try media_content.read(batch.arena(), msgtype, entry.content)) |file| {
+        item.content = file;
+    } else if (std.mem.eql(u8, msgtype, "m.emote")) {
         item.content = .{ .emote = item.content.text };
     } else if (std.mem.eql(u8, msgtype, "m.notice")) {
         item.content = .{ .notice = item.content.text };

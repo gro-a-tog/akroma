@@ -184,6 +184,8 @@ fn take(source: *Source, request: Model.Request, now_ms: i64) Allocator.Error!vo
         .sign_in => |form| try source.later(now_ms + delays.sign_in, .{ .sign_in = judge(form.homeserver, form.user, form.password) }),
         .sign_out => try source.later(now_ms + delays.membership, .sign_out),
         .send => |send| try source.later(now_ms + delays.echo, .{ .echo = .{ .room = send.room, .transaction_id = send.transaction_id } }),
+        // The demo server takes a file at once, as it takes a message.
+        .send_file => |send| try source.later(now_ms + delays.echo, .{ .echo = .{ .room = send.room, .transaction_id = send.transaction_id } }),
         .paginate => |page| try source.later(now_ms + delays.page, .{ .page = page.room }),
         .leave => |leave| try source.later(now_ms + delays.membership, .{ .membership = .{ .room = leave.room, .membership = .leave } }),
         .join => |join| try source.later(now_ms + delays.membership, .{ .membership = .{ .room = join.room, .membership = .join } }),

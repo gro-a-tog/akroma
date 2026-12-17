@@ -11,6 +11,8 @@ const zui = @import("zui");
 const Ui = zui.Ui;
 const Class = zui.Tape.Class;
 const Room = @import("../Room.zig");
+const Cache = @import("../media.zig").Cache;
+const pictures = @import("pictures.zig");
 
 /// The classes of an avatar of each tint, which `avatar` picks by a hash
 /// of the id, so that a person keeps one tint everywhere.
@@ -46,9 +48,9 @@ const senders = [_][]const Class{
 };
 
 /// Declares the avatar of `name`, with `id` as its element's id: its
-/// picture, or its first letter on a tint that `seed`, a user or room id,
-/// picks.
-pub fn avatar(ui: *Ui, id: zui.Tape.Id, name: []const u8, seed: []const u8, picture: ?Room.Picture, size: f32) void {
+/// picture, from `cache` when the server holds it, or its first letter on a
+/// tint that `seed`, a user or room id, picks, until the picture came.
+pub fn avatar(ui: *Ui, cache: ?*Cache, id: zui.Tape.Id, name: []const u8, seed: []const u8, picture: ?Room.Picture, size: f32) std.mem.Allocator.Error!void {
     const node = ui.open(.{
         .id = id,
         .width = .{ .fixed = size },
@@ -56,13 +58,16 @@ pub fn avatar(ui: *Ui, id: zui.Tape.Id, name: []const u8, seed: []const u8, pict
         .classes = tints[tintOf(seed)],
     });
     defer ui.close(node);
-    if (picture) |shown| {
-        const box: zui.style.Box = .{ .width = .{ .fixed = size }, .height = .{ .fixed = size }, .radius = .all(size / 2) };
-        switch (ui.image(.{ .bytes = shown.bytes }, box, .{ .fit = .cover })) {
-            .shown => return,
-            .loading, .failed => {},
-        }
-    }
+    if (picture) |shown| switch (try pictures.find(ui, cache, shown, pictures.avatar)) {
+        .bytes => |bytes| {
+            const box: zui.style.Box = .{ .width = .{ .fixed = size }, .height = .{ .fixed = size }, .radius = .all(size / 2) };
+            switch (ui.image(.{ .bytes = bytes }, box, .{ .fit = .cover })) {
+                .shown => return,
+                .loading, .failed => {},
+            }
+        },
+        .loading, .failed => {},
+    };
     ui.write(initial(name), .{ .size = @round(size * 0.42) });
 }
 

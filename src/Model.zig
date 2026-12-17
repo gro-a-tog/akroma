@@ -23,6 +23,11 @@ const Model = @This();
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 pub const Room = @import("Room.zig");
+// The model's field `media` holds the cache, so the parts of the media
+// namespace come by their own names.
+const Attachment = @import("media.zig").Attachment;
+const Cache = @import("media.zig").Cache;
+const sniff = @import("media.zig").sniff;
 
 gpa: Allocator,
 /// Holds every string, picture and list the model keeps.
@@ -53,6 +58,12 @@ joined: std.ArrayList(*Room) = .empty,
 invites: std.ArrayList(*Room) = .empty,
 /// What the views asked of the source, oldest first.
 requests: std.ArrayList(Request) = .empty,
+/// The files the account sends, while they go up or after they failed.
+uploads: std.ArrayList(Upload) = .empty,
+/// The media the views fetch from the server, which the program owns and
+/// a source's fetcher fills. Null where nothing fetches, as in the demo
+/// and the tests of the views.
+media: ?*Cache = null,
 /// Moves with every change of the model.
 revision: u64 = 0,
 next_key: u32 = 0,
@@ -64,6 +75,19 @@ pub const Session = struct {
     user_id: []const u8,
     device_id: []const u8,
     display_name: []const u8,
+    /// The account's avatar, as its profile gives it.
+    avatar: ?Room.Picture = null,
+};
+
+/// A file the account sends, from when the user chose it until the server
+/// took its message, by the transaction id of the message.
+pub const Upload = struct {
+    room: Room.Key,
+    transaction_id: []const u8,
+    path: []const u8,
+    /// How many bytes went up, of how many.
+    sent: u64 = 0,
+    size: u64 = 0,
 };
 
 /// The state of the form that signs in.
@@ -134,6 +158,9 @@ pub const Request = union(enum) {
     sign_out,
     /// `Client.sendText`, with the transaction id of the local echo.
     send: struct { room: Room.Key, transaction_id: []const u8, body: []const u8, reply_to: ?[]const u8 },
+    /// `Client.sendMedia` of the file at `path`, with the transaction id of
+    /// the local echo.
+    send_file: struct { room: Room.Key, transaction_id: []const u8, path: []const u8 },
     /// `Client.sendEvent` of an `m.replace`.
     edit: struct { room: Room.Key, event_id: []const u8, body: []const u8 },
     /// `Client.react`, or the redaction of the reaction when `is_on` is
@@ -170,6 +197,7 @@ pub fn deinit(model: *Model) void {
     model.joined.deinit(model.gpa);
     model.invites.deinit(model.gpa);
     model.requests.deinit(model.gpa);
+    model.uploads.deinit(model.gpa);
     model.arena_state.deinit();
     model.* = undefined;
 }
@@ -236,9 +264,7 @@ pub fn requestSignIn(model: *Model, homeserver: []const u8, user: []const u8, pa
 pub fn sendText(model: *Model, r: *Room, body: []const u8, reply_to: ?[]const u8) Allocator.Error!void {
     const trimmed = std.mem.trim(u8, body, " \n");
     if (trimmed.len == 0) return;
-    var buffer: [32]u8 = undefined;
-    const transaction_id = try model.keep(std.mem.print(&buffer, "txn{d}", .{model.next_transaction}) catch unreachable);
-    model.next_transaction += 1;
+    const transaction_id = try model.nextTransaction();
     const kept = try model.keep(trimmed);
     _ = try r.append(model.arena(), .{
         .serial = 0,
@@ -251,6 +277,70 @@ pub fn sendText(model: *Model, r: *Room, body: []const u8, reply_to: ?[]const u8
     });
     model.sortRooms(r);
     try model.queue(.{ .send = .{ .room = r.key, .transaction_id = transaction_id, .body = kept, .reply_to = reply_to } });
+}
+
+fn nextTransaction(model: *Model) Allocator.Error![]const u8 {
+    var buffer: [32]u8 = undefined;
+    defer model.next_transaction += 1;
+    return model.keep(std.mem.print(&buffer, "txn{d}", .{model.next_transaction}) catch unreachable);
+}
+
+/// Sends the file at `path` to `r`, and shows it at once as being sent,
+/// under its name and as the kind its name says, until the server took
+/// it.
+pub fn sendFile(model: *Model, r: *Room, path: []const u8) Allocator.Error!void {
+    try model.uploads.ensureUnusedCapacity(model.gpa, 1);
+    const transaction_id = try model.nextTransaction();
+    const kept = try model.keep(path);
+    const name = std.Io.Dir.path.basename(kept);
+    const attachment: Attachment = .{ .source = .{ .local = kept }, .name = name };
+    const content: Room.Content = switch (sniff.typeOf("", name).kind) {
+        .image => .{ .image = .{ .picture = .{ .source = attachment.source, .width = 0, .height = 0 }, .file = attachment } },
+        .video => .{ .video = attachment },
+        .audio => .{ .audio = attachment },
+        .file => .{ .file = attachment },
+    };
+    _ = try r.append(model.arena(), .{
+        .serial = 0,
+        .event_id = transaction_id,
+        .sender = model.userId(),
+        .ts = r.latest_ts + 1,
+        .content = content,
+        .send_state = .sending,
+    });
+    model.uploads.appendAssumeCapacity(.{ .room = r.key, .transaction_id = transaction_id, .path = kept });
+    model.sortRooms(r);
+    try model.queue(.{ .send_file = .{ .room = r.key, .transaction_id = transaction_id, .path = kept } });
+}
+
+/// The file the message with `transaction_id` sends, while it goes up or
+/// after it failed.
+pub fn upload(model: *const Model, transaction_id: []const u8) ?*Upload {
+    const at = model.findUpload(transaction_id) orelse return null;
+    return &model.uploads.items[at];
+}
+
+fn findUpload(model: *const Model, transaction_id: []const u8) ?usize {
+    for (model.uploads.items, 0..) |each, at| {
+        if (std.mem.eql(u8, each.transaction_id, transaction_id)) return at;
+    }
+    return null;
+}
+
+/// Sends the message at `index` of `r` again, after it failed: its text,
+/// or its file.
+pub fn retrySend(model: *Model, r: *Room, index: usize) Allocator.Error!void {
+    const item = &r.items.items[index];
+    if (item.send_state != .failed) return;
+    if (model.upload(item.event_id)) |sending| {
+        sending.sent = 0;
+        try model.queue(.{ .send_file = .{ .room = r.key, .transaction_id = sending.transaction_id, .path = sending.path } });
+    } else if (item.isText()) {
+        try model.queue(.{ .send = .{ .room = r.key, .transaction_id = item.event_id, .body = item.body().?, .reply_to = item.reply_to } });
+    } else return;
+    item.send_state = .sending;
+    r.touchItem(index);
+    model.touch();
 }
 
 /// Replaces the body of the message at `index` of `r` with `body`, shown
@@ -418,6 +508,13 @@ pub fn setDisplayName(model: *Model, display_name: []const u8) void {
     model.touch();
 }
 
+/// Sets the account's avatar, as its profile gives it.
+pub fn setAvatar(model: *Model, avatar: ?Room.Picture) void {
+    const session = if (model.session) |*session| session else return;
+    session.avatar = avatar;
+    model.touch();
+}
+
 /// Says why the server refused to sign in, and zeroes the password the
 /// request named.
 pub fn refuseSignIn(model: *Model, failure: SignIn.Failure) void {
@@ -462,6 +559,7 @@ pub fn finishSignOut(model: *Model) void {
     model.joined.clearRetainingCapacity();
     model.invites.clearRetainingCapacity();
     model.ids.clearRetainingCapacity();
+    model.uploads.clearRetainingCapacity();
     model.session = null;
     model.creating = .{};
     model.inviting = .{};
@@ -564,12 +662,33 @@ fn removeFrom(list: *std.ArrayList(*Room), r: *Room) void {
 pub fn confirmSent(model: *Model, r: *Room, transaction_id: []const u8, event_id: []const u8, ts: i64) void {
     const index = r.findItem(transaction_id) orelse return;
     const item = &r.items.items[index];
+    if (model.findUpload(transaction_id)) |at| _ = model.uploads.swapRemove(at);
     item.event_id = event_id;
     item.send_state = .remote;
     item.ts = ts;
     r.latest_ts = @max(r.latest_ts, ts);
     r.touchItem(index);
     model.sortRooms(r);
+}
+
+/// Says how much of the file that `r` sends as `transaction_id` went up.
+pub fn progressUpload(model: *Model, r: *Room, transaction_id: []const u8, sent: u64, size: u64) void {
+    const sending = model.upload(transaction_id) orelse return;
+    sending.sent = sent;
+    sending.size = size;
+    const index = r.findItem(transaction_id) orelse return;
+    r.touchItem(index);
+    model.touch();
+}
+
+/// Gives the message that `r` sends as `transaction_id` what the server
+/// holds of its file, once the server took it, so that it shows the file
+/// as every other member sees it. The strings must outlive the model.
+pub fn setSentContent(model: *Model, r: *Room, transaction_id: []const u8, content: Room.Content) void {
+    const index = r.findItem(transaction_id) orelse return;
+    r.items.items[index].content = content;
+    r.touchItem(index);
+    model.touch();
 }
 
 /// Says that the message that `r` sends as `transaction_id` could not be

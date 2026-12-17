@@ -8,10 +8,12 @@
 //! a new session into its client before the next download, as only that
 //! task touches the client.
 //!
-//! A thumbnail and a picture whole come into memory, a video or a sound to
-//! play goes into a file of the cache's directory, and a file the user
-//! saves goes where the user chose. An encrypted file waits for the check
-//! of its hash in matrix-sdk's media cache, in the cache's directory too
+//! A thumbnail and a picture whole come into memory, and a file the user
+//! saves goes where the user chose. A video to play goes into a file of
+//! mode 0600 in the cache's directory, which `media.Directory` keeps in
+//! memory, so that an encrypted video's clear bytes may go there. An
+//! encrypted file waits for the check of its hash in matrix-sdk's media
+//! cache, as ciphertext, in the cache's directory too
 //! (`Client.downloadEncrypted`), so that nothing lands in the working
 //! directory.
 //!
@@ -172,7 +174,10 @@ fn fetch(f: *Fetcher, entry: *Cache.Entry) !Cache.Result {
             return .{ .bytes = try out.toOwnedSlice() };
         },
         .file, .save => {
-            const file = try Io.Dir.cwd().createFile(f.io, entry.path, .{});
+            // A file to play is the client's alone, and none but the user
+            // reads it. One the user saves takes the system's mode.
+            const permissions: Io.File.Permissions = if (request.want == .file) .fromMode(0o600) else .default_file;
+            const file = try Io.Dir.cwd().createFile(f.io, entry.path, .{ .permissions = permissions });
             defer file.close(f.io);
             var buffer: [64 * 1024]u8 = undefined;
             var writer = file.writer(f.io, &buffer);

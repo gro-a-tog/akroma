@@ -14,6 +14,7 @@ const std = @import("std");
 const Allocator = std.mem.Allocator;
 
 pub const Cache = @import("media/Cache.zig");
+pub const Directory = @import("media/Directory.zig");
 pub const sniff = @import("media/sniff.zig");
 pub const Outgoing = @import("media/Outgoing.zig");
 
@@ -169,6 +170,7 @@ test fitWidth {
 
 test {
     _ = Cache;
+    _ = Directory;
     _ = sniff;
     _ = Outgoing;
 }

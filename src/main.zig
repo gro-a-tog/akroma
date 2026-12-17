@@ -151,13 +151,13 @@ pub fn main(init: std.process.Init) !void {
     var model: Model = .init(gpa);
     defer model.deinit();
     var media_dir_buffer: [std.Io.Dir.max_path_bytes]u8 = undefined;
-    const media_dir = try makeMediaDir(io, init.environ_map, &media_dir_buffer);
-    defer std.Io.Dir.cwd().deleteTree(io, media_dir) catch |err| log.warn("cannot delete {s}: {t}", .{ media_dir, err });
-    var cache: media.Cache = .init(gpa, io, .{ .dir = media_dir });
+    var media_dir: media.Directory = try .create(io, init.environ_map, &media_dir_buffer);
+    defer media_dir.cleanup(io);
+    var cache: media.Cache = .init(gpa, io, .{ .dir = media_dir.path, .is_in_memory = media_dir.is_in_memory });
     defer cache.deinit();
     if (!options.is_demo) model.media = &cache;
     var sdk_dir_buffer: [std.Io.Dir.max_path_bytes]u8 = undefined;
-    const sdk_dir = try std.mem.print(&sdk_dir_buffer, "{s}/sdk", .{media_dir});
+    const sdk_dir = try std.mem.print(&sdk_dir_buffer, "{s}/sdk", .{media_dir.path});
     var state: State = try .init(gpa);
     defer state.deinit();
     state.now_ms = toMinute(clock.now(io));
@@ -249,15 +249,6 @@ pub fn main(init: std.process.Init) !void {
 /// runtime directory, which only the user reads, named at random so that
 /// two runs never share it, or in the system's temporary directory where
 /// the session has no runtime directory.
-fn makeMediaDir(io: std.Io, environ: *const std.process.Environ.Map, buffer: []u8) ![]const u8 {
-    const base = environ.get("XDG_RUNTIME_DIR") orelse "/tmp";
-    var name: [8]u8 = undefined;
-    io.random(&name);
-    const path = try std.mem.print(buffer, "{s}/akroma-{x}", .{ base, name });
-    try std.Io.Dir.cwd().createDir(io, path, .fromMode(0o700));
-    return path;
-}
-
 fn toMinute(ms: i64) i64 {
     return ms - @mod(ms, std.time.ms_per_min);
 }

@@ -34,7 +34,7 @@ pub fn render(card: *FileCard, ui: *Ui, props: Props) !void {
     {
         const words = ui.open(.{ .gap = 1, .width = .{ .fit = .{ .max = 280 } } });
         defer ui.close(words);
-        look.text(ui, attachment.name, look.classes.strong, .{ .overflow = .ellipsis, .max_lines = 1, .width = .fill });
+        look.text(ui, attachment.name, look.classes.strong, .{ .wrap = .none, .overflow = .ellipsis_middle });
         try card.describeState(ui, props);
     }
 
@@ -74,7 +74,7 @@ fn describeState(card: *const FileCard, ui: *Ui, props: Props) !void {
         .wanted, .fetching => if (lookup.size) |total| {
             look.print(ui, "Saving… {d}%", .{lookup.received * 100 / @max(total, 1)}, small, .{});
         } else look.text(ui, "Saving…", small, .{}),
-        .ready => look.print(ui, "Saved to {s}", .{std.Io.Dir.path.basename(lookup.path)}, small, .{ .overflow = .ellipsis, .max_lines = 1, .width = .fill }),
+        .ready => look.print(ui, "Saved to {s}", .{std.Io.Dir.path.basename(lookup.path)}, small, .{ .wrap = .none, .overflow = .ellipsis_middle }),
         .failed => {
             const row = ui.open(.{ .direction = .row, .gap = 6, .align_cross = .center });
             defer ui.close(row);

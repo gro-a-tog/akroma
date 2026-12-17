@@ -56,14 +56,39 @@ pub fn render(shell: *Shell, ui: *Ui, props: Props) !void {
     if (shown == null and state.shown != null) state.showList();
 
     const classes: []const Class = if (shown == null)
-        comptime &.{ .named("shell"), .named("glass"), .named("no-room") }
+        comptime &.{ .named("shell"), .named("no-room") }
     else if (state.is_members_shown)
-        comptime &.{ .named("shell"), .named("glass"), .named("has-room"), .named("has-members") }
+        comptime &.{ .named("shell"), .named("has-room"), .named("has-members") }
     else
-        comptime &.{ .named("shell"), .named("glass"), .named("has-room") };
-    const shell_node = ui.open(.{ .id = .named("shell"), .direction = .row, .width = .fill, .height = .fill, .classes = classes });
-    defer ui.close(shell_node);
+        comptime &.{ .named("shell"), .named("has-room") };
+    // The viewer draws in the top layer. Its slot is as large as the
+    // window, whose size it hands the viewer, and out of flow, so that it
+    // takes no room from the panes.
+    if (state.viewing) |viewing| {
+        const viewed = model.room(viewing.room);
+        _ = ui.mount(Viewer, .{
+            .model = model,
+            .state = state,
+            .viewing = viewing,
+            .revision = if (viewed) |v| v.revision else 0,
+        }, .{ .id = .named("viewer"), .position = .absolute, .inset = &.zero, .width = .{ .percent = 1 }, .height = .{ .percent = 1 } });
+    }
+    {
+        const shell_node = ui.open(.{ .id = .named("shell"), .direction = .row, .width = .fill, .height = .fill, .position = .relative, .z_index = 0, .classes = classes });
+        defer ui.close(shell_node);
+        // The window's glass is a layer behind the panes, as large as the
+        // shell, and not an element around them: zui's Vulkan renderer
+        // draws no video inside an element with a backdrop filter
+        // (.audit/probes/client-media/zui-gaps.md). Its z-index puts it
+        // under the panes in the shell's stacking context.
+        const glass = ui.open(.{ .position = .absolute, .inset = &.zero, .z_index = -1, .classes = comptime &.{.named("glass")} });
+        ui.close(glass);
+        try panes(ui, model, state, shown);
+    }
+}
 
+/// The room list, the room shown or a note that none is, and the members.
+fn panes(ui: *Ui, model: *Model, state: *State, shown: ?*Room) !void {
     _ = ui.mount(RoomList, .{
         .model = model,
         .state = state,
@@ -99,16 +124,6 @@ pub fn render(shell: *Shell, ui: *Ui, props: Props) !void {
         defer ui.close(empty);
         look.text(ui, "No room is open", look.classes.title, .{});
         look.text(ui, "Choose a room from the list, or press Ctrl+K to find one.", look.classes.secondary, .{});
-    }
-    // Last, so that it draws over the rest.
-    if (state.viewing) |viewing| {
-        const viewed = model.room(viewing.room);
-        _ = ui.mount(Viewer, .{
-            .model = model,
-            .state = state,
-            .viewing = viewing,
-            .revision = if (viewed) |v| v.revision else 0,
-        }, .{ .id = .named("viewer") });
     }
 }
 
@@ -406,6 +421,33 @@ test "the room's menu and its composer offer only what the power levels allow" {
     try w.expectNoText("Only some members may send messages here.");
     try w.click(.{ .id = .named("room-menu") });
     try w.expectText("Invite someone…");
+}
+
+test "a click on a picture shows it over the whole window, which a click on its edge or Escape closes" {
+    var proof: Proof = undefined;
+    try proof.init(std.testing.allocator);
+    defer proof.deinit();
+    try proof.source.signInNow(&proof.model, proof.now_ms);
+    proof.state.show(proof.model.roomById("!zig:example.org").?);
+    try proof.open();
+    const w = proof.driver;
+
+    try w.click(.{ .id = .named("picture") });
+    try std.testing.expect(proof.state.viewing != null);
+    const window: zui.geometry.Rect = .{ .x = 0, .y = 0, .w = 1120, .h = 740 };
+    try std.testing.expectEqual(window, (try w.find(.{ .id = .named("backdrop") })).rect);
+    // The panes keep their width under it.
+    try std.testing.expectEqual(1120, (try w.find(.{ .id = .named("shell") })).rect.w);
+    // A click on the dark edge, over the room list, closes it.
+    try w.clickAt(.{ .id = .named("shell") }, .{ .x = 5, .y = 300 });
+    try std.testing.expectEqual(null, proof.state.viewing);
+
+    // It takes the focus the frame after it opens, so that Escape reaches it.
+    try w.click(.{ .id = .named("picture") });
+    try proof.wait(16);
+    try w.key("escape");
+    try std.testing.expectEqual(null, proof.state.viewing);
+    try std.testing.expectError(error.TargetNotFound, w.find(.{ .id = .named("backdrop") }));
 }
 
 test "Ctrl+K finds a room by its name, and Enter opens it" {

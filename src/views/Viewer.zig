@@ -1,14 +1,20 @@
 //! The viewer: the picture of a message whole, over the whole window on a
 //! dark backdrop, as large as the window lets it be with its proportions,
-//! with its name and a button that closes it. Escape, a click on it or the
-//! button closes it.
+//! with its name and a button that closes it. Escape, a click on the dark
+//! edge around it or the button closes it.
 //!
 //! The timeline shows a thumbnail, and the viewer asks the media cache for
 //! the file itself, so that it shows every pixel the sender sent. Until it
 //! came the thumbnail stands in, as large.
 //!
-//! It is a layer of `position: fixed` against the window, mounted last by
-//! the shell, so that it draws over every other view.
+//! It is an anchored element, which draws in zui's top layer over every
+//! view and takes the pointer first, as the backdrop of zui's own modal
+//! dialog does (src/dialog.zig of zui). The view's root fills the slot the
+//! shell gives it, as large as the window, and the layer, as large as that,
+//! stands below an empty box at the root's top-left corner, which puts it
+//! over the window. A layer of `position: fixed` with a z-index
+//! drew under the panes mounted after it, or nowhere when mounted after
+//! them (.audit/probes/client-media/zui-gaps.md).
 
 const Viewer = @This();
 
@@ -36,11 +42,13 @@ pub const Props = struct {
 
 pub fn render(viewer: *Viewer, ui: *Ui, props: Props) !void {
     const state = props.state;
+    const root = ui.open(.{ .width = .fill, .height = .fill });
+    defer ui.close(root);
+    const corner = ui.open(.{});
+    ui.close(corner);
     const backdrop = ui.open(.{
-        .id = .named("viewer"),
-        .position = .fixed,
-        .inset = &.{ .top = .{ .fixed = 0 }, .left = .{ .fixed = 0 } },
-        .z_index = 10,
+        .id = .named("backdrop"),
+        .position = .{ .anchored = .{ .to = corner } },
         .width = .{ .percent = 1 },
         .height = .{ .percent = 1 },
         .padding = .all(24),

@@ -8,8 +8,11 @@
 @import "meniscus/meniscus.css";
 
 /* The window. */
+/* The panes take the glass's ink from the shell, since the glass is a
+   layer behind them (Shell.zig says why). */
 .shell {
   border-radius: 0;
+  color: var(--ink);
 }
 
 .sidebar {

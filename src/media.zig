@@ -86,6 +86,7 @@ pub const Attachment = struct {
         copy.caption = try dupeOptional(allocator, attachment.caption);
         copy.content_type = try dupeOptional(allocator, attachment.content_type);
         if (attachment.thumbnail) |thumbnail| copy.thumbnail = .{
+            .bytes = try allocator.dupe(u8, thumbnail.bytes),
             .source = try thumbnail.source.clone(allocator),
             .width = thumbnail.width,
             .height = thumbnail.height,
@@ -109,6 +110,9 @@ fn dupeOptional(allocator: Allocator, string: ?[]const u8) Allocator.Error!?[]co
 /// A picture of a file, which a message names in `thumbnail_url` or
 /// `thumbnail_file`, with `thumbnail_info`.
 pub const Thumbnail = struct {
+    /// The picture itself, when this client made it for a file the account
+    /// sends, as `Room.Picture.bytes` holds one; `source` is then the file.
+    bytes: []const u8 = "",
     source: Source,
     width: ?u32 = null,
     height: ?u32 = null,

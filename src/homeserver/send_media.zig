@@ -84,10 +84,11 @@ pub fn send(gpa: Allocator, io: Io, client: *matrix.Client, r: *matrix.Room, pat
 }
 
 /// The message the account sent, as the model shows it to the account: the
-/// file where it is, and a picture's thumbnail in memory, which the
-/// timeline shows in place of the picture whole.
+/// file where it is, and the thumbnail of a picture or a video in memory,
+/// which the timeline shows in place of the picture whole or before the
+/// video plays.
 fn contentOf(arena: Allocator, path: []const u8, outgoing: media.Outgoing) Allocator.Error!Room.Content {
-    const attachment: media.Attachment = .{
+    var attachment: media.Attachment = .{
         .source = .{ .local = try arena.dupe(u8, path) },
         .name = try arena.dupe(u8, outgoing.name),
         .content_type = outgoing.type.content_type,
@@ -95,6 +96,15 @@ fn contentOf(arena: Allocator, path: []const u8, outgoing: media.Outgoing) Alloc
         .width = outgoing.width,
         .height = outgoing.height,
         .duration_ms = outgoing.duration_ms,
+    };
+    if (outgoing.type.kind == .video) if (outgoing.thumbnail) |thumbnail| {
+        attachment.thumbnail = .{
+            .bytes = try arena.dupe(u8, thumbnail.bytes),
+            .source = attachment.source,
+            .width = thumbnail.width,
+            .height = thumbnail.height,
+            .content_type = "image/png",
+        };
     };
     return switch (outgoing.type.kind) {
         .image => .{ .image = .{

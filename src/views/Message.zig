@@ -261,17 +261,15 @@ fn content(ui: *Ui, props: Props, item: *const Room.Item) !void {
             try picture(ui, props, item, image);
             if (image.caption) |caption| writeBody(ui, caption, null, false);
         },
-        .file => |attachment| {
+        // A sound shows as a file: zui's player plays no sound of a file
+        // that has no picture (.audit/probes/client-media/zui-gaps.md).
+        .file, .audio => |attachment| {
             _ = ui.mount(FileCard, .{ .attachment = attachment, .media = cache }, .{ .id = .named("file") });
             if (attachment.caption) |caption| writeBody(ui, caption, null, false);
         },
         .video => |attachment| {
             const size = attachment.shownSize(media_width) orelse .{ media_width, 180 };
             _ = ui.mount(Video, .{ .attachment = attachment, .media = cache, .size = size }, .{ .id = .named("video") });
-            if (attachment.caption) |caption| writeBody(ui, caption, null, false);
-        },
-        .audio => |attachment| {
-            _ = ui.mount(Video, .{ .attachment = attachment, .media = cache, .size = null }, .{ .id = .named("sound") });
             if (attachment.caption) |caption| writeBody(ui, caption, null, false);
         },
         .redacted => look.text(ui, "This message was deleted.", comptime &.{ .named("type-tertiary"), .named("deleted") }, .{}),

@@ -250,7 +250,8 @@ pub fn menuItem(ui: *Ui, id: zui.Tape.Id, icon: ?zui.icon.Icon, label: []const u
 
 /// What the list shows of a room's last message: who sent it, "You" for
 /// the account `user_id`, unless the room is a direct chat with them, and
-/// the first line of what it says.
+/// the first line of what it says. A change of the members reads as the
+/// timeline says it.
 pub fn preview(buffer: []u8, r: *const Room, user_id: []const u8) []const u8 {
     const newest = r.latest() orelse return "No messages yet";
     const first_line = if (newest.body()) |body| body[0 .. std.mem.findScalar(u8, body, '\n') orelse body.len] else "";
@@ -258,7 +259,15 @@ pub fn preview(buffer: []u8, r: *const Room, user_id: []const u8) []const u8 {
         .text, .notice => first_line,
         .emote => first_line,
         .image => "sent a picture",
-        .membership => "changed the members",
+        .membership => |change| {
+            if (!std.mem.eql(u8, change.target orelse newest.sender, user_id))
+                return std.mem.print(buffer, "{s} {s}", .{ r.changedName(newest.sender, change), change.phrase() }) catch change.phrase();
+            return switch (change.change) {
+                .joined => "You joined the room",
+                .left => "You left the room",
+                .invited => "You were invited",
+            };
+        },
         .redacted => "deleted a message",
     };
     const is_own = std.mem.eql(u8, newest.sender, user_id);
@@ -288,4 +297,16 @@ test "a room's preview names who sent its last message" {
     try std.testing.expectEqualStrings("No messages yet", preview(&buffer, r, "@me:example.org"));
     _ = try r.append(model.arena(), .{ .serial = 0, .event_id = "$1", .sender = "@ada:example.org", .ts = 1, .content = .{ .text = .{ .body = "Hello\nthere" } } });
     try std.testing.expectEqualStrings("Ada: Hello", preview(&buffer, r, "@me:example.org"));
+}
+
+test "a room's preview says who joined or left, by the name they had" {
+    var model: Model = .init(std.testing.allocator);
+    defer model.deinit();
+    const r = try model.addRoom(.{ .id = "!a:example.org", .name = "A" });
+    try r.members.append(model.arena(), .{ .user_id = "@me:example.org", .display_name = "Me" });
+    var buffer: [64]u8 = undefined;
+    _ = try r.append(model.arena(), .{ .serial = 0, .event_id = "$1", .sender = "@ada:example.org", .ts = 1, .content = .{ .membership = .{ .change = .left, .name = "Ada Lovelace" } } });
+    try std.testing.expectEqualStrings("Ada Lovelace left the room", preview(&buffer, r, "@me:example.org"));
+    _ = try r.append(model.arena(), .{ .serial = 1, .event_id = "$2", .sender = "@ada:example.org", .ts = 2, .content = .{ .membership = .{ .change = .invited, .target = "@me:example.org" } } });
+    try std.testing.expectEqualStrings("You were invited", preview(&buffer, r, "@me:example.org"));
 }

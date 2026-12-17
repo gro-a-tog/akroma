@@ -146,6 +146,8 @@ fn findFlow(w: *Worker, id: []const u8) ?*Verification {
 /// identity is set up, and a new device of one that has an identity asks
 /// to be verified.
 pub fn afterSignIn(w: *Worker, batch: *Batch) !void {
+    // A client with no pickle key encrypts nothing, and has no trust.
+    if (w.client.crypto == null) return;
     const me = w.client.user_id orelse return;
     _ = w.client.queryKeys(&.{me}) catch |err| {
         log.warn("could not read the account's keys: {t}", .{err});
@@ -625,20 +627,37 @@ const Server = struct {
     }
 };
 
-/// One device: a model and the homeserver source that fills it.
+/// One device: a model and the homeserver source that fills it, with a
+/// store on disk in a data home of its own, since only a store on disk has
+/// the pickle key that encryption needs, and `keepAccounts` removes the
+/// other accounts of its data home.
 const Device = struct {
     model: Model,
     source: Source,
+    tmp: testing.TmpDir,
+    data_home: [:0]u8,
+    accounts: Source.Accounts,
 
     fn open(d: *Device) !void {
+        d.tmp = testing.tmpDir(.{});
+        errdefer d.tmp.cleanup();
+        d.data_home = try d.tmp.dir.realPathFileAlloc(testing.io, ".", testing.allocator);
+        errdefer testing.allocator.free(d.data_home);
+        d.accounts = try .open(testing.allocator, testing.io, .{ .data_home = d.data_home });
+        errdefer d.accounts.close(testing.allocator);
         d.model = .init(testing.allocator);
         errdefer d.model.deinit();
         d.source = try .init(testing.allocator, testing.io, .{ .timeout_ms = 100 });
+        errdefer d.source.deinit();
+        try d.source.keepAccounts(&d.model, &d.accounts);
     }
 
     fn close(d: *Device) void {
         d.source.deinit();
         d.model.deinit();
+        d.accounts.close(testing.allocator);
+        testing.allocator.free(d.data_home);
+        d.tmp.cleanup();
     }
 
     fn serve(d: *Device) !void {

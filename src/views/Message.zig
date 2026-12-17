@@ -382,7 +382,6 @@ fn readers(ui: *Ui, r: *const Room, item: *const Room.Item, user_id: []const u8)
     }
 }
 
-/// A line that says who joined or left.
 /// A line across the timeline that names the day of `ts`.
 /// The mark of a message whose device its sender has not verified, as
 /// matrix-sdk's trust of the device says when it decrypted it.
@@ -416,16 +415,12 @@ fn daySeparator(ui: *Ui, ts: i64, now_ms: i64) void {
     ui.describe(separator, .{ .role = .separator });
 }
 
+/// A line that says who joined or left.
 fn membershipLine(ui: *Ui, r: *const Room, item: *const Room.Item) void {
     const change = item.content.membership;
-    const who = r.displayName(change.target orelse item.sender);
     const line = ui.open(.{ .width = .fill, .align_cross = .center, .padding = .symmetric(0, 4) });
     defer ui.close(line);
-    look.print(ui, "{s} {s}", .{ who, switch (change.change) {
-        .joined => "joined the room",
-        .left => "left the room",
-        .invited => "was invited",
-    } }, look.classes.caption, .{});
+    look.print(ui, "{s} {s}", .{ r.changedName(item.sender, change), change.phrase() }, look.classes.caption, .{});
 }
 
 test "a link is found up to its end, without the stop after it" {

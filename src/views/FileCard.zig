@@ -1,7 +1,6 @@
-//! A file a message carries, `m.file`, and a sound, `m.audio`, when it
-//! does not play: its name, its size, and a button that saves it where the
-//! user chooses through the desktop's file chooser, with how far the saving
-//! went, and a way to try again when it failed.
+//! A file a message carries, `m.file`: its name, its size, and a button
+//! that saves it where the user chooses through the desktop's file chooser,
+//! with how far the saving went, and a way to try again when it failed.
 //!
 //! The path the user chose stays in the view, in a buffer of its own, so
 //! that the body asks the media cache how the saving goes. The cache

@@ -8,14 +8,11 @@
 //! a new session into its client before the next download, as only that
 //! task touches the client.
 //!
-//! A thumbnail and a picture whole come into memory, and a file the user
-//! saves goes where the user chose. A video to play goes into a file of
-//! mode 0600 in the cache's directory, which `media.Directory` keeps in
-//! memory, so that an encrypted video's clear bytes may go there. An
+//! A thumbnail, a picture whole, and a video or a sound to play come into
+//! memory, and a file the user saves goes where the user chose. An
 //! encrypted file waits for the check of its hash in matrix-sdk's media
-//! cache, as ciphertext, in the cache's directory too
-//! (`Client.downloadEncrypted`), so that nothing lands in the working
-//! directory.
+//! cache, as ciphertext, in `media.Directory` (`Client.downloadEncrypted`),
+//! so that nothing lands in the working directory.
 //!
 //! Modelled on `Worker`, a task with its own client that the window's
 //! thread hands work to behind an `Io.Mutex`.
@@ -167,17 +164,14 @@ fn fetch(f: *Fetcher, entry: *Cache.Entry) !Cache.Result {
     if (request.source == .local) return f.fetchLocal(entry);
     if (!try f.takeSession()) return error.NotLoggedIn;
     return switch (request.want) {
-        .thumbnail, .whole => {
+        .thumbnail, .whole, .play => {
             var out: Io.Writer.Allocating = .init(f.cache.gpa);
             defer out.deinit();
             try f.download(entry, &out.writer);
             return .{ .bytes = try out.toOwnedSlice() };
         },
-        .file, .save => {
-            // A file to play is the client's alone, and none but the user
-            // reads it. One the user saves takes the system's mode.
-            const permissions: Io.File.Permissions = if (request.want == .file) .fromMode(0o600) else .default_file;
-            const file = try Io.Dir.cwd().createFile(f.io, entry.path, .{ .permissions = permissions });
+        .save => {
+            const file = try Io.Dir.cwd().createFile(f.io, entry.path, .{});
             defer file.close(f.io);
             var buffer: [64 * 1024]u8 = undefined;
             var writer = file.writer(f.io, &buffer);
@@ -209,7 +203,7 @@ fn download(f: *Fetcher, entry: *Cache.Entry, w: *Io.Writer) !void {
                 .height = size.height,
                 .method = if (size.is_cropped) .crop else .scale,
             }, &counted.writer),
-            .whole, .file, .save => try f.client.download(uri, &counted.writer),
+            .whole, .play, .save => try f.client.download(uri, &counted.writer),
         },
         .encrypted => |json| {
             var arena_state: std.heap.ArenaAllocator = .init(f.gpa);
@@ -225,12 +219,12 @@ fn download(f: *Fetcher, entry: *Cache.Entry, w: *Io.Writer) !void {
 }
 
 /// A file on this machine, which the account sends: read, or copied where
-/// the user saves it. A video plays from where it is.
+/// the user saves it. A video or a sound plays from where it is.
 fn fetchLocal(f: *Fetcher, entry: *Cache.Entry) !Cache.Result {
     const path = entry.request.source.local;
     return switch (entry.request.want) {
         .thumbnail, .whole => .{ .bytes = try Io.Dir.cwd().readFileAlloc(f.io, path, f.cache.gpa, .limited(media.Outgoing.picture_max)) },
-        .file => .written,
+        .play => .written,
         .save => |to| {
             try Io.Dir.cwd().copyFile(path, .cwd(), to, f.io, .{});
             return .written;

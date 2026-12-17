@@ -47,7 +47,7 @@ const Harness = struct {
         h.hs = try fake.Homeserver.start(testing.allocator, testing.io, &h.world, 0);
         h.dir = h.dir_buffer[0..try h.tmp.dir.realPath(testing.io, &h.dir_buffer)];
         h.sdk_dir = try std.mem.concat(testing.allocator, u8, &.{ h.dir, "/sdk" });
-        h.cache = .init(testing.allocator, testing.io, .{ .dir = h.dir });
+        h.cache = .init(testing.allocator, testing.io, .{});
         h.model.media = &h.cache;
         return h;
     }
@@ -242,7 +242,7 @@ fn hasBobsPicture(_: void, h: *Harness) bool {
     return std.mem.eql(u8, newest.sender, bob) and newest.content == .image;
 }
 
-test "a picture in the encrypted vault goes up encrypted, and one from bob comes back whole" {
+test "a picture in the encrypted vault goes up encrypted, and one from bob comes back whole, also to play" {
     const h = try Harness.create();
     defer h.destroy();
     try h.signIn();
@@ -303,6 +303,11 @@ test "a picture in the encrypted vault goes up encrypted, and one from bob comes
     const small = try h.fetch(.{ .source = image.picture.source.?, .want = .{ .thumbnail = .{ .width = 640, .height = 480 } } });
     try testing.expectEqualSlices(u8, picture, small.bytes);
     try testing.expectEqual(count, h.cache.entries.count());
+    // A player reads the same clear bytes, in memory.
+    const played = try h.fetch(.{ .source = image.file.?.source, .want = .play });
+    try testing.expectEqual(Cache.State.ready, played.state);
+    try testing.expectEqualSlices(u8, picture, played.bytes);
+    try testing.expectEqualStrings("", played.path);
 }
 
 fn isFailedAt(index: usize, h: *Harness) bool {

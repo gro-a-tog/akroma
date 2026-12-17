@@ -1,9 +1,9 @@
-//! The directory that the media cache writes the videos that play into, for
-//! as long as the client runs. It lies in the user's runtime directory,
-//! `$XDG_RUNTIME_DIR`, which is in memory, so that the clear bytes of an
-//! encrypted video never reach a disk. Each client that runs makes a
-//! directory of its own, of mode 0700, in `$XDG_RUNTIME_DIR/akroma`,
-//! and deletes it in `cleanup`. A client that ended without deleting its
+//! The directory of matrix-sdk's media cache for as long as the client
+//! runs, where an encrypted file waits as ciphertext for the check of its
+//! hash (`Client.downloadEncrypted`). It lies in the user's runtime
+//! directory, `$XDG_RUNTIME_DIR`, which is in memory and the user's alone.
+//! Each client that runs makes a directory of its own, of mode 0700, in
+//! `$XDG_RUNTIME_DIR/akroma`, and deletes it in `cleanup`. A client that ended without deleting its
 //! directory, as one that crashed did, left it behind, and the next client
 //! that starts while no other runs deletes it.
 //!
@@ -15,8 +15,7 @@
 //! behind to a later one.
 //!
 //! Without `$XDG_RUNTIME_DIR` the directory is a new one in `/tmp`, which
-//! may lie on a disk. `is_in_memory` is then false, and no encrypted file is
-//! written to it.
+//! may lie on a disk.
 //!
 //! Modelled on std.testing's `TmpDir`, a directory that exists until its
 //! `cleanup`.
@@ -30,8 +29,6 @@ const log = std.log.scoped(.media);
 
 /// The directory's path, in the buffer that `create` was given.
 path: []const u8,
-/// Whether `path` lies in the user's runtime directory.
-is_in_memory: bool,
 /// The shared lock on `akroma/lock`, held while the client runs.
 lock: ?Io.File,
 
@@ -48,7 +45,7 @@ pub fn create(io: Io, environ: *const std.process.Environ.Map, buffer: []u8) !Di
     const runtime = environ.get("XDG_RUNTIME_DIR") orelse {
         const path = try std.mem.print(buffer, "/tmp/{s}-{x}", .{ parent_name, name });
         try cwd.createDir(io, path, .fromMode(0o700));
-        return .{ .path = path, .is_in_memory = false, .lock = null };
+        return .{ .path = path, .lock = null };
     };
     const parent_path = try std.mem.print(buffer, "{s}/{s}", .{ runtime, parent_name });
     cwd.createDir(io, parent_path, .fromMode(0o700)) catch |err| switch (err) {
@@ -77,7 +74,7 @@ pub fn create(io: Io, environ: *const std.process.Environ.Map, buffer: []u8) !Di
     errdefer lock.close(io);
     const path = try std.mem.print(buffer, "{s}/{s}/{x}", .{ runtime, parent_name, name });
     try cwd.createDir(io, path, .fromMode(0o700));
-    return .{ .path = path, .is_in_memory = true, .lock = lock };
+    return .{ .path = path, .lock = lock };
 }
 
 /// Deletes every entry of `parent` but the lock, one at a time, since a
@@ -108,11 +105,10 @@ test "a client deletes what an ended one left in the runtime directory, unless a
     var environ: std.process.Environ.Map = .init(testing.allocator);
     defer environ.deinit();
     try environ.put("XDG_RUNTIME_DIR", runtime);
-    try tmp.dir.createDirPath(testing.io, parent_name ++ "/crashed/media-1");
+    try tmp.dir.createDirPath(testing.io, parent_name ++ "/crashed/sdk");
 
     var first_buffer: [Io.Dir.max_path_bytes]u8 = undefined;
     var first: Directory = try .create(testing.io, &environ, &first_buffer);
-    try testing.expect(first.is_in_memory);
     try testing.expect(std.mem.startsWith(u8, first.path, runtime));
     try testing.expect(std.mem.startsWith(u8, first.path[runtime.len..], "/" ++ parent_name ++ "/"));
     try testing.expectError(error.FileNotFound, tmp.dir.access(testing.io, parent_name ++ "/crashed", .{}));
@@ -138,12 +134,11 @@ test "a client deletes what an ended one left in the runtime directory, unless a
     try testing.expectError(error.FileNotFound, tmp.dir.access(testing.io, parent_name ++ "/crashed", .{}));
 }
 
-test "without a runtime directory the directory is not in memory" {
+test "without a runtime directory the directory is a new one in /tmp" {
     var environ: std.process.Environ.Map = .init(testing.allocator);
     defer environ.deinit();
     var buffer: [Io.Dir.max_path_bytes]u8 = undefined;
     var directory: Directory = try .create(testing.io, &environ, &buffer);
     defer directory.cleanup(testing.io);
-    try testing.expect(!directory.is_in_memory);
     try testing.expect(std.mem.startsWith(u8, directory.path, "/tmp/" ++ parent_name ++ "-"));
 }

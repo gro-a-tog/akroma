@@ -160,7 +160,7 @@ pub fn main(init: std.process.Init) !void {
     var media_dir_buffer: [std.Io.Dir.max_path_bytes]u8 = undefined;
     var media_dir: media.Directory = try .create(io, init.environ_map, &media_dir_buffer);
     defer media_dir.cleanup(io);
-    var cache: media.Cache = .init(gpa, io, .{ .dir = media_dir.path, .is_in_memory = media_dir.is_in_memory });
+    var cache: media.Cache = .init(gpa, io, .{});
     defer cache.deinit();
     if (!options.is_demo) model.media = &cache;
     var sdk_dir_buffer: [std.Io.Dir.max_path_bytes]u8 = undefined;

@@ -25,6 +25,7 @@ const time = @import("time.zig");
 const RoomList = @import("RoomList.zig");
 const media = @import("../media.zig");
 const FileCard = @import("FileCard.zig");
+const Sound = @import("Sound.zig");
 const Video = @import("Video.zig");
 const pictures = @import("pictures.zig");
 
@@ -290,20 +291,17 @@ fn content(ui: *Ui, props: Props, item: *const Room.Item) !void {
             try picture(ui, props, item, image);
             if (image.caption) |caption| writeBody(ui, caption, null, false);
         },
-        // A sound shows as a file: zui's player plays no sound of a file
-        // that has no picture (.audit/probes/client-media/zui-gaps.md).
-        .file, .audio => |attachment| {
+        .file => |attachment| {
             _ = ui.mount(FileCard, .{ .attachment = attachment, .media = cache }, .{ .id = .named("file") });
             if (attachment.caption) |caption| writeBody(ui, caption, null, false);
         },
+        .audio => |attachment| {
+            _ = ui.mount(Sound, .{ .attachment = attachment, .media = cache }, .{ .id = .named("sound") });
+            if (attachment.caption) |caption| writeBody(ui, caption, null, false);
+        },
         .video => |attachment| {
-            // The clear bytes of an encrypted video go only where they
-            // stay in memory, so with no such place it shows as a file.
-            const is_playable = attachment.source != .encrypted or if (cache) |c| c.options.is_in_memory else true;
-            if (is_playable) {
-                const size = attachment.shownSize(media_width) orelse .{ media_width, 180 };
-                _ = ui.mount(Video, .{ .attachment = attachment, .media = cache, .size = size }, .{ .id = .named("video") });
-            } else _ = ui.mount(FileCard, .{ .attachment = attachment, .media = cache }, .{ .id = .named("file") });
+            const size = attachment.shownSize(media_width) orelse .{ media_width, 180 };
+            _ = ui.mount(Video, .{ .attachment = attachment, .media = cache, .size = size }, .{ .id = .named("video") });
             if (attachment.caption) |caption| writeBody(ui, caption, null, false);
         },
         .redacted => look.text(ui, "This message was deleted.", comptime &.{ .named("type-tertiary"), .named("deleted") }, .{}),

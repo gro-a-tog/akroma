@@ -64,22 +64,17 @@ pub fn render(shell: *Shell, ui: *Ui, props: Props) !void {
     // A room left or forgotten is shown no more.
     if (shown == null and state.shown != null) state.showList();
 
+    // The window's glass is the shell around the panes, so a video in the
+    // timeline plays inside its backdrop filter.
     const classes: []const Class = if (shown == null)
-        comptime &.{ .named("shell"), .named("no-room") }
+        comptime &.{ .named("shell"), .named("glass"), .named("no-room") }
     else if (state.is_members_shown)
-        comptime &.{ .named("shell"), .named("has-room"), .named("has-members") }
+        comptime &.{ .named("shell"), .named("glass"), .named("has-room"), .named("has-members") }
     else
-        comptime &.{ .named("shell"), .named("has-room") };
+        comptime &.{ .named("shell"), .named("glass"), .named("has-room") };
     {
-        const shell_node = ui.open(.{ .id = .named("shell"), .direction = .row, .width = .fill, .height = .fill, .position = .relative, .z_index = 0, .classes = classes });
+        const shell_node = ui.open(.{ .id = .named("shell"), .direction = .row, .width = .fill, .height = .fill, .classes = classes });
         defer ui.close(shell_node);
-        // The window's glass is a layer behind the panes, as large as the
-        // shell, and not an element around them: zui's Vulkan renderer
-        // draws no video inside an element with a backdrop filter
-        // (.audit/probes/client-media/zui-gaps.md). Its z-index puts it
-        // under the panes in the shell's stacking context.
-        const glass = ui.open(.{ .position = .absolute, .inset = &.zero, .z_index = -1, .classes = comptime &.{.named("glass")} });
-        ui.close(glass);
         try panes(ui, model, state, shown);
     }
     try dialogs(ui, model, state);

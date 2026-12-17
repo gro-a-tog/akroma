@@ -69,6 +69,9 @@ pub const Session = struct {
 /// The state of the form that signs in.
 pub const SignIn = struct {
     is_pending: bool = false,
+    /// Whether the source opens the account that was signed in when the
+    /// program last ran, which the window shows in place of the form.
+    is_restoring: bool = false,
     failure: ?Failure = null,
     /// A line the form shows under its button, which the source chooses:
     /// the demo says which account it signs in.
@@ -406,7 +409,20 @@ pub fn finishSignIn(model: *Model, session: Session) void {
     model.forgetPassword();
     model.session = session;
     model.sign_in.is_pending = false;
+    model.sign_in.is_restoring = false;
     model.sign_in.failure = null;
+    model.touch();
+}
+
+/// Opens the account of the last run, as the source starts to.
+pub fn beginRestore(model: *Model) void {
+    model.sign_in.is_restoring = true;
+    model.touch();
+}
+
+/// Shows the form, since the account of the last run did not open.
+pub fn failRestore(model: *Model) void {
+    model.sign_in.is_restoring = false;
     model.touch();
 }
 

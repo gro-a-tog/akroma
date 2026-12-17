@@ -29,6 +29,17 @@ pub fn render(_: *@This(), ui: *Ui, props: Props) !void {
     });
     defer ui.close(card);
 
+    if (model.sign_in.is_restoring) {
+        // The account of the last run opens from its store, which takes a
+        // moment, and asks for nothing.
+        look.text(ui, "Opening your account…", look.classes.page_title, .{});
+        const note = ui.open(.{ .id = .named("restoring"), .width = .fill, .classes = look.classes.secondary });
+        ui.write("Your rooms show as soon as they are read from this computer.", .{ .width = .fill, .wrap = .words });
+        ui.describe(note, .{ .role = .status });
+        ui.close(note);
+        return;
+    }
+
     look.text(ui, "Sign in to Matrix", look.classes.page_title, .{});
     look.text(ui, "Your homeserver keeps your account and your rooms.", look.classes.secondary, .{ .width = .fill, .wrap = .words });
 

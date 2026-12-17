@@ -54,6 +54,9 @@ signal_buffer: [8]Signal = undefined,
 /// thread puts at most one.
 has_jobs_signal: std.atomic.Value(bool) = .init(false),
 is_stopping: std.atomic.Value(bool) = .init(false),
+/// The account's store that `open` handed over, which the worker has not
+/// opened. `mutex` guards it.
+opening: ?Store = null,
 
 // The worker's own, which no other thread reads.
 
@@ -93,6 +96,17 @@ pub const typing_renew_ms = (matrix.Client.Options{}).typing_timeout_ms / 2;
 pub const Job = struct {
     request: Model.Request,
     room_id: []const u8 = "",
+    /// The store that a sign-in opens before it signs in, or null for one
+    /// whose store ends with the program.
+    store: ?Store = null,
+};
+
+/// A store on disk and the pickle key that encrypts the device's keys in
+/// it. Both are the window's thread's, which keeps them until the worker
+/// answered, and the client copies the key.
+pub const Store = struct {
+    path: [:0]const u8,
+    pickle_key: []const u8,
 };
 
 const Signal = union(enum) {
@@ -142,6 +156,9 @@ pub const Batch = struct {
 pub const Update = union(enum) {
     signed_in: Model.Session,
     sign_in_failed: Model.SignIn.Failure,
+    /// The store that `open` handed over holds no session, or does not
+    /// open with its key.
+    restore_failed,
     /// The account's display name changed, as its profile gives it.
     profile: struct { display_name: []const u8 },
     signed_out,
@@ -208,7 +225,7 @@ pub fn create(gpa: Allocator, io: Io, options: Options) !*Worker {
     w.* = .{
         .gpa = gpa,
         .io = io,
-        .client = try openClient(gpa, io, options),
+        .client = try openClient(gpa, io, options.store_path, null),
         .options = options,
         .signals = undefined,
         .direct_arena = .init(gpa),
@@ -217,9 +234,10 @@ pub fn create(gpa: Allocator, io: Io, options: Options) !*Worker {
     return w;
 }
 
-fn openClient(gpa: Allocator, io: Io, options: Options) !matrix.Client {
+fn openClient(gpa: Allocator, io: Io, store_path: [:0]const u8, pickle_key: ?[]const u8) !matrix.Client {
     return matrix.Client.init(gpa, io, .{
-        .store_path = options.store_path,
+        .store_path = store_path,
+        .pickle_key = pickle_key,
         .device_display_name = "akroma",
     });
 }
@@ -251,6 +269,18 @@ pub fn hand(w: *Worker, jobs: []const Job) Allocator.Error!void {
     }
     if (w.has_jobs_signal.swap(true, .acq_rel)) return;
     // The buffer has room, as `signals` says, so the put never waits.
+    _ = w.signals.put(w.io, &.{.jobs}, 0) catch {};
+}
+
+/// Hands the worker the store of an account that signed in before, which
+/// it opens in place of its client, and cancels the sync it waits on.
+pub fn open(w: *Worker, store: Store) void {
+    {
+        w.mutex.lockUncancelable(w.io);
+        defer w.mutex.unlock(w.io);
+        w.opening = store;
+    }
+    if (w.has_jobs_signal.swap(true, .acq_rel)) return;
     _ = w.signals.put(w.io, &.{.jobs}, 0) catch {};
 }
 
@@ -360,17 +390,20 @@ fn syncFailed(w: *Worker, err: anyerror) void {
 }
 
 fn runJobs(w: *Worker) void {
-    {
+    const opening = opening: {
         w.mutex.lockUncancelable(w.io);
         defer w.mutex.unlock(w.io);
         std.mem.swap(std.ArrayList(Job), &w.jobs, &w.taken);
-    }
+        defer w.opening = null;
+        break :opening w.opening;
+    };
     defer w.taken.clearRetainingCapacity();
-    if (w.taken.items.len == 0) return;
+    if (w.taken.items.len == 0 and opening == null) return;
     const batch = Batch.create(w.gpa) catch {
         log.err("out of memory for the answers to {d} requests", .{w.taken.items.len});
         return;
     };
+    if (opening) |store| w.restore(batch, store) catch |err| log.warn("could not open the account: {t}", .{err});
     for (w.taken.items) |job| {
         if (w.isStopping()) break;
         w.runJob(batch, job) catch |err| log.warn("{t} failed: {t}", .{ job.request, err });
@@ -395,7 +428,7 @@ fn publish(w: *Worker, batch: *Batch) void {
 
 fn runJob(w: *Worker, batch: *Batch, job: Job) !void {
     switch (job.request) {
-        .sign_in => |form| try w.signIn(batch, form.homeserver, form.user, form.password),
+        .sign_in => |form| try w.signIn(batch, form.homeserver, form.user, form.password, job.store),
         .sign_out => try w.signOut(batch),
         .send => |send| try w.sendMessage(batch, job.room_id, send.transaction_id, send.body, send.reply_to),
         .edit => |edit| try w.sendEdit(job.room_id, edit.event_id, edit.body),
@@ -407,7 +440,8 @@ fn runJob(w: *Worker, batch: *Batch, job: Job) !void {
         .paginate => try w.paginate(batch, job.room_id),
         .read => |read| {
             if (!isEventId(read.event_id)) return;
-            try w.client.sendReadReceipt(try w.room(job.room_id), read.event_id);
+            const r = try w.room(job.room_id);
+            try w.client.sendReadReceipt(r, readUpTo(&r.timeline, read.event_id));
         },
         .typing => |typing| try w.client.setTyping(try w.room(job.room_id), typing.is_typing),
         .leave => |leaving| try w.leave(batch, job.room_id, leaving.is_forgotten),
@@ -442,23 +476,109 @@ fn isEventId(id: []const u8) bool {
     return std.mem.startsWith(u8, id, "$");
 }
 
+/// The newest event that a receipt on `event_id`, the newest item the user
+/// saw, may move to: past the edits, reactions, redactions and changes of
+/// the members after it, up to the next message. A server counts an
+/// encrypted edit as a new message, since it cannot read it, so a receipt
+/// that stopped at the item would leave the room unread, and the room
+/// view would send it again after every sync.
+fn readUpTo(timeline: *const matrix.room.Timeline, event_id: []const u8) []const u8 {
+    var i = timeline.len();
+    while (i > 0) {
+        i -= 1;
+        if (std.mem.eql(u8, timeline.get(i).id, event_id)) break;
+    } else return event_id;
+    var newest = event_id;
+    for (i + 1..timeline.len()) |after| {
+        const entry = timeline.get(after);
+        if (isMessage(entry) or !isEventId(entry.id)) break;
+        newest = entry.id;
+    }
+    return newest;
+}
+
+/// Whether `entry` shows as a message of its own, as `happeningOf` decides,
+/// which a receipt must not pass before the user saw it. A change of the
+/// members shows as a line, but the default push rules notify no one of
+/// it, so a receipt may pass it.
+fn isMessage(entry: matrix.room.Timeline.Entry) bool {
+    switch (entry.encryption) {
+        .missing_session, .failed => return true,
+        .none, .decrypted => {},
+    }
+    return std.mem.eql(u8, entry.type, "m.room.message") and entry.relation.kind != .replace;
+}
+
 fn room(w: *Worker, room_id: []const u8) error{UnknownRoom}!*matrix.Room {
     return w.client.getRoom(room_id) orelse error.UnknownRoom;
 }
 
-fn signIn(w: *Worker, batch: *Batch, homeserver: []const u8, user: []const u8, password: []const u8) !void {
-    w.client.discover(homeserver) catch |err| {
+/// Signs in, on a client of `store` when one is given. A sign-in that
+/// fails leaves the client with no store, so that the window's thread may
+/// delete the store's file.
+fn signIn(w: *Worker, batch: *Batch, homeserver: []const u8, user: []const u8, password: []const u8, store: ?Store) !void {
+    if (store) |s| {
+        const client = openClient(w.gpa, w.io, s.path, s.pickle_key) catch |err| {
+            log.err("cannot open the account's store: {t}", .{err});
+            return batch.add(.{ .sign_in_failed = .unavailable });
+        };
+        w.replaceClient(client);
+    }
+    const failure: ?Model.SignIn.Failure = if (w.client.discover(homeserver)) |_| failure: {
+        w.client.login(.{ .user = user, .password = password }) catch |err| {
+            log.info("the homeserver refused to sign in: {t}", .{err});
+            break :failure switch (err) {
+                error.Forbidden, error.Unauthorized => .refused,
+                error.RateLimited, error.ServerError, error.BadResponse => .unavailable,
+                else => .no_server,
+            };
+        };
+        break :failure null;
+    } else |err| failure: {
         log.info("no homeserver at {s}: {t}", .{ homeserver, err });
-        return batch.add(.{ .sign_in_failed = .no_server });
+        break :failure .no_server;
     };
-    w.client.login(.{ .user = user, .password = password }) catch |err| {
-        log.info("the homeserver refused to sign in: {t}", .{err});
-        return batch.add(.{ .sign_in_failed = switch (err) {
-            error.Forbidden, error.Unauthorized => .refused,
-            error.RateLimited, error.ServerError, error.BadResponse => .unavailable,
-            else => .no_server,
-        } });
+    if (failure) |why| {
+        if (store != null) try w.restart();
+        return batch.add(.{ .sign_in_failed = why });
+    }
+    try w.addSession(batch);
+}
+
+/// Opens the store of an account that signed in before in place of the
+/// client, and hands the model the session and every room the store holds,
+/// with the newest page of each joined room's timeline, so that the rooms
+/// show before the first sync. The sync goes on from the stored token.
+fn restore(w: *Worker, batch: *Batch, store: Store) !void {
+    var client = openClient(w.gpa, w.io, store.path, store.pickle_key) catch |err| {
+        log.warn("the account's store does not open: {t}", .{err});
+        return batch.add(.restore_failed);
     };
+    if (!client.isLoggedIn()) {
+        client.deinit();
+        log.warn("the account's store holds no session", .{});
+        return batch.add(.restore_failed);
+    }
+    w.replaceClient(client);
+    try w.addSession(batch);
+    try w.readDirect();
+    for (w.client.rooms.values()) |r| {
+        if (r.membership != .join and r.membership != .invite) continue;
+        try w.client.load(r);
+        var change: matrix.Changes.Change = .{ .room = r, .what = if (r.membership == .join) .{ .joined = true } else .{ .invited = true } };
+        if (r.membership == .join) {
+            const page = w.client.paginateBack(r, page_size) catch |err| page: {
+                log.warn("could not read the timeline of {s}: {t}", .{ r.id, err });
+                break :page matrix.Client.Page{ .count = 0, .is_start = false };
+            };
+            change.new_events = @intCast(page.count);
+        }
+        try batch.add(.{ .room = try w.roomUpdateOf(batch, change) });
+    }
+}
+
+/// Answers a sign-in or a restore with the client's session.
+fn addSession(w: *Worker, batch: *Batch) !void {
     const user_id = w.client.user_id.?;
     // A profile that does not come leaves the localpart, which a sync's
     // join of the account's own may still replace.
@@ -470,7 +590,7 @@ fn signIn(w: *Worker, batch: *Batch, homeserver: []const u8, user: []const u8, p
         .homeserver = try batch.dupe(w.client.homeserver.?),
         .user_id = try batch.dupe(user_id),
         .device_id = try batch.dupe(w.client.device_id.?),
-        .display_name = try batch.dupe(display_name orelse localpart(user_id)),
+        .display_name = try batch.dupe(display_name orelse w.client.profile.profile.display_name orelse localpart(user_id)),
     } });
 }
 
@@ -513,9 +633,14 @@ fn signOut(w: *Worker, batch: *Batch) !void {
 /// Opens a fresh client in place of the old one, with no session and no
 /// rooms, so that the next account starts from nothing.
 fn restart(w: *Worker) !void {
-    const fresh = try openClient(w.gpa, w.io, w.options);
+    w.replaceClient(try openClient(w.gpa, w.io, w.options.store_path, null));
+}
+
+/// Puts `client`, which has made no request, in place of the old one, and
+/// forgets what the worker knew of the old one's rooms.
+fn replaceClient(w: *Worker, client: matrix.Client) void {
     w.client.deinit();
-    w.client = fresh;
+    w.client = client;
     w.forgetReactions();
     w.direct.clearRetainingCapacity();
     _ = w.direct_arena.reset(.retain_capacity);
@@ -783,8 +908,8 @@ const MessageContent = struct {
 /// The fields of a whole event that the app reads beside its content.
 const EventFields = struct {
     redacts: ?[]const u8 = null,
-    content: ?struct { redacts: ?[]const u8 = null, membership: ?[]const u8 = null } = null,
-    unsigned: ?struct { prev_content: ?struct { membership: ?[]const u8 = null } = null } = null,
+    content: ?struct { redacts: ?[]const u8 = null, membership: ?[]const u8 = null, displayname: ?[]const u8 = null } = null,
+    unsigned: ?struct { prev_content: ?struct { membership: ?[]const u8 = null, displayname: ?[]const u8 = null } = null } = null,
 };
 
 /// Reads `json` into `T` in the batch's arena, or null when it does not
@@ -829,8 +954,10 @@ fn happeningOf(w: *Worker, batch: *Batch, room_id: []const u8, entry: matrix.roo
     if (std.mem.eql(u8, event_type, "m.room.member")) {
         if (entry.is_redacted) return null;
         const fields = readJson(EventFields, batch, entry.raw) orelse return null;
-        const membership = (fields.content orelse return null).membership orelse return null;
-        const before: ?[]const u8 = if (fields.unsigned) |unsigned| if (unsigned.prev_content) |prev| prev.membership else null else null;
+        const content = fields.content orelse return null;
+        const membership = content.membership orelse return null;
+        const prev_content = if (fields.unsigned) |unsigned| unsigned.prev_content else null;
+        const before: ?[]const u8 = if (prev_content) |prev| prev.membership else null;
         const change: @FieldType(Room.Content.MembershipChange, "change") = if (std.mem.eql(u8, membership, "join")) change: {
             // A member who changed a name or picture joined before.
             if (before != null and std.mem.eql(u8, before.?, "join")) return null;
@@ -842,14 +969,20 @@ fn happeningOf(w: *Worker, batch: *Batch, room_id: []const u8, entry: matrix.roo
         else
             return null;
         const target = entry.state_key orelse return null;
+        // A leave names no one, so the name is the one it ended.
+        const name = if (change == .left) if (prev_content) |prev| prev.displayname else null else content.displayname;
         item.content = .{ .membership = .{
             .change = change,
             .target = if (std.mem.eql(u8, target, entry.sender)) null else try batch.dupe(target),
+            .name = name,
         } };
         return .{ .message = item };
     }
     switch (entry.encryption) {
         .missing_session, .failed => {
+            // A redaction empties an encrypted event's content, which then
+            // cannot decrypt, and the message shows as deleted.
+            if (entry.is_redacted) return .{ .message = item };
             item.content = .{ .notice = .{ .body = "This message is encrypted, and this device cannot read it." } };
             return .{ .message = item };
         },
@@ -898,4 +1031,38 @@ test stripReplyFallback {
     try std.testing.expectEqualStrings("yes", stripReplyFallback("> <@bob:x> lunch?\n> soon\n\nyes"));
     try std.testing.expectEqualStrings("> not a fallback", stripReplyFallback("> not a fallback"));
     try std.testing.expectEqualStrings("plain", stripReplyFallback("plain"));
+}
+
+test "a deleted encrypted message shows as deleted, not as one this device cannot read" {
+    const gpa = std.testing.allocator;
+    const w = try Worker.create(gpa, std.testing.io, .{});
+    defer w.destroy();
+    const batch = try Batch.create(gpa);
+    defer batch.destroy(gpa);
+    var timeline: matrix.room.Timeline = .empty;
+    defer timeline.deinit(gpa);
+    // A redaction empties the content, and with it the algorithm.
+    try timeline.append(gpa, .{ .raw = "{}", .id = "$gone", .type = "m.room.encrypted", .sender = "@bob:x", .is_redacted = true }, .{}, .{ .chunk = 1 }, .{ .encryption = .failed, .failure = .unsupported_algorithm });
+    const happening = (try w.happeningOf(batch, "!a:x", timeline.get(0))).?;
+    try std.testing.expect(happening.message.content == .redacted);
+}
+
+test readUpTo {
+    const gpa = std.testing.allocator;
+    var timeline: matrix.room.Timeline = .empty;
+    defer timeline.deinit(gpa);
+    const events = [_]struct { id: []const u8, type: []const u8, relation: matrix.event.Relation = .{} }{
+        .{ .id = "$seen", .type = "m.room.message" },
+        .{ .id = "$edit", .type = "m.room.message", .relation = .{ .kind = .replace, .event_id = "$seen" } },
+        .{ .id = "$like", .type = "m.reaction", .relation = .{ .kind = .annotation, .event_id = "$seen", .key = "👍" } },
+        .{ .id = "$renamed", .type = "m.room.member" },
+        .{ .id = "$new", .type = "m.room.message" },
+        .{ .id = "$after", .type = "m.reaction" },
+    };
+    for (events, 0..) |e, i| {
+        try timeline.append(gpa, .{ .raw = "{}", .id = e.id, .type = e.type }, e.relation, .{ .chunk = 1, .index = @intCast(i) }, .{});
+    }
+    try std.testing.expectEqualStrings("$renamed", readUpTo(&timeline, "$seen"));
+    try std.testing.expectEqualStrings("$after", readUpTo(&timeline, "$new"));
+    try std.testing.expectEqualStrings("$gone", readUpTo(&timeline, "$gone"));
 }

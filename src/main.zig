@@ -9,6 +9,11 @@
 //! window changed when the model moved. The homeserver source answers from
 //! a task of its own, and wakes the loop through `App.invalidator`.
 //!
+//! The homeserver source keeps each account under
+//! `$XDG_DATA_HOME/akroma/` and opens the last one at launch. The loop
+//! hands the desktop what the source asks about its pickle key, and the
+//! source the desktop's answer.
+//!
 //! Options:
 //!
 //!     --light, --dark      the color scheme, over the desktop's
@@ -124,6 +129,10 @@ pub fn main(init: std.process.Init) !void {
     const gpa = init.gpa;
     const io = init.io;
     const args = try init.minimal.args.toSlice(init.arena.allocator());
+    const environment: homeserver.Accounts.Environment = .{
+        .data_home = init.environ_map.get("XDG_DATA_HOME"),
+        .home = init.environ_map.get("HOME"),
+    };
     const options = try Options.parse(args[1..]);
     const clock: Clock = .init(io, options.now_ms);
 
@@ -142,6 +151,15 @@ pub fn main(init: std.process.Init) !void {
     else
         .{ .homeserver = try .init(gpa, io, .{ .wake = app.invalidator(.named("homeserver")) }) };
     defer source.deinit();
+    var accounts: ?homeserver.Accounts = if (options.is_demo) null else homeserver.Accounts.open(gpa, io, environment) catch |err| accounts: {
+        log.warn("accounts end with the program, since their directory does not open: {t}", .{err});
+        break :accounts null;
+    };
+    defer if (accounts) |*kept| kept.close(gpa);
+    if (accounts) |*kept| {
+        try source.homeserver.keepAccounts(&model, kept);
+        try source.homeserver.askDesktop(&app);
+    }
     if (options.is_demo) model.sign_in.hint = demo.Source.hint;
     if (options.is_signed_in) try source.demo.signInNow(&model, clock.now(io));
     if (options.room) |id| {
@@ -170,17 +188,21 @@ pub fn main(init: std.process.Init) !void {
         const next_minute = toMinute(now_ms) + std.time.ms_per_min;
         const wake_ms = if (source.nextDue(&model)) |due| @min(due, next_minute) else next_minute;
         try app.poll(.{ .duration = .{ .raw = .fromMilliseconds(@max(1, wake_ms - now_ms)), .clock = .awake } });
-        // The app asks the desktop for nothing, and a wake of the
-        // homeserver source's worker only ends the poll, so the events are
-        // dropped.
+        // A wake of the homeserver source's worker only ends the poll, and
+        // the desktop answers only what the source asked of it.
         while (app.takeEvent()) |taken| {
             var event = taken;
-            event.deinit(gpa);
+            defer event.deinit(gpa);
+            switch (event) {
+                .secret => |answered| if (source == .homeserver) try source.homeserver.answerSecret(&model, answered),
+                else => {},
+            }
         }
         if (app.windows.items.len == 0) break;
 
         const after_ms = clock.now(io);
         try source.serve(&model, after_ms);
+        if (source == .homeserver) try source.homeserver.askDesktop(&app);
         var is_changed = false;
         if (toMinute(after_ms) != state.now_ms) {
             state.now_ms = toMinute(after_ms);

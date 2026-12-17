@@ -13,6 +13,7 @@ pub const views = struct {
 };
 pub const homeserver = struct {
     pub const Source = @import("homeserver/Source.zig");
+    pub const Accounts = @import("homeserver/Accounts.zig");
 };
 pub const demo = struct {
     pub const Source = @import("demo/Source.zig");
@@ -25,6 +26,7 @@ test {
     _ = Room;
     _ = demo.Source;
     _ = homeserver.Source;
+    _ = homeserver.Accounts;
     _ = @import("homeserver/Worker.zig");
     _ = demo.pictures;
     _ = @import("views/time.zig");

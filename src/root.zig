@@ -14,6 +14,7 @@ pub const views = struct {
 };
 pub const homeserver = struct {
     pub const Source = @import("homeserver/Source.zig");
+    pub const Accounts = @import("homeserver/Accounts.zig");
 };
 pub const demo = struct {
     pub const Source = @import("demo/Source.zig");
@@ -27,6 +28,7 @@ test {
     _ = media;
     _ = demo.Source;
     _ = homeserver.Source;
+    _ = homeserver.Accounts;
     _ = @import("homeserver/Worker.zig");
     _ = @import("homeserver/media_content.zig");
     _ = @import("homeserver/media_test.zig");

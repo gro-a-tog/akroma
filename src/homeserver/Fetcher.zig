@@ -95,17 +95,14 @@ pub fn destroy(f: *Fetcher) void {
 
 // What the worker calls.
 
-/// Gives the fetcher the session of the account that signed in, or null
-/// when it signed out. The fetcher copies it.
-pub fn setSession(f: *Fetcher, session: ?Session) Allocator.Error!void {
+/// Gives the fetcher the session of the account that signed in, which it
+/// copies.
+pub fn setSession(f: *Fetcher, new: Session) Allocator.Error!void {
     f.mutex.lockUncancelable(f.io);
     defer f.mutex.unlock(f.io);
     _ = f.session_arena.reset(.retain_capacity);
+    f.session = null;
     f.has_new_session = true;
-    const new = session orelse {
-        f.session = null;
-        return;
-    };
     const arena = f.session_arena.allocator();
     f.session = .{
         .homeserver = try arena.dupe(u8, new.homeserver),
@@ -113,6 +110,14 @@ pub fn setSession(f: *Fetcher, session: ?Session) Allocator.Error!void {
         .device_id = try arena.dupe(u8, new.device_id),
         .access_token = try arena.dupe(u8, new.access_token),
     };
+}
+
+/// Takes the session back, as the account signed out.
+pub fn clearSession(f: *Fetcher) void {
+    f.mutex.lockUncancelable(f.io);
+    defer f.mutex.unlock(f.io);
+    f.session = null;
+    f.has_new_session = true;
 }
 
 // The fetcher's task.

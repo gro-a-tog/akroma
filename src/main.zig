@@ -9,14 +9,17 @@
 //! window changed when the model moved. The homeserver source answers from
 //! a task of its own, and wakes the loop through `App.invalidator`.
 //!
+//! The homeserver source keeps each account under
+//! `$XDG_DATA_HOME/akroma/` and opens the last one at launch. The loop
+//! hands the desktop what the source asks about its pickle key, and the
+//! source the desktop's answer.
+//!
 //! The media the views fetch, avatars, pictures, videos and files, go
 //! through one cache, which outlives the window, since zui keeps a picture
 //! under the address of its bytes. Videos and sounds go to disk to play,
 //! in a directory of the runtime directory that the program deletes when
-//! it ends. The device's keys live in a store in memory, under a key made
-//! for each run, so that the account reads and sends in encrypted rooms.
-//! When the program ends it logs how many frames it drew and how many
-//! bodies it ran, the cost of what it showed.
+//! it ends. When the program ends it logs how many frames it drew and how
+//! many bodies it ran, the cost of what it showed.
 //!
 //! Options:
 //!
@@ -134,6 +137,10 @@ pub fn main(init: std.process.Init) !void {
     const gpa = init.gpa;
     const io = init.io;
     const args = try init.minimal.args.toSlice(init.arena.allocator());
+    const environment: homeserver.Accounts.Environment = .{
+        .data_home = init.environ_map.get("XDG_DATA_HOME"),
+        .home = init.environ_map.get("HOME"),
+    };
     const options = try Options.parse(args[1..]);
     const clock: Clock = .init(io, options.now_ms);
 
@@ -151,10 +158,6 @@ pub fn main(init: std.process.Init) !void {
     if (!options.is_demo) model.media = &cache;
     var sdk_dir_buffer: [std.Io.Dir.max_path_bytes]u8 = undefined;
     const sdk_dir = try std.mem.print(&sdk_dir_buffer, "{s}/sdk", .{media_dir});
-    // The store is in memory, so the key need last no longer than the run.
-    var pickle_key: [32]u8 = undefined;
-    try io.randomSecure(&pickle_key);
-    const pickle_hex = std.fmt.bytesToHex(pickle_key, .lower);
     var state: State = try .init(gpa);
     defer state.deinit();
     state.now_ms = toMinute(clock.now(io));
@@ -173,11 +176,19 @@ pub fn main(init: std.process.Init) !void {
     else
         .{ .homeserver = try .init(gpa, io, .{
             .wake = app.invalidator(.named("homeserver")),
-            .pickle_key = &pickle_hex,
             .media = &cache,
             .media_cache_path = sdk_dir,
         }) };
     defer source.deinit();
+    var accounts: ?homeserver.Accounts = if (options.is_demo) null else homeserver.Accounts.open(gpa, io, environment) catch |err| accounts: {
+        log.warn("accounts end with the program, since their directory does not open: {t}", .{err});
+        break :accounts null;
+    };
+    defer if (accounts) |*kept| kept.close(gpa);
+    if (accounts) |*kept| {
+        try source.homeserver.keepAccounts(&model, kept);
+        try source.homeserver.askDesktop(&app);
+    }
     if (options.is_demo) model.sign_in.hint = demo.Source.hint;
     if (options.is_signed_in) try source.demo.signInNow(&model, clock.now(io));
     if (options.room) |id| {
@@ -206,17 +217,21 @@ pub fn main(init: std.process.Init) !void {
         const next_minute = toMinute(now_ms) + std.time.ms_per_min;
         const wake_ms = if (source.nextDue(&model)) |due| @min(due, next_minute) else next_minute;
         try app.poll(.{ .duration = .{ .raw = .fromMilliseconds(@max(1, wake_ms - now_ms)), .clock = .awake } });
-        // The app asks the desktop for nothing, and a wake of the
-        // homeserver source's worker only ends the poll, so the events are
-        // dropped.
+        // A wake of the homeserver source's worker only ends the poll, and
+        // the desktop answers only what the source asked of it.
         while (app.takeEvent()) |taken| {
             var event = taken;
-            event.deinit(gpa);
+            defer event.deinit(gpa);
+            switch (event) {
+                .secret => |answered| if (source == .homeserver) try source.homeserver.answerSecret(&model, answered),
+                else => {},
+            }
         }
         if (app.windows.items.len == 0) break;
 
         const after_ms = clock.now(io);
         try source.serve(&model, after_ms);
+        if (source == .homeserver) try source.homeserver.askDesktop(&app);
         var is_changed = false;
         if (toMinute(after_ms) != state.now_ms) {
             state.now_ms = toMinute(after_ms);

@@ -13,11 +13,19 @@
 //! The model must outlive the source, since the worker reads the strings of
 //! the requests it was handed until it ends.
 //!
+//! With `keepAccounts`, each account keeps a store on disk (`Accounts`),
+//! and the client is a device of end-to-end encryption under a pickle key
+//! that the desktop's Secret Service keeps. A sign-in makes the account's
+//! store and key, the next launch opens them and goes straight to the
+//! rooms, and a sign-out deletes both. zui reaches the Secret Service from
+//! the window's thread, so the source asks it through the program's loop:
+//! `askDesktop` hands over what the source asks, and `answerSecret` takes
+//! the answer.
+//!
 //! With `Options.media`, a `Worker.Fetcher` on a task of its own fills the
 //! media cache that the views ask for avatars, pictures, videos and files.
-//! With `Options.pickle_key`, the client encrypts and decrypts.
 //!
-//! Not wired yet: a store on disk that keeps the session between runs. What matrix-sdk lacks is in
+//! What matrix-sdk lacks is in
 //! `.audit/probes/app-frontend/sdk-gaps.md`.
 
 const Source = @This();
@@ -25,9 +33,13 @@ const Source = @This();
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 const Io = std.Io;
+const zui = @import("zui");
 const Model = @import("../Model.zig");
 const Room = Model.Room;
 pub const Worker = @import("Worker.zig");
+pub const Accounts = @import("Accounts.zig");
+
+const log = std.log.scoped(.homeserver);
 
 gpa: Allocator,
 io: Io,
@@ -43,6 +55,27 @@ batches: std.ArrayList(*Worker.Batch) = .empty,
 /// The typing notice the worker was handed last, and when, so that each
 /// change of a draft does not cancel the sync.
 typing: ?Typing = null,
+/// Where accounts live between runs, or null for a source whose store ends
+/// with the program, as the tests have.
+accounts: ?*Accounts = null,
+/// The account the client has open, or opens.
+account: ?Accounts.Name = null,
+/// Whether the account being opened signed in when the program last ran,
+/// rather than now.
+is_restoring: bool = false,
+/// The path of the store being opened, which the worker reads until it
+/// answers.
+store_path: ?[:0]u8 = null,
+/// The pickle key of the account being opened, which the worker reads
+/// until it answers and the source keeps until the desktop has it. It is
+/// zeroed then.
+key: Accounts.Key = undefined,
+has_key: bool = false,
+/// What labels the key in the Secret Service, in `label_buffer`.
+label: []const u8 = "",
+label_buffer: [320]u8 = undefined,
+/// What the source asks of the desktop until `askDesktop` hands it over.
+asks: std.ArrayList(Ask) = .empty,
 
 const Typing = struct {
     request: @FieldType(Model.Request, "typing"),
@@ -50,6 +83,30 @@ const Typing = struct {
 };
 
 pub const Options = Worker.Options;
+
+/// A request to the desktop about the pickle key of `account`. It keeps
+/// its own copy of the name, which the attributes `askDesktop` hands over
+/// point into, since the source's account may have changed by then.
+pub const Ask = struct {
+    kind: Kind,
+    account: Accounts.Name,
+
+    pub const Kind = enum { lookup, store, delete };
+
+    /// The id the desktop answers it under.
+    pub fn id(ask: Ask) zui.Tape.Id {
+        return switch (ask.kind) {
+            .lookup => key_lookup,
+            .store => key_store,
+            .delete => key_delete,
+        };
+    }
+};
+
+/// The ids of the source's requests about the pickle key.
+pub const key_lookup: zui.Tape.Id = .named("pickle-key-lookup");
+pub const key_store: zui.Tape.Id = .named("pickle-key-store");
+pub const key_delete: zui.Tape.Id = .named("pickle-key-delete");
 
 /// Opens matrix-sdk's client and starts its worker.
 pub fn init(gpa: Allocator, io: Io, options: Options) !Source {
@@ -77,7 +134,171 @@ pub fn deinit(source: *Source) void {
     source.batches.deinit(source.gpa);
     source.requests.deinit(source.gpa);
     source.jobs.deinit(source.gpa);
+    source.forgetKey();
+    source.forgetStorePath();
+    source.asks.deinit(source.gpa);
     source.* = undefined;
+}
+
+/// Keeps each account between runs in `accounts`, which outlives the
+/// source, and opens the account that was signed in when the program last
+/// ran: the source asks the desktop for its key, and the model shows that
+/// it opens meanwhile.
+pub fn keepAccounts(source: *Source, model: *Model, accounts: *Accounts) Allocator.Error!void {
+    source.accounts = accounts;
+    const last = accounts.readLast();
+    accounts.removeOthers(last);
+    source.account = last orelse return;
+    source.is_restoring = true;
+    model.beginRestore();
+    try source.asks.append(source.gpa, .{ .kind = .lookup, .account = last.? });
+}
+
+/// Hands what the source asks of the desktop to `app`, a zui `App`, whose
+/// `ask` copies it, so its attributes need last only through the call.
+pub fn askDesktop(source: *Source, app: anytype) Allocator.Error!void {
+    defer source.asks.clearRetainingCapacity();
+    for (source.asks.items) |*asked| {
+        const attributes = Accounts.attributes(&asked.account);
+        try app.ask(asked.id(), switch (asked.kind) {
+            .lookup => .{ .lookup = &attributes },
+            .store => .{ .store = .{ .label = source.label, .attributes = &attributes, .bytes = &source.key } },
+            .delete => .{ .delete = &attributes },
+        });
+    }
+}
+
+/// Takes the desktop's answer to a request about the pickle key.
+pub fn answerSecret(source: *Source, model: *Model, answered: zui.desktop.SecretAnswered) Allocator.Error!void {
+    if (answered.id == key_lookup) {
+        if (!source.is_restoring or source.account == null) return;
+        switch (answered.result) {
+            .found => |bytes| if (Accounts.isKey(bytes)) {
+                @memcpy(&source.key, bytes);
+                source.has_key = true;
+                return source.openAccount();
+            } else log.warn("the Secret Service holds no pickle key for the account", .{}),
+            .missing => {},
+            .failed => |err| log.warn("no Secret Service answers ({t}); the pickle key may be in a file", .{err}),
+            .stored, .deleted => return,
+        }
+        // A desktop with no Secret Service when the account signed in left
+        // the key in a file.
+        if (source.accounts.?.readKey(source.account.?, &source.key)) {
+            source.has_key = true;
+            return source.openAccount();
+        }
+        source.forgetKey();
+        source.is_restoring = false;
+        if (answered.result == .failed) {
+            // The Secret Service may only be away, and the store waits for
+            // it rather than be deleted.
+            log.warn("the account's pickle key is out of reach; sign in again", .{});
+            source.account = null;
+        } else {
+            log.warn("the account's pickle key is gone, and so is the account", .{});
+            try source.removeAccount();
+        }
+        model.failRestore();
+    } else if (answered.id == key_store) {
+        if (!source.has_key) return;
+        switch (answered.result) {
+            .stored => {},
+            .failed => |err| {
+                log.warn("no Secret Service keeps the pickle key ({t}); it goes in a file beside the store", .{err});
+                if (source.account) |name| source.accounts.?.writeKey(name, &source.key) catch |e| {
+                    log.err("cannot keep the pickle key: {t}; the next launch asks to sign in", .{e});
+                };
+            },
+            .found, .missing, .deleted => return,
+        }
+        source.forgetKey();
+    }
+}
+
+/// Hands the worker the store of the account of the last run with its key.
+fn openAccount(source: *Source) Allocator.Error!void {
+    const path = try source.accounts.?.storePath(source.gpa, source.account.?);
+    source.forgetStorePath();
+    source.store_path = path;
+    source.worker.open(.{ .path = path, .pickle_key = &source.key });
+}
+
+/// Makes the store and the key of the account a sign-in opens, or none
+/// when the directory refuses, and the account then ends with the program.
+fn prepareAccount(source: *Source) Allocator.Error!?Worker.Store {
+    const accounts = source.accounts orelse return null;
+    const name = accounts.create() catch |err| {
+        log.err("cannot make the account's store: {t}; it ends with the program", .{err});
+        return null;
+    };
+    Accounts.makeKey(source.io, &source.key) catch |err| {
+        log.err("no entropy for the pickle key: {t}; the account ends with the program", .{err});
+        accounts.remove(name);
+        return null;
+    };
+    source.has_key = true;
+    source.account = name;
+    source.is_restoring = false;
+    source.forgetStorePath();
+    source.store_path = try accounts.storePath(source.gpa, name);
+    return .{ .path = source.store_path.?, .pickle_key = &source.key };
+}
+
+/// Follows what `update` means for the account on disk: a sign-in keeps
+/// it and asks the desktop to keep its key, a failed one deletes it, and a
+/// sign-out deletes it with its key.
+fn followAccount(source: *Source, update: Worker.Update) Allocator.Error!void {
+    const accounts = source.accounts orelse return;
+    switch (update) {
+        .signed_in => |session| {
+            const name = source.account orelse return;
+            source.forgetStorePath();
+            if (source.is_restoring) {
+                source.is_restoring = false;
+                return source.forgetKey();
+            }
+            accounts.setLast(name) catch |err| log.err("cannot name the account for the next launch: {t}", .{err});
+            source.label = std.mem.print(&source.label_buffer, "Matrix chat: the key of {s}", .{session.user_id}) catch "Matrix chat: an account's key";
+            try source.asks.append(source.gpa, .{ .kind = .store, .account = name });
+        },
+        .sign_in_failed => {
+            const name = source.account orelse return;
+            accounts.remove(name);
+            source.account = null;
+            source.forgetStorePath();
+            source.forgetKey();
+        },
+        .restore_failed => {
+            source.forgetStorePath();
+            source.forgetKey();
+            source.is_restoring = false;
+            try source.removeAccount();
+        },
+        .signed_out => try source.removeAccount(),
+        else => {},
+    }
+}
+
+/// Deletes the account's store, its key and the name of the last account.
+fn removeAccount(source: *Source) Allocator.Error!void {
+    const accounts = source.accounts.?;
+    const name = source.account orelse return;
+    accounts.remove(name);
+    accounts.setLast(null) catch |err| log.err("cannot forget the last account: {t}", .{err});
+    try source.asks.append(source.gpa, .{ .kind = .delete, .account = name });
+    source.account = null;
+}
+
+fn forgetKey(source: *Source) void {
+    std.crypto.secureZero(u8, &source.key);
+    source.has_key = false;
+}
+
+fn forgetStorePath(source: *Source) void {
+    const path = source.store_path orelse return;
+    source.gpa.free(path);
+    source.store_path = null;
 }
 
 /// When the source next has something to do: never by the clock, since its
@@ -96,7 +317,8 @@ pub fn serve(source: *Source, model: *Model, now_ms: i64) Allocator.Error!void {
         source.jobs.clearRetainingCapacity();
         for (source.requests.items) |request| {
             if (request == .typing and !source.takesTyping(request.typing, now_ms)) continue;
-            try source.jobs.append(source.gpa, .{ .request = request, .room_id = roomIdOf(model, request) });
+            const store = if (request == .sign_in) try source.prepareAccount() else null;
+            try source.jobs.append(source.gpa, .{ .request = request, .room_id = roomIdOf(model, request), .store = store });
         }
         try source.worker.hand(source.jobs.items);
     }
@@ -106,7 +328,10 @@ pub fn serve(source: *Source, model: *Model, now_ms: i64) Allocator.Error!void {
         source.batches.clearRetainingCapacity();
     }
     for (source.batches.items) |batch| {
-        for (batch.updates.items) |update| try apply(model, update);
+        for (batch.updates.items) |update| {
+            try source.followAccount(update);
+            try apply(model, update);
+        }
     }
 }
 
@@ -143,6 +368,7 @@ fn apply(model: *Model, update: Worker.Update) Allocator.Error!void {
             .avatar = try keepPicture(model, null, session.avatar),
         }),
         .sign_in_failed => |failure| model.refuseSignIn(failure),
+        .restore_failed => model.failRestore(),
         .profile => |profile| {
             model.setDisplayName(try model.keep(profile.display_name));
             const old = if (model.session) |session| session.avatar else null;
@@ -358,8 +584,9 @@ fn keepContent(model: *Model, r: *const Room, content: Room.Content) Allocator.E
             if (image.file) |file| image.file = try file.clone(model.arena());
         },
         .file, .video, .audio => |*attachment| attachment.* = try attachment.clone(model.arena()),
-        .membership => |*change| if (change.target) |target| {
-            change.target = try keepUser(model, r, target);
+        .membership => |*change| {
+            if (change.target) |target| change.target = try keepUser(model, r, target);
+            if (change.name) |name| change.name = try model.keep(name);
         },
         .redacted => {},
     }
@@ -462,6 +689,87 @@ test "alice signs in, and the first sync fills her rooms" {
     try testing.expect(model.roomById(chat_id).?.is_direct);
     try testing.expect(model.roomById("!vault:fake.local").?.encryption != null);
 }
+
+fn isSignedOut(_: void, model: *Model) bool {
+    return model.session == null;
+}
+
+test "an account opens at the next launch from its store, and a sign-out deletes it" {
+    const s = try Server.start();
+    defer s.stop();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const data_home = try tmp.dir.realPathFileAlloc(testing.io, ".", testing.allocator);
+    defer testing.allocator.free(data_home);
+    var accounts: Accounts = try .open(testing.allocator, testing.io, .{ .data_home = data_home });
+    defer accounts.close(testing.allocator);
+
+    {
+        var model: Model = .init(testing.allocator);
+        defer model.deinit();
+        var source: Source = try .init(testing.allocator, testing.io, .{ .timeout_ms = 200 });
+        defer source.deinit();
+        try source.keepAccounts(&model, &accounts);
+        try testing.expect(!model.sign_in.is_restoring);
+        try signInAlice(&source, &model, s);
+        // The source asks the desktop to keep the key, and a desktop with
+        // no Secret Service leaves it in a file.
+        try testing.expectEqual(key_store, source.asks.items[0].id());
+        source.asks.clearRetainingCapacity();
+        try source.answerSecret(&model, .{ .id = key_store, .result = .{ .failed = error.NoSessionBus } });
+        try testing.expect(!source.has_key);
+    }
+
+    var model: Model = .init(testing.allocator);
+    defer model.deinit();
+    var source: Source = try .init(testing.allocator, testing.io, .{ .timeout_ms = 200 });
+    defer source.deinit();
+    try source.keepAccounts(&model, &accounts);
+    try testing.expect(model.sign_in.is_restoring);
+    try testing.expectEqual(key_lookup, source.asks.items[0].id());
+    source.asks.clearRetainingCapacity();
+    try source.answerSecret(&model, .{ .id = key_lookup, .result = .{ .failed = error.NoSessionBus } });
+    try serveUntil(&source, &model, {}, isSignedIn);
+    try testing.expect(!model.sign_in.is_restoring);
+    try testing.expectEqualStrings("@alice:fake.local", model.userId());
+    // The rooms and their newest messages came from the store, with no
+    // sync between.
+    const garden = model.roomById(garden_id).?;
+    try testing.expectEqualStrings("The Garden", garden.name);
+    try testing.expectEqualStrings("garden message 59", garden.latest().?.body().?);
+    try testing.expectEqualStrings("Party", model.invites.items[0].name);
+
+    const name = source.account.?;
+    try model.signOut();
+    try serveUntil(&source, &model, {}, isSignedOut);
+    try testing.expectEqual(null, accounts.readLast());
+    try testing.expectError(error.FileNotFound, accounts.handle.openDir(testing.io, &name, .{}));
+    // The desktop deletes the key of the account that signed out.
+    var desktop: Desktop = .{};
+    try source.askDesktop(&desktop);
+    try testing.expectEqual(1, desktop.len);
+    try testing.expectEqual(key_delete, desktop.ids[0]);
+    try testing.expectEqualStrings(&name, &desktop.accounts[0]);
+}
+
+/// A desktop that keeps the id and the account of each request the source
+/// hands it, as zui's `App.ask` takes them.
+const Desktop = struct {
+    ids: [4]zui.Tape.Id = undefined,
+    accounts: [4]Accounts.Name = undefined,
+    len: usize = 0,
+
+    pub fn ask(desktop: *Desktop, id: zui.Tape.Id, request: zui.desktop.Request) Allocator.Error!void {
+        const attributes = switch (request) {
+            .lookup, .delete => |attributes| attributes,
+            .store => |secret| secret.attributes,
+            else => unreachable,
+        };
+        desktop.ids[desktop.len] = id;
+        @memcpy(&desktop.accounts[desktop.len], attributes[1].value);
+        desktop.len += 1;
+    }
+};
 
 fn isRenamed(name: []const u8, model: *Model) bool {
     return std.mem.eql(u8, model.session.?.display_name, name);
@@ -799,6 +1107,8 @@ test "alice joins an invite, leaves and forgets a room, makes one, and invites b
     try model.join(model.invites.items[0]);
     try serveUntil(&source, &model, {}, isPartyJoined);
     try testing.expectEqualStrings("join", worldMembership(s, party_id, alice).?);
+    // The name a member event gives outlives the worker's batch.
+    try testing.expectEqualStrings("alice", model.roomById(party_id).?.latest().?.content.membership.name.?);
 
     try model.leave(model.roomById(vault_id).?, .{ .is_forgotten = true });
     try serveUntil(&source, &model, {}, isVaultGone);

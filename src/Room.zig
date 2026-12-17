@@ -235,6 +235,18 @@ pub const Content = union(enum) {
         change: enum { joined, left, invited },
         /// The member it is about, when another than the sender.
         target: ?[]const u8 = null,
+        /// The display name the member had at the change, which names a
+        /// member who has since left and so is no longer listed.
+        name: ?[]const u8 = null,
+
+        /// What happened, as the words after the member's name.
+        pub fn phrase(change: MembershipChange) []const u8 {
+            return switch (change.change) {
+                .joined => "joined the room",
+                .left => "left the room",
+                .invited => "was invited",
+            };
+        }
     };
 };
 
@@ -257,6 +269,15 @@ pub fn member(room: *const Room, user_id: []const u8) ?*const Member {
 pub fn displayName(room: *const Room, user_id: []const u8) []const u8 {
     const m = room.member(user_id) orelse return user_id;
     return m.display_name;
+}
+
+/// The name of the member a membership change of `sender` is about: the
+/// name they show under now, or, for a member no longer listed, the name
+/// they had at the change.
+pub fn changedName(room: *const Room, sender: []const u8, change: Content.MembershipChange) []const u8 {
+    const user_id = change.target orelse sender;
+    if (room.member(user_id)) |m| return m.display_name;
+    return change.name orelse user_id;
 }
 
 /// The place of the item with `event_id`, looked for from the newest,

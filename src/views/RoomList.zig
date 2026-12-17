@@ -161,7 +161,7 @@ fn head(list: *RoomList, ui: *Ui, model: *Model, state: *State) !void {
         }
         if (menuItem(ui, .named("sign-out"), icons.log_out, "Sign out", true)) {
             list.is_account_open = false;
-            try model.signOut();
+            try model.trust.signOut();
         }
     }
 }

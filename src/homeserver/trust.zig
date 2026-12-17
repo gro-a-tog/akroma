@@ -64,6 +64,8 @@ pub const Update = union(enum) {
     /// Messages whose keys came late, or whose senders' devices were
     /// checked late.
     decrypted: struct { room_id: []const u8, events: []const Decrypted },
+    /// How many room keys the backup lacks, before a sign-out.
+    unbacked: usize,
 
     /// Zeroes and frees what the model did not take.
     pub fn deinit(update: *Update, gpa: Allocator) void {
@@ -112,6 +114,12 @@ pub fn runJob(w: *Worker, batch: *Batch, request: Trust.Request) !void {
         .confirm => |id| try step(w, batch, id, matrix.Client.confirmSas),
         .mismatch => |id| try step(w, batch, id, matrix.Client.mismatchSas),
         .cancel => |id| try step(w, batch, id, matrix.Client.cancelVerification),
+        .check_sign_out => {
+            // A device that backs up sends what the backup lacks first, so
+            // that its sign-out loses nothing.
+            w.client.uploadBackup() catch |err| log.warn("could not back up the room keys: {t}", .{err});
+            try add(batch, .{ .unbacked = try countUnbacked(w) });
+        },
         .dismiss => |id| {
             if (findFlow(w, id)) |v| w.client.dismissVerification(v);
             try addFlows(w, batch, null);
@@ -319,6 +327,25 @@ fn addAfterFlows(w: *Worker, batch: *Batch) !void {
     }
     if (users.items.len != 0) try addUsers(w, batch, users.items);
     _ = try addSecurity(w, batch);
+}
+
+/// How many room keys this device holds that the key backup lacks, up to
+/// `Trust.max_counted_keys`. matrix-sdk has no call that says so, so the store's list
+/// of them is read (`.audit/probes/client-trust/sdk-gaps.md`, entry 5).
+/// A key restored from the backup is in it already, and the list leaves it
+/// out.
+fn countUnbacked(w: *Worker) !usize {
+    if (w.client.crypto == null) return 0;
+    const Counter = struct {
+        count: usize = 0,
+
+        pub fn session(counter: *@This(), _: matrix.Store.UnbackedRow) !void {
+            counter.count += 1;
+        }
+    };
+    var counter: Counter = .{};
+    try w.client.store.loadUnbacked(Trust.max_counted_keys, &counter);
+    return counter.count;
 }
 
 fn holdsBackupKey(w: *Worker) !bool {
@@ -534,6 +561,7 @@ pub fn apply(model: *Model, update: *Update) Allocator.Error!void {
         .flows => |f| try trust.setFlows(f.flows, f.opened),
         .users => |marks| for (marks) |mark| try trust.setUserTrust(mark.user_id, mark.trust),
         .decrypted => |d| try applyDecrypted(model, d.room_id, d.events),
+        .unbacked => |count| try trust.finishSignOutCheck(count),
     }
 }
 
@@ -991,4 +1019,49 @@ test "alice verifies bob in their chat, and his mark changes" {
             return d.model.trust.userTrust(alice) == .verified;
         }
     }.f);
+}
+
+fn isSignedOut(d: *Device) bool {
+    return d.model.session == null;
+}
+
+fn isSignOutAsked(d: *Device) bool {
+    return isStep(d, .sign_out);
+}
+
+test "a sign-out goes at once when the backup holds every key, and warns when it lacks some" {
+    const s = try Server.start();
+    defer s.stop();
+    var first: Device = undefined;
+    try first.open();
+    defer first.close();
+    const key = try setUpFirst(&first, s);
+    testing.allocator.free(key);
+    try sendBackedUp(&first, s);
+
+    // A new device that no one verified holds the key of its own message,
+    // which no backup has.
+    var second: Device = undefined;
+    try second.open();
+    defer second.close();
+    try signIn(&second, s, isUnverifiedAsked);
+    second.model.trust.show(.none);
+    try second.model.sendText(second.model.roomById(vault_id).?, "from the new device", null);
+    try serveUntil(&.{&second}, &second, struct {
+        fn f(d: *Device) bool {
+            const newest = d.model.roomById(vault_id).?.latest() orelse return false;
+            return newest.send_state == .remote and std.mem.eql(u8, newest.body() orelse "", "from the new device");
+        }
+    }.f);
+    try second.model.trust.signOut();
+    try serveUntil(&.{&second}, &second, isSignOutAsked);
+    try testing.expect(second.model.trust.unbacked_keys >= 1);
+    try testing.expect(second.model.session != null);
+    try second.model.trust.signOutAnyway();
+    try serveUntil(&.{&second}, &second, isSignedOut);
+
+    // The first device backs every key up, and signs out with no question.
+    try first.model.trust.signOut();
+    try serveUntil(&.{&first}, &first, isSignedOut);
+    try testing.expectEqual(Trust.Step.none, first.model.trust.step);
 }

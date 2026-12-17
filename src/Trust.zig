@@ -46,8 +46,16 @@ flows: std.ArrayList(Flow) = .empty,
 users: std.hash_map.String(UserTrust) = .empty,
 /// The account's devices, as its own identity trusts them.
 devices: []const Device = &.{},
+/// How many room keys this device holds that the key backup lacks, as the
+/// source counted them when the user asked to sign out, which the sign-out
+/// step names.
+unbacked_keys: usize = 0,
 /// Moves with every change of trust.
 revision: u64 = 0,
+
+/// The most room keys that a source counts before a sign-out, which is
+/// enough to say that the sign-out loses some.
+pub const max_counted_keys = 10_000;
 
 /// What `Security` says of the account and this device.
 pub const Security = struct {
@@ -87,6 +95,9 @@ pub const Step = enum {
     unverified,
     /// The user types the recovery key or the passphrase.
     recovery,
+    /// The user asked to sign out, and this device holds room keys that
+    /// the key backup lacks, which a sign-out deletes for good.
+    sign_out,
 };
 
 /// Why a step's request failed.
@@ -249,6 +260,9 @@ pub const Request = union(enum) {
     verify_this_device,
     /// Asks `user_id` to verify, in the room `room_id`.
     verify_user: struct { user_id: []const u8, room_id: []const u8 },
+    /// Sends the key backup what it lacks, and counts the room keys it
+    /// still lacks, before a sign-out.
+    check_sign_out,
     /// Steps of the flow `id`.
     accept: []const u8,
     confirm: []const u8,
@@ -281,6 +295,7 @@ pub fn reset(trust: *Trust, gpa: Allocator) void {
     trust.is_pending = false;
     trust.failure = null;
     trust.devices = &.{};
+    trust.unbacked_keys = 0;
     trust.touch();
 }
 
@@ -373,6 +388,26 @@ pub fn show(trust: *Trust, step: Step) void {
     trust.step = step;
     trust.failure = null;
     trust.touch();
+}
+
+/// Signs out once the source said that the key backup holds every room key
+/// of this device, or shows the step that warns of the keys a sign-out
+/// would lose. A device that encrypts nothing, which no source told of its
+/// security, loses nothing and signs out at once.
+pub fn signOut(trust: *Trust) Allocator.Error!void {
+    if (trust.security == null) return modelOf(trust).signOut();
+    if (trust.is_pending) return;
+    try trust.queue(.check_sign_out);
+    trust.is_pending = true;
+    trust.failure = null;
+    trust.touch();
+}
+
+/// Signs out though the backup lacks keys, from the sign-out step.
+pub fn signOutAnyway(trust: *Trust) Allocator.Error!void {
+    trust.step = .none;
+    trust.touch();
+    try modelOf(trust).signOut();
 }
 
 /// Asks the account's other devices to verify this one, and opens the
@@ -516,6 +551,21 @@ pub fn showRecoveryKey(trust: *Trust, key: *RecoveryKey) void {
     trust.touch();
 }
 
+/// Takes the count of the room keys that the backup lacks, which the
+/// source made after the user asked to sign out: with none, the sign-out
+/// goes on, and with some, the step warns of them.
+pub fn finishSignOutCheck(trust: *Trust, unbacked_keys: usize) Allocator.Error!void {
+    trust.is_pending = false;
+    trust.unbacked_keys = unbacked_keys;
+    if (unbacked_keys == 0) {
+        trust.touch();
+        return modelOf(trust).signOut();
+    }
+    trust.step = .sign_out;
+    trust.failure = null;
+    trust.touch();
+}
+
 /// Says how far `user_id` is trusted.
 pub fn setUserTrust(trust: *Trust, user_id: []const u8, user_trust: UserTrust) Allocator.Error!void {
     const model = modelOf(trust);
@@ -648,4 +698,32 @@ test "a user's trust is kept once and changes" {
     try testing.expectEqual(revision, model.trust.revision);
     try model.trust.setUserTrust("@bob:example.org", .verified);
     try testing.expectEqual(UserTrust.verified, model.trust.userTrust("@bob:example.org"));
+}
+
+test "a sign-out asks the source first, and warns of keys the backup lacks" {
+    var model: Model = .init(testing.allocator);
+    defer model.deinit();
+    signedIn(&model);
+    // A device that encrypts nothing signs out at once.
+    try model.trust.signOut();
+    try testing.expectEqual(.sign_out, std.meta.activeTag(model.requests.items[0]));
+    model.requests.clearRetainingCapacity();
+
+    model.trust.setSecurity(.{ .has_identity = true, .is_verified = true, .holds_keys = true }, &.{});
+    try model.trust.signOut();
+    try testing.expectEqual(.check_sign_out, std.meta.activeTag(model.requests.items[0].trust));
+    try model.trust.finishSignOutCheck(3);
+    try testing.expectEqual(Step.sign_out, model.trust.step);
+    try testing.expectEqual(3, model.trust.unbacked_keys);
+    try testing.expectEqual(1, model.requests.items.len);
+    try model.trust.signOutAnyway();
+    try testing.expectEqual(Step.none, model.trust.step);
+    try testing.expectEqual(.sign_out, std.meta.activeTag(model.requests.items[1]));
+
+    // With every key in the backup, the sign-out goes on.
+    model.requests.clearRetainingCapacity();
+    try model.trust.signOut();
+    try model.trust.finishSignOutCheck(0);
+    try testing.expectEqual(Step.none, model.trust.step);
+    try testing.expectEqual(.sign_out, std.meta.activeTag(model.requests.items[1]));
 }

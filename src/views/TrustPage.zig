@@ -59,6 +59,7 @@ pub fn render(page_view: *TrustPage, ui: *Ui, props: Props) !void {
         .recovery_key => page_view.recoveryKey(ui, trust),
         .unverified => try unverified(ui, trust),
         .recovery => try recovery(ui, trust, state),
+        .sign_out => try signOut(ui, trust),
     }
 }
 
@@ -155,6 +156,38 @@ fn recovery(ui: *Ui, trust: *Trust, state: *State) !void {
         try trust.recover(state.secret.bytes.items, if (is_passphrase) .passphrase else .recovery_key);
         state.forgetSecret();
     }
+}
+
+/// The room keys that a sign-out would lose, and the ways on: turn key
+/// backup on first where this device can, sign out anyway, or stay.
+fn signOut(ui: *Ui, trust: *Trust) !void {
+    heading(ui, icons.shield_alert, "Keep your keys before you sign out");
+    const security = trust.security orelse Trust.Security{};
+    const count = trust.unbacked_keys;
+    var buffer: [320]u8 = undefined;
+    const words = std.mem.print(&buffer, "{s}{d} {s} on this device and not in your key backup. Sign out now, and the messages {s} open stay locked for good, here and on any device you sign in on later.", .{
+        if (count >= Trust.max_counted_keys) "At least " else "",
+        count,
+        if (count == 1) "key of your encrypted messages is" else "keys of your encrypted messages are",
+        if (count == 1) "it" else "they",
+    }) catch "Some keys of your encrypted messages are on this device and not in your key backup.";
+    look.text(ui, words, look.classes.secondary, wrap);
+    if (security.has_backup and !security.is_backing_up) {
+        look.text(ui, "This device reads your key backup but does not add to it, so they are there only if another of your devices that backs up received them.", look.classes.caption, wrap);
+    }
+    // A device can turn backup on when the account has no keys yet, or
+    // when it holds the keys that sign the backup.
+    const can_back_up = !security.has_identity or (security.holds_keys and !security.has_backup);
+    if (can_back_up) look.text(ui, "Turn key backup on first, and save the recovery key it shows.", look.classes.caption, wrap);
+    failure(ui, trust);
+    const row = actions(ui);
+    const stay = button(ui, .named("cancel"), "Cancel", .tool, trust.is_pending);
+    const anyway = button(ui, .named("sign-out-anyway"), "Sign out anyway", .destructive, trust.is_pending);
+    const back_up = can_back_up and button(ui, .named("back-up"), if (trust.is_pending) "Turning backup on…" else "Turn on key backup", .droplet, trust.is_pending);
+    ui.close(row);
+    if (stay) trust.show(.none);
+    if (anyway) try trust.signOutAnyway();
+    if (back_up) try trust.makeRecoveryKey();
 }
 
 fn heading(ui: *Ui, icon: zui.icon.Icon, title: []const u8) void {
@@ -505,4 +538,31 @@ test "the security page opens from the account's menu, and members and messages 
     try redraw(&proof);
     try w.expectNoText("Unverified device");
     try w.expectText("Sender not confirmed");
+}
+
+test "a sign-out that would lose keys says how many, and offers backup first" {
+    var proof: Shell.Proof = undefined;
+    try proof.init(testing.allocator);
+    defer proof.deinit();
+    try proof.source.signInNow(&proof.model, proof.now_ms);
+    proof.model.trust.setSecurity(.{ .has_identity = true, .is_verified = true, .holds_keys = true }, &.{});
+    try proof.open();
+    const w = proof.driver;
+
+    try w.click(.{ .id = .named("account") });
+    try w.click(.{ .id = .named("sign-out"), .in = .named("account-menu") });
+    try testing.expectEqual(.check_sign_out, std.meta.activeTag(lastRequest(&proof.model).?));
+    proof.model.requests.clearRetainingCapacity();
+    try proof.model.trust.finishSignOutCheck(12);
+    try redraw(&proof);
+    try w.expectText("Keep your keys before you sign out");
+    try w.expectText("12 keys of your encrypted messages are on this device and not in your key backup. Sign out now, and the messages they open stay locked for good, here and on any device you sign in on later.");
+    try w.click(.{ .id = .named("back-up") });
+    try testing.expectEqual(.new_recovery_key, std.meta.activeTag(lastRequest(&proof.model).?));
+    try w.expectText("Turning backup on…");
+
+    proof.model.trust.finishRequest(null);
+    try redraw(&proof);
+    try w.click(.{ .id = .named("sign-out-anyway") });
+    try testing.expectEqual(.sign_out, std.meta.activeTag(proof.model.requests.items[proof.model.requests.items.len - 1]));
 }

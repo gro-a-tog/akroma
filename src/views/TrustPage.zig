@@ -45,10 +45,7 @@ pub fn render(page_view: *TrustPage, ui: *Ui, props: Props) !void {
     const flow = trust.openFlow();
     // A body declares one root, and a dialog is two elements of the top
     // layer, its backdrop and itself, so they stand inside an empty root.
-    // It fills the slot, which covers the window, so that the backdrop
-    // does too (.audit/probes/app-frontend/zui-gaps.md, entry 17), until
-    // zui's lane modal-backdrop lands.
-    const root = ui.open(.{ .width = .fill, .height = .fill });
+    const root = ui.open(.{});
     defer ui.close(root);
     const dialog = ui.openModal(.{
         .id = .named("card"),

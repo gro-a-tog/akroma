@@ -83,15 +83,10 @@ pub fn render(shell: *Shell, ui: *Ui, props: Props) !void {
 /// The modal dialogs over the shell, each mounted in a slot out of flow,
 /// since a dialog stands in the top layer against the window. One declared
 /// later opens over one before it, so a step of trust opens over the
-/// security page and closes back to it.
-///
-/// Each slot covers the window, though the dialog in it needs no room:
-/// zui sizes the backdrop of a modal that a mounted view declares by that
-/// view's space and not by the window
-/// (.audit/probes/app-frontend/zui-gaps.md, entry 17). The slot's inset
-/// and size go once zui's lane modal-backdrop lands.
+/// security page and closes back to it. A slot takes no room: a modal and
+/// its backdrop measure against the window, whichever view declares them.
 fn dialogs(ui: *Ui, model: *Model, state: *State) !void {
-    const slot: zui.style.Box = .{ .position = .absolute, .inset = &.zero, .width = .{ .percent = 1 }, .height = .{ .percent = 1 } };
+    const slot: zui.style.Box = .{ .position = .absolute };
     if (state.viewing) |viewing| {
         const viewed = model.room(viewing.room);
         var box = slot;

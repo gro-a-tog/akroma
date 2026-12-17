@@ -84,11 +84,13 @@
 }
 
 /* The room: its header on the window's glass, and below it one sheet of
-   paper, inset from the glass around it as the reference's editor is. zui
-   clips to rectangles only, so nothing in the sheet paints a background of
-   its own that would square the sheet's corners. */
+   paper, inset from the glass around it as the reference's editor is. The
+   sheet clips what it holds to its rounded corners (css-backgrounds-3
+   §corner-clipping), so the timeline and the composer paint up to its
+   edge. */
 .room-sheet {
   margin: 0 11px 11px;
+  overflow: hidden;
 }
 
 /* With no room open, an empty sheet where the room would be. */
@@ -99,6 +101,10 @@
 .chip.encrypted {
   cursor: default;
   color: var(--success);
+}
+
+.timeline {
+  background-color: var(--paper);
 }
 
 .day-line {
@@ -216,9 +222,10 @@
   font-size: var(--type-caption);
 }
 
-/* The composer, at the foot of the sheet under a line. Its field is paper
-   on paper, so it takes an edge, as a tool on paper does. */
+/* The composer, on paper at the foot of the sheet under a line. Its field
+   is paper on paper, so it takes an edge, as a tool on paper does. */
 .composer {
+  background-color: var(--paper);
   border-top: 1px solid var(--line);
 }
 

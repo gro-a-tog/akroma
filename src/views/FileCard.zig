@@ -81,6 +81,8 @@ fn describeState(card: *const FileCard, ui: *Ui, props: Props) !void {
             const again = look.tool(ui, .named("again"), null, "Try again", .icon_and_name, look.classes.tool);
             if (ui.wasClicked(again)) try cache.retry(card.request(props), ui.invalidator());
         },
+        // Only a picture's bytes go to zui.
+        .handed => unreachable,
     }
 }
 

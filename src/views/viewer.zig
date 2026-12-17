@@ -68,17 +68,15 @@ pub fn render(_: *@This(), ui: *Ui, props: Props) !void {
     defer ui.close(stage);
     const cache = props.model.media;
     const whole: ?Room.Picture = if (image.file) |file| .{ .source = file.source, .width = file.width orelse 0, .height = file.height orelse 0 } else null;
-    const found: pictures.Found = if (whole) |picture| switch (try pictures.find(ui, cache, picture, .whole)) {
-        .source => |source| .{ .source = source },
+    const box: zui.style.Box = .{ .width = .fill, .height = .fill };
+    const thumbnail = image.picture;
+    const drawn = if (whole) |picture| switch (try pictures.image(ui, cache, picture, .whole, box, .{ .fit = .contain })) {
         // The thumbnail stands in while the file comes.
-        .loading => try pictures.find(ui, cache, image.picture, pictures.timeline),
-        .failed => .failed,
-    } else try pictures.find(ui, cache, image.picture, pictures.timeline);
-    switch (found) {
-        .source => |source| {
-            const shown = ui.image(source, .{ .width = .fill, .height = .fill }, .{ .fit = .contain });
-            if (shown == .failed) look.text(ui, "The picture cannot be shown.", comptime &.{ .named("type-secondary"), .named("viewer-note") }, .{});
-        },
+        .loading => try pictures.image(ui, cache, thumbnail, pictures.timeline, box, .{ .fit = .contain }),
+        .shown, .failed => |drawn| drawn,
+    } else try pictures.image(ui, cache, thumbnail, pictures.timeline, box, .{ .fit = .contain });
+    switch (drawn) {
+        .shown => {},
         .loading => look.text(ui, "Loading the picture…", comptime &.{ .named("type-secondary"), .named("viewer-note") }, .{}),
         .failed => look.text(ui, "The picture cannot be shown.", comptime &.{ .named("type-secondary"), .named("viewer-note") }, .{}),
     }

@@ -127,7 +127,7 @@ const Harness = struct {
         for (0..4000) |_| {
             const lookup = try h.cache.get(request, null);
             switch (lookup.state) {
-                .ready, .failed => return lookup,
+                .ready, .handed, .failed => return lookup,
                 .wanted, .fetching => {},
             }
             try h.source.?.serve(&h.model, 0);

@@ -380,12 +380,8 @@ fn picture(ui: *Ui, props: Props, item: *const Room.Item, image: Room.Content.Im
         .classes = comptime &.{.named("picture")},
     });
     const box: zui.style.Box = .{ .width = .{ .fixed = width }, .height = .{ .fixed = height }, .radius = .all(12) };
-    switch (try pictures.find(ui, props.model.media, shown, pictures.timeline)) {
-        .source => |source| switch (ui.image(source, box, .{ .fit = .cover })) {
-            .shown => {},
-            .loading => look.text(ui, "Loading the picture…", look.classes.tertiary, .{}),
-            .failed => look.text(ui, "The picture cannot be shown.", look.classes.tertiary, .{}),
-        },
+    switch (try pictures.image(ui, props.model.media, shown, pictures.timeline, box, .{ .fit = .cover })) {
+        .shown => {},
         .loading => look.text(ui, "Loading the picture…", look.classes.tertiary, .{}),
         .failed => look.text(ui, "The picture cannot be shown.", look.classes.tertiary, .{}),
     }

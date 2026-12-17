@@ -90,5 +90,7 @@ pub fn progress(ui: *Ui, cache: *Cache, attachment: media.Attachment, classes: C
             return false;
         },
         .ready => return true,
+        // Only a picture's bytes go to zui.
+        .handed => unreachable,
     }
 }

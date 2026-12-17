@@ -58,16 +58,13 @@ pub fn avatar(ui: *Ui, cache: ?*Cache, id: zui.Tape.Id, name: []const u8, seed: 
         .classes = tints[tintOf(seed)],
     });
     defer ui.close(node);
-    if (picture) |shown| switch (try pictures.find(ui, cache, shown, pictures.avatar)) {
-        .source => |source| {
-            const box: zui.style.Box = .{ .width = .{ .fixed = size }, .height = .{ .fixed = size }, .radius = .all(size / 2) };
-            switch (ui.image(source, box, .{ .fit = .cover })) {
-                .shown => return,
-                .loading, .failed => {},
-            }
-        },
-        .loading, .failed => {},
-    };
+    if (picture) |shown| {
+        const box: zui.style.Box = .{ .width = .{ .fixed = size }, .height = .{ .fixed = size }, .radius = .all(size / 2) };
+        switch (try pictures.image(ui, cache, shown, pictures.avatar, box, .{ .fit = .cover })) {
+            .shown => return,
+            .loading, .failed => {},
+        }
+    }
     ui.write(initial(name), .{ .size = @round(size * 0.42) });
 }
 

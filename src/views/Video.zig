@@ -73,14 +73,10 @@ fn poster(video: *Video, ui: *Ui, props: Props) !void {
     defer ui.close(frame);
     if (attachment.thumbnail) |thumbnail| {
         const picture: Room.Picture = .{ .bytes = thumbnail.bytes, .source = thumbnail.source, .width = thumbnail.width orelse 0, .height = thumbnail.height orelse 0 };
-        switch (try pictures.find(ui, props.media, picture, pictures.timeline)) {
-            .source => |source| {
-                const behind = ui.open(.{ .position = .absolute, .inset = &.{ .top = .{ .fixed = 0 }, .left = .{ .fixed = 0 } } });
-                defer ui.close(behind);
-                _ = ui.image(source, box, .{ .fit = .cover });
-            },
-            .loading, .failed => {},
-        }
+        const behind = ui.open(.{ .position = .absolute, .inset = &.{ .top = .{ .fixed = 0 }, .left = .{ .fixed = 0 } } });
+        defer ui.close(behind);
+        // The dark box stands in while it comes, or when it cannot show.
+        _ = try pictures.image(ui, props.media, picture, pictures.timeline, box, .{ .fit = .cover });
     }
     {
         // Positioned after the thumbnail, so that it paints over it.

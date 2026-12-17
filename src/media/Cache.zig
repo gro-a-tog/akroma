@@ -10,18 +10,24 @@
 //! into the queue that the fetcher takes from with `next`, newest first, so
 //! that what shows now comes before what a fling scrolled past.
 //!
-//! A picture's bytes stay while the views asked for them lately. The views
-//! hand them to zui under their key (`zui.image.Source.keyed`), and zui
-//! keeps the picture it decoded while a view draws it, and others within
-//! the window's budget. Once the pictures' bytes take more than
-//! `Options.budget`, `trim` forgets those that the views asked for longest
-//! ago, and a view that asks again has them fetched anew, which matrix-sdk
-//! serves from its cache on disk. The bytes of a video or a sound that a
-//! player reads stay until the cache ends (`Want.play`).
+//! A picture's bytes stay until a body hands them to zui under their key
+//! (`zui.image.Source.keyed`), which copies them, and says so with `hand`.
+//! After the frame `trim` lets them go, and the entry is `handed`: a body
+//! names the key alone, and zui shows the picture while it holds it. Once
+//! zui let it go, as it does with a picture no view draws when its budget
+//! is spent, `retry` fetches the bytes anew, which matrix-sdk serves from
+//! its cache on disk.
 //!
-//! The order of the pictures is an intrusive `std.DoublyLinkedList`, as
+//! The bytes of a picture that no body handed over, as one whose view
+//! scrolled away before it came, stay while the views asked for them
+//! lately. Once they take more than `Options.budget`, `trim` forgets those
+//! asked for longest ago, and a view that asks again has them fetched anew.
+//! Their order is an intrusive `std.DoublyLinkedList`, as
 //! std/DoublyLinkedList.zig embeds its node in the element, so that an
 //! asked picture moves to the end in constant time.
+//!
+//! The bytes of a video or a sound that a player reads stay until the cache
+//! ends (`Want.play`).
 //!
 //! The views and the fetcher lock `mutex`. The fetcher waits on `queued` as
 //! the decoding task of zui's `video.Player` waits for room, with an
@@ -55,13 +61,21 @@ is_closed: bool = false,
 kept: std.DoublyLinkedList = .{},
 /// How many bytes the entries of `kept` hold.
 held: usize = 0,
+/// The entries whose bytes a body handed to zui since the last `trim`,
+/// some perhaps twice, as two views show one avatar.
+handed: std.ArrayList(*Entry) = .empty,
 
-/// How many bytes of pictures a cache keeps unless `Options.budget` says.
-pub const default_budget = 8 << 20;
+/// How many bytes of pictures that no body handed over a cache keeps
+/// unless `Options.budget` says: those that came between two frames are a
+/// few thumbnails, and the rest are of views that went before their
+/// picture came.
+pub const default_budget = 2 << 20;
 
 pub const Options = struct {
-    /// How many bytes of the pictures that came, thumbnails and pictures
-    /// whole, `trim` leaves.
+    /// How many bytes of the pictures that came and that no body handed
+    /// over, thumbnails and pictures whole, `trim` leaves. It never forgets
+    /// the one asked for last, which a body may not have handed over yet,
+    /// however large.
     budget: usize = default_budget,
 };
 
@@ -110,6 +124,10 @@ pub const State = enum {
     wanted,
     fetching,
     ready,
+    /// A picture whose bytes a body handed to zui, and that the cache let
+    /// go. zui holds the picture under the entry's key until it lets it go
+    /// too, and then `retry` fetches the bytes anew.
+    handed,
     failed,
 };
 
@@ -124,9 +142,9 @@ pub const Lookup = struct {
     /// How many bytes came, and of how many, while it downloads.
     received: u64 = 0,
     size: ?u64 = null,
-    /// The request's entry, whose `key` names its bytes when a view hands
-    /// them to zui (`zui.image.Source.keyed`). Null for a request that has
-    /// no entry.
+    /// The request's entry, whose `key` names its picture when a view hands
+    /// it to zui (`zui.image.Source.keyed`), and which `hand` takes. Null
+    /// for a request that has no entry.
     entry: ?*Entry = null,
 };
 
@@ -193,6 +211,7 @@ pub fn deinit(cache: *Cache) void {
     }
     cache.entries.deinit(cache.gpa);
     cache.queue.deinit(cache.gpa);
+    cache.handed.deinit(cache.gpa);
     cache.* = undefined;
 }
 
@@ -273,14 +292,18 @@ fn addWaiter(gpa: Allocator, entry: *Entry, waiter: ?Invalidator) Allocator.Erro
 }
 
 /// Asks for `request` again after it failed, as the user asks to try again,
-/// and runs `waiter` once it comes.
+/// or after it was `handed` and zui let the picture go, and runs `waiter`
+/// once it comes.
 pub fn retry(cache: *Cache, request: Request, waiter: ?Invalidator) Allocator.Error!void {
     var buffer: [key_max]u8 = undefined;
     const key = keyOf(&buffer, normalize(request)) orelse return;
     cache.mutex.lockUncancelable(cache.io);
     defer cache.mutex.unlock(cache.io);
     const entry = cache.entries.get(key) orelse return;
-    if (entry.state != .failed) return;
+    switch (entry.state) {
+        .failed, .handed => {},
+        .wanted, .fetching, .ready => return,
+    }
     try cache.queue.ensureUnusedCapacity(cache.gpa, 1);
     try addWaiter(cache.gpa, entry, waiter);
     entry.state = .wanted;
@@ -289,16 +312,34 @@ pub fn retry(cache: *Cache, request: Request, waiter: ?Invalidator) Allocator.Er
     cache.queued.signal(cache.io);
 }
 
-/// Forgets the pictures that the views asked for longest ago, until those
-/// left hold no more than `Options.budget`. A view that asks for one again
-/// has it fetched anew. The window's thread calls it between frames, since
-/// a body hands the bytes that `get` returned to zui before it returns, and
-/// no body holds them after.
+/// Says that a body that renders handed the bytes of `entry`, a picture
+/// that is `ready`, to zui, which copied them, so that `trim` lets them go.
+pub fn hand(cache: *Cache, entry: *Entry) Allocator.Error!void {
+    cache.mutex.lockUncancelable(cache.io);
+    defer cache.mutex.unlock(cache.io);
+    try cache.handed.append(cache.gpa, entry);
+}
+
+/// Lets go of the bytes that bodies handed to zui, and forgets the pictures
+/// no body handed over that the views asked for longest ago, until those
+/// left hold no more than `Options.budget`. A view that asks for one of
+/// those again has it fetched anew. The window's thread calls it between
+/// frames, since a body hands the bytes that `get` returned to zui before
+/// it returns, and no body holds them after.
 pub fn trim(cache: *Cache) void {
     cache.mutex.lockUncancelable(cache.io);
     defer cache.mutex.unlock(cache.io);
+    for (cache.handed.items) |entry| {
+        // An entry handed twice let its bytes go the first time.
+        if (entry.state != .ready) continue;
+        cache.forgetBytes(entry);
+        entry.state = .handed;
+    }
+    cache.handed.clearRetainingCapacity();
     while (cache.held > cache.options.budget) {
-        const node = cache.kept.popFirst() orelse break;
+        const node = cache.kept.first orelse break;
+        if (node == cache.kept.last) break;
+        cache.kept.remove(node);
         const entry: *Entry = @fieldParentPtr("node", node);
         cache.held -= entry.bytes.len;
         // Nothing else holds the entry of a picture that came: the fetcher
@@ -488,6 +529,47 @@ test "the pictures asked for longest ago go past the budget, and come again when
     try testing.expectEqual(6, cache.held);
     try testing.expectEqual(2, cache.entries.count());
     try testing.expectEqualStrings("longer than the budget", (try cache.get(film, null)).bytes);
+}
+
+test "the bytes a body handed to zui go after the frame, and come again once zui let the picture go" {
+    var cache: Cache = .init(testing.allocator, testing.io, .{});
+    defer cache.deinit();
+    var counter: Counter = .{};
+    const avatar: Request = .{ .source = .{ .url = "mxc://example.org/ada" }, .want = .{ .thumbnail = .{ .width = 96, .height = 96, .is_cropped = true } } };
+    _ = try cache.get(avatar, null);
+    cache.finish((try cache.next()).?, .{ .bytes = try testing.allocator.dupe(u8, "picture") });
+
+    // Two views show the avatar, and each hands it over.
+    const lookup = try cache.get(avatar, null);
+    try testing.expectEqualStrings("picture", lookup.bytes);
+    try cache.hand(lookup.entry.?);
+    try cache.hand((try cache.get(avatar, null)).entry.?);
+    cache.trim();
+    try testing.expectEqual(0, cache.held);
+    const handed = try cache.get(avatar, counter.invalidator(1));
+    try testing.expectEqual(State.handed, handed.state);
+    try testing.expectEqualStrings("", handed.bytes);
+    // A view that names the key alone fetches nothing.
+    try testing.expectEqual(0, cache.queue.items.len);
+
+    // zui let the picture go, and the view asks for it again.
+    try cache.retry(avatar, counter.invalidator(1));
+    const again = (try cache.next()).?;
+    try testing.expectEqual(lookup.entry.?, again);
+    cache.finish(again, .{ .bytes = try testing.allocator.dupe(u8, "picture") });
+    try testing.expectEqual(1, counter.wake.len);
+    try testing.expectEqualStrings("picture", (try cache.get(avatar, null)).bytes);
+}
+
+test "a picture larger than the budget stays until a body hands it over" {
+    var cache: Cache = .init(testing.allocator, testing.io, .{ .budget = 4 });
+    defer cache.deinit();
+    const photo: Request = .{ .source = .{ .url = "mxc://example.org/photo" }, .want = .whole };
+    _ = try cache.get(photo, null);
+    cache.finish((try cache.next()).?, .{ .bytes = try testing.allocator.dupe(u8, "a large photo") });
+    // A frame ends before the view that asked renders.
+    cache.trim();
+    try testing.expectEqualStrings("a large photo", (try cache.get(photo, null)).bytes);
 }
 
 test "a video or a sound plays from memory, and one on this machine from its path" {

@@ -43,6 +43,8 @@ test {
     _ = @import("views/RoomList.zig");
     _ = @import("views/Timeline.zig");
     _ = @import("views/Message.zig");
+    _ = @import("views/Sound.zig");
+    _ = @import("views/pictures.zig");
     _ = @import("views/Shell.zig");
     _ = @import("views/TrustPage.zig");
 }

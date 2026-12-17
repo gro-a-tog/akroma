@@ -26,6 +26,9 @@ const RoomList = @import("RoomList.zig");
 const RoomView = @import("RoomView.zig");
 const Members = @import("Members.zig");
 const Viewer = @import("Viewer.zig");
+const TrustPage = @import("TrustPage.zig");
+const security_page = @import("security_page.zig");
+const verification = @import("verification.zig");
 
 /// The room the question to leave asks about, by key.
 leaving: ?Room.Key = null,
@@ -49,6 +52,27 @@ pub fn render(shell: *Shell, ui: *Ui, props: Props) !void {
     // Once the user is signed in, the form's password is zeroed, and a
     // sign-out shows the form empty.
     if (state.password.bytes.items.len != 0) state.forgetPassword();
+
+    // While trust needs the user, its page takes the window, as the
+    // sign-in form does, and then the security page while it is open.
+    if (model.trust.hasPage()) {
+        _ = ui.mount(TrustPage, .{ .model = model, .state = state, .revision = model.trust.revision, .state_revision = state.revision }, .{
+            .id = .named("trust"),
+            .width = .fill,
+            .height = .fill,
+        });
+        return;
+    }
+    if (state.secret.bytes.items.len != 0) state.forgetSecret();
+    if (state.is_security_shown) {
+        _ = ui.mount(security_page, .{ .model = model, .state = state, .revision = model.trust.revision }, .{
+            .id = .named("security"),
+            .width = .fill,
+            .height = .fill,
+        });
+        return;
+    }
+    if (model.trust.incoming()) |f| try verification.banner(ui, model, f);
 
     try shell.takeActions(ui, model, state);
     const shown: ?*Room = if (state.shown) |key| model.room(key) else null;
@@ -113,7 +137,7 @@ fn panes(ui: *Ui, model: *Model, state: *State, shown: ?*Room) !void {
             .inviting = model.inviting,
         }, .{ .id = .index(@backingInt(r.key)), .width = .fill, .height = .fill, .classes = comptime &.{.named("room-pane")} });
         if (state.is_members_shown) {
-            _ = ui.mount(Members, .{ .room = r, .revision = r.revision, .media = model.media }, .{
+            _ = ui.mount(Members, .{ .model = model, .room = r, .revision = r.revision, .trust_revision = model.trust.revision, .media = model.media }, .{
                 .id = .named("members"),
                 .height = .fill,
                 .classes = comptime &.{ .named("members-pane"), .named("glass-utility"), .named("line-start") },
@@ -189,7 +213,8 @@ fn takeActions(shell: *Shell, ui: *Ui, model: *Model, state: *State) !void {
 /// A window of the shell on zui's testing harness, with the demo source
 /// answering on the harness's clock, as `main.zig` lets it answer on the
 /// wall clock. Modelled on the harness test of zui's examples/todo.zig.
-const Proof = struct {
+/// The tests of the trust page take it too.
+pub const Proof = struct {
     harness: zui.testing.Harness,
     model: Model,
     source: Source,
@@ -201,7 +226,7 @@ const Proof = struct {
     const start_ms = 1797429900000;
     const Source = @import("../demo/Source.zig");
 
-    fn init(proof: *Proof, gpa: std.mem.Allocator) !void {
+    pub fn init(proof: *Proof, gpa: std.mem.Allocator) !void {
         proof.* = .{
             .harness = .init(gpa, std.testing.io, .{ .keymap = &keys.keymap }),
             .model = .init(gpa),
@@ -211,13 +236,13 @@ const Proof = struct {
         proof.state.now_ms = start_ms;
     }
 
-    fn open(proof: *Proof) !void {
+    pub fn open(proof: *Proof) !void {
         proof.driver = try proof.harness.openWindow(Shell, .{ .model = &proof.model, .state = &proof.state }, .{ .size = .{ .w = 1120, .h = 740 } });
         try proof.driver.window.setSheet(@import("../sheet.zig").source, null);
         try proof.driver.settle();
     }
 
-    fn deinit(proof: *Proof) void {
+    pub fn deinit(proof: *Proof) void {
         proof.harness.deinit();
         proof.state.deinit();
         proof.source.deinit();
@@ -227,7 +252,7 @@ const Proof = struct {
     /// Lets `ms` pass: the source takes what the views asked, the
     /// window's timers run, the source answers what came due, and the
     /// window draws what changed, as a turn of the loop in `main.zig` does.
-    fn wait(proof: *Proof, ms: i64) !void {
+    pub fn wait(proof: *Proof, ms: i64) !void {
         const seen = proof.model.revision;
         try proof.source.serve(&proof.model, proof.now_ms);
         try proof.harness.advance(.fromMilliseconds(ms));

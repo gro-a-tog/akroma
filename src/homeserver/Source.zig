@@ -37,6 +37,7 @@ const zui = @import("zui");
 const Model = @import("../Model.zig");
 const Room = Model.Room;
 pub const Worker = @import("Worker.zig");
+const trust = @import("trust.zig");
 pub const Accounts = @import("Accounts.zig");
 
 const log = std.log.scoped(.homeserver);
@@ -328,9 +329,13 @@ pub fn serve(source: *Source, model: *Model, now_ms: i64) Allocator.Error!void {
         source.batches.clearRetainingCapacity();
     }
     for (source.batches.items) |batch| {
-        for (batch.updates.items) |update| {
-            try source.followAccount(update);
-            try apply(model, update);
+        for (batch.updates.items) |*update| {
+            try source.followAccount(update.*);
+            switch (update.*) {
+                // The model takes the recovery key from the batch.
+                .trust => |*answer| try trust.apply(model, answer),
+                else => try apply(model, update.*),
+            }
         }
     }
 }
@@ -351,7 +356,7 @@ fn takesTyping(source: *Source, typing: @FieldType(Model.Request, "typing"), now
 /// The id of the room `request` names, or an empty one.
 fn roomIdOf(model: *const Model, request: Model.Request) []const u8 {
     const key = switch (request) {
-        .sign_in, .sign_out, .create => return "",
+        .sign_in, .sign_out, .create, .trust => return "",
         inline else => |named| named.room,
     };
     const r = model.room(key) orelse return "";
@@ -395,6 +400,8 @@ fn apply(model: *Model, update: Worker.Update) Allocator.Error!void {
         },
         .create_failed => |failure| model.refuseCreate(failure),
         .invited => |failure| model.finishInvite(failure),
+        // `serve` hands the answers of trust to `trust.apply`.
+        .trust => unreachable,
         .page => |page| {
             const r = model.roomById(page.room_id) orelse return;
             try applyPage(model, r, page.happenings);
@@ -564,7 +571,7 @@ fn applyPage(model: *Model, r: *Room, happenings: []const Worker.Happening) Allo
 }
 
 /// A copy of `item` whose strings live in the model.
-fn keepItem(model: *Model, r: *const Room, item: Room.Item) Allocator.Error!Room.Item {
+pub fn keepItem(model: *Model, r: *const Room, item: Room.Item) Allocator.Error!Room.Item {
     var kept = item;
     kept.event_id = try model.keep(item.event_id);
     kept.sender = try keepUser(model, r, item.sender);
@@ -1070,6 +1077,14 @@ fn isPartyJoined(_: void, model: *Model) bool {
     return party.membership == .join and model.invites.items.len == 0;
 }
 
+/// Whether the sync after the join brought the line that alice joined,
+/// which comes after the worker's answer to the join itself.
+fn isJoinShown(_: void, model: *Model) bool {
+    const party = model.roomById(party_id) orelse return false;
+    const newest = party.latest() orelse return false;
+    return newest.content == .membership and newest.content.membership.change == .joined;
+}
+
 fn isVaultGone(_: void, model: *Model) bool {
     return model.roomById(vault_id) == null;
 }
@@ -1108,6 +1123,7 @@ test "alice joins an invite, leaves and forgets a room, makes one, and invites b
     try serveUntil(&source, &model, {}, isPartyJoined);
     try testing.expectEqualStrings("join", worldMembership(s, party_id, alice).?);
     // The name a member event gives outlives the worker's batch.
+    try serveUntil(&source, &model, {}, isJoinShown);
     try testing.expectEqualStrings("alice", model.roomById(party_id).?.latest().?.content.membership.name.?);
 
     try model.leave(model.roomById(vault_id).?, .{ .is_forgotten = true });

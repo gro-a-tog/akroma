@@ -1,0 +1,147 @@
+//! The account's security, from the account's menu: whether this device
+//! is verified, whether the account has its cross-signing keys, whether
+//! the key backup is on, the recovery key and a way to make a new one, and
+//! the account's devices with how far each is trusted.
+//!
+//! It takes the window, as the trust page does, and the trust page takes
+//! it over this one while a step or a verification needs the user.
+
+const zui = @import("zui");
+const icons = @import("icons");
+const Ui = zui.Ui;
+const Class = zui.Tape.Class;
+const Model = @import("../Model.zig");
+const Trust = Model.Trust;
+const State = @import("State.zig");
+const look = @import("look.zig");
+const TrustPage = @import("TrustPage.zig");
+
+pub const Props = struct {
+    model: *Model,
+    state: *State,
+    revision: u64,
+};
+
+const wrap: zui.style.Text = .{ .width = .fill, .wrap = .words };
+
+pub fn render(_: *@This(), ui: *Ui, props: Props) !void {
+    const model = props.model;
+    const trust = &model.trust;
+    const page = ui.open(.{ .width = .fill, .height = .fill, .align_main = .center, .align_cross = .center, .padding = .all(24) });
+    defer ui.close(page);
+    const card = ui.open(.{
+        .id = .named("card"),
+        .width = .{ .fixed = 540 },
+        .padding = .all(28),
+        .gap = 16,
+        .classes = comptime &.{ .named("trust-card"), .named("glass") },
+    });
+    defer ui.close(card);
+    {
+        const head = ui.open(.{ .direction = .row, .width = .fill, .align_cross = .center, .gap = 10 });
+        defer ui.close(head);
+        look.text(ui, "Security", look.classes.page_title, .{ .width = .fill });
+        const close = look.tool(ui, .named("close"), icons.x, "Close", .icon, look.classes.tool_icon);
+        if (ui.wasClicked(close) or ui.takeAction(card) == zui.input.actions.dismiss) props.state.showSecurity(false);
+    }
+
+    const security = trust.security orelse {
+        look.text(ui, "Reading your account's keys…", look.classes.secondary, wrap);
+        return;
+    };
+
+    if (!security.has_identity) {
+        section(ui, "Encryption");
+        status(ui, .named("identity"), icons.shield_alert, .warning, "Not set up", "Your account has no keys that prove your devices are yours. Set them up, and a recovery key keeps them for your next device.");
+        TrustPage.failure(ui, trust);
+        const row = TrustPage.actions(ui);
+        const set_up = TrustPage.button(ui, .named("set-up"), if (trust.is_pending) "Setting up…" else "Set up encryption", .droplet, trust.is_pending);
+        ui.close(row);
+        if (set_up) try trust.makeRecoveryKey();
+        return;
+    }
+
+    section(ui, "This device");
+    if (security.is_verified) {
+        status(ui, .named("this-device"), icons.shield_check, .good, "Verified", "This device reads your encrypted messages, and others see that it is yours.");
+    } else {
+        status(ui, .named("this-device"), icons.shield_alert, .warning, "Not verified", "Verify it from another device or with the recovery key, and it reads your messages from before.");
+        const row = TrustPage.actions(ui);
+        const verify = TrustPage.button(ui, .named("verify-this"), "Verify this device", .droplet, false);
+        ui.close(row);
+        if (verify) trust.show(.unverified);
+    }
+
+    section(ui, "Key backup");
+    if (security.has_backup and security.is_backing_up) {
+        status(ui, .named("backup"), icons.shield_check, .good, "On", "The server keeps the keys of your messages, sealed with a key that only your devices and your recovery key open.");
+    } else if (security.has_backup) {
+        status(ui, .named("backup"), icons.shield_check, .good, "On", "This device reads the backup but does not add to it. Your devices that back up add the keys they receive from it.");
+    } else {
+        status(ui, .named("backup"), icons.shield_alert, .warning, "Not on this device", "This device does not hold the key of your backup. Verify it, or make a new recovery key on a device that is verified.");
+    }
+
+    section(ui, "Recovery key");
+    status(ui, .named("storage"), icons.key_round, if (security.has_storage) .good else .warning, if (security.has_storage) "Saved" else "None", if (security.has_storage)
+        "Your recovery key opens your keys on a new device. If you lost it, make a new one; the old one stops working."
+    else
+        "Make a recovery key, and a new device can read your messages without another device.");
+    TrustPage.failure(ui, trust);
+    {
+        const row = TrustPage.actions(ui);
+        const can_make = security.holds_keys and !trust.is_pending;
+        const make = TrustPage.button(ui, .named("new-recovery-key"), if (trust.is_pending) "Making…" else "Make a new recovery key", .tool, !can_make);
+        ui.close(row);
+        if (make) try trust.makeRecoveryKey();
+        if (!security.holds_keys) look.text(ui, "Only a verified device that holds your keys can make one.", look.classes.caption, wrap);
+    }
+
+    section(ui, "Devices");
+    const list = ui.open(.{ .id = .named("devices"), .width = .fill, .gap = 2 });
+    defer ui.close(list);
+    ui.describe(list, .{ .role = .list, .name = "Devices" });
+    for (trust.devices, 0..) |device, i| {
+        const line = ui.open(.{ .id = .index(i), .direction = .row, .width = .fill, .align_cross = .center, .gap = 10, .padding = .symmetric(8, 6), .classes = comptime &.{.named("device")} });
+        defer ui.close(line);
+        ui.icon(icons.smartphone, .{ .size = 16 });
+        look.text(ui, device.id, comptime &.{.named("type-code")}, .{ .width = .fill, .max_lines = 1, .overflow = .ellipsis });
+        if (device.is_this) look.text(ui, "This device", comptime &.{ .named("chip"), .named("role") }, .{});
+        trustMark(ui, device.trust);
+        ui.describe(line, .{ .role = .list_item, .name = device.id });
+    }
+}
+
+const Tone = enum { good, warning };
+
+fn section(ui: *Ui, title: []const u8) void {
+    look.text(ui, title, look.classes.section, .{});
+}
+
+fn status(ui: *Ui, id: zui.Tape.Id, icon: zui.icon.Icon, tone: Tone, name: []const u8, detail: []const u8) void {
+    const row = ui.open(.{ .id = id, .direction = .row, .width = .fill, .gap = 12, .padding = .symmetric(12, 10), .classes = comptime &.{.named("status")} });
+    defer ui.close(row);
+    const mark = ui.open(.{ .classes = switch (tone) {
+        .good => comptime &.{ .named("trust-icon"), .named("verified") },
+        .warning => comptime &.{ .named("trust-icon"), .named("warning") },
+    } });
+    ui.icon(icon, .{ .size = 20 });
+    ui.close(mark);
+    const words = ui.open(.{ .width = .fill, .gap = 2 });
+    look.text(ui, name, look.classes.strong, wrap);
+    look.text(ui, detail, look.classes.caption, wrap);
+    ui.close(words);
+    ui.describe(row, .{ .role = .group, .name = name });
+}
+
+/// The mark of a device's trust: verified, signed by its owner, or not.
+pub fn trustMark(ui: *Ui, trust: Trust.DeviceTrust) void {
+    const classes: []const Class, const icon, const words = switch (trust) {
+        .verified => .{ comptime &.{ .named("trust-mark"), .named("verified") }, icons.shield_check, "Verified" },
+        .cross_signed => .{ comptime &.{.named("trust-mark")}, icons.shield_check, "Signed by its owner" },
+        .unverified => .{ comptime &.{ .named("trust-mark"), .named("warning") }, icons.shield_alert, "Not verified" },
+    };
+    const node = ui.open(.{ .direction = .row, .align_cross = .center, .gap = 4, .classes = classes });
+    defer ui.close(node);
+    ui.icon(icon, .{ .size = 14 });
+    ui.write(words, .{});
+}

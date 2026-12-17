@@ -27,6 +27,8 @@ shown: ?Room.Key = null,
 is_members_shown: bool = false,
 /// Whether the list of keys shows.
 is_keys_shown: bool = false,
+/// Whether the account's security page shows.
+is_security_shown: bool = false,
 /// The sign-in form.
 homeserver: Text = .{},
 user: Text = .{},
@@ -34,6 +36,11 @@ user: Text = .{},
 /// `forgetPassword` zeroes the rest once the user is signed in, and
 /// `deinit` before it frees them.
 password: Text = .{},
+/// The password, recovery key or passphrase that the trust page asks
+/// for, which `forgetSecret` zeroes as soon as the model took its copy,
+/// and whether the recovery step takes a passphrase rather than the key.
+secret: Text = .{},
+is_passphrase: bool = false,
 /// The name of the room the user makes, and whom the user invites.
 room_name: Text = .{},
 invitee: Text = .{},
@@ -98,6 +105,8 @@ pub fn deinit(state: *State) void {
     state.user.deinit(state.gpa);
     state.forgetPassword();
     state.password.deinit(state.gpa);
+    state.forgetSecret();
+    state.secret.deinit(state.gpa);
     state.room_name.deinit(state.gpa);
     state.invitee.deinit(state.gpa);
     state.filter.deinit(state.gpa);
@@ -193,6 +202,19 @@ pub fn forgetPassword(state: *State) void {
     // them, so the zeroing comes after it.
     state.password.clear();
     std.crypto.secureZero(u8, state.password.bytes.allocatedSlice());
+}
+
+/// Zeroes the secret the trust page's field holds and empties the field.
+pub fn forgetSecret(state: *State) void {
+    // As in `forgetPassword`, the zeroing comes after `clear`.
+    state.secret.clear();
+    std.crypto.secureZero(u8, state.secret.bytes.allocatedSlice());
+}
+
+/// Shows the account's security page, or hides it.
+pub fn showSecurity(state: *State, is_shown: bool) void {
+    state.is_security_shown = is_shown;
+    state.touch();
 }
 
 /// Asks the model to sign in with the form's fields.

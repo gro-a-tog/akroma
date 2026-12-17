@@ -410,6 +410,14 @@ pub fn finishSignIn(model: *Model, session: Session) void {
     model.touch();
 }
 
+/// Shows `display_name` for the account, as its profile now gives it. The
+/// string must outlive the model.
+pub fn setDisplayName(model: *Model, display_name: []const u8) void {
+    const session = if (model.session) |*session| session else return;
+    session.display_name = display_name;
+    model.touch();
+}
+
 /// Says why the server refused to sign in, and zeroes the password the
 /// request named.
 pub fn refuseSignIn(model: *Model, failure: SignIn.Failure) void {
@@ -471,7 +479,7 @@ pub const NewRoom = struct {
     avatar: ?Room.Picture = null,
     is_direct: bool = false,
     encryption: ?[]const u8 = null,
-    inviter: ?[]const u8 = null,
+    inviter: ?Room.Member = null,
 };
 
 /// Adds a room the user joined or is invited to, as a sync's `joined` or

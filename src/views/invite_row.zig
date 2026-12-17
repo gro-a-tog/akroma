@@ -19,8 +19,10 @@ pub fn render(_: *@This(), ui: *Ui, props: Props) !void {
         const lines = ui.open(.{ .width = .fill, .gap = 2 });
         defer ui.close(lines);
         look.text(ui, r.name, look.classes.strong, .{ .width = .fill, .overflow = .ellipsis, .max_lines = 1 });
-        const inviter = if (r.inviter) |who| r.displayName(who) else "someone";
-        look.print(ui, "Invited by {s}", .{inviter}, comptime &.{ .named("type-small"), .named("type-secondary") }, .{ .width = .fill, .overflow = .ellipsis, .max_lines = 1 });
+        const inviter = if (r.inviter) |who| who.display_name else "someone";
+        // Two lines, since the buttons leave the name little room and the
+        // inviter is what decides the answer.
+        look.print(ui, "Invited by {s}", .{inviter}, comptime &.{ .named("type-small"), .named("type-secondary") }, .{ .width = .fill, .overflow = .ellipsis, .max_lines = 2 });
     }
     const decline = look.tool(ui, .named("decline"), icons.x, "Decline", .icon, look.classes.tool_icon);
     // An invite declined is forgotten as well, since nothing of it stays

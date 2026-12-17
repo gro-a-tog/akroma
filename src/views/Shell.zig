@@ -367,6 +367,35 @@ test "a click opens the room's menu, whose last item asks before leaving" {
     try std.testing.expectEqual(null, proof.state.shown);
 }
 
+test "the room's menu and its composer offer only what the power levels allow" {
+    var proof: Proof = undefined;
+    try proof.init(std.testing.allocator);
+    defer proof.deinit();
+    try proof.source.signInNow(&proof.model, proof.now_ms);
+    const r = proof.model.roomById("!ines:example.org").?;
+    r.allowed.invite = false;
+    r.allowed.send = false;
+    proof.state.show(r);
+    try proof.open();
+    const w = proof.driver;
+
+    try w.click(.{ .id = .named("room-menu") });
+    try w.expectText("Leave the room…");
+    try w.expectNoText("Invite someone…");
+    try w.expectText("Only some members may send messages here.");
+    try w.key("escape");
+
+    // The levels change, as a sync brings them.
+    r.allowed = .{};
+    r.touch();
+    proof.model.touch();
+    proof.driver.window.invalidate();
+    try proof.driver.settle();
+    try w.expectNoText("Only some members may send messages here.");
+    try w.click(.{ .id = .named("room-menu") });
+    try w.expectText("Invite someone…");
+}
+
 test "Ctrl+K finds a room by its name, and Enter opens it" {
     var proof: Proof = undefined;
     try proof.init(std.testing.allocator);

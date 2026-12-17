@@ -142,6 +142,8 @@ pub const Batch = struct {
 pub const Update = union(enum) {
     signed_in: Model.Session,
     sign_in_failed: Model.SignIn.Failure,
+    /// The account's display name changed, as its profile gives it.
+    profile: struct { display_name: []const u8 },
     signed_out,
     room: RoomUpdate,
     /// The server took the message the model sends as `transaction_id`.
@@ -162,6 +164,10 @@ pub const RoomUpdate = struct {
     membership: Room.Membership,
     state: ?State = null,
     members: ?[]const Room.Member = null,
+    /// Who invited the user, for an invite.
+    inviter: ?Room.Member = null,
+    /// What the account may do, for a room it joined.
+    allowed: ?Room.Allowed = null,
     typing: ?[]const []const u8 = null,
     receipts: ?[]const Receipt = null,
     unread: ?Unread = null,
@@ -454,13 +460,24 @@ fn signIn(w: *Worker, batch: *Batch, homeserver: []const u8, user: []const u8, p
         } });
     };
     const user_id = w.client.user_id.?;
-    const at = std.mem.findScalar(u8, user_id, ':') orelse user_id.len;
+    // A profile that does not come leaves the localpart, which a sync's
+    // join of the account's own may still replace.
+    const display_name = if (w.client.fetchProfile(user_id)) |profile| profile.display_name else |err| name: {
+        log.info("no profile of {s}: {t}", .{ user_id, err });
+        break :name null;
+    };
     try batch.add(.{ .signed_in = .{
         .homeserver = try batch.dupe(w.client.homeserver.?),
         .user_id = try batch.dupe(user_id),
         .device_id = try batch.dupe(w.client.device_id.?),
-        .display_name = try batch.dupe(user_id[@min(1, at)..at]),
+        .display_name = try batch.dupe(display_name orelse localpart(user_id)),
     } });
+}
+
+/// The localpart of `user_id`, which names a user who set no display name.
+fn localpart(user_id: []const u8) []const u8 {
+    const at = std.mem.findScalar(u8, user_id, ':') orelse user_id.len;
+    return user_id[@min(1, at)..at];
 }
 
 /// Leaves the room, or declines its invite, and forgets it when asked.
@@ -622,6 +639,10 @@ fn publishSync(w: *Worker) void {
 
 fn fillSync(w: *Worker, batch: *Batch, changes: *const matrix.Changes) !void {
     if (changes.has_account_data or changes.is_initial) try w.readDirect();
+    if (changes.has_profile) {
+        const own = w.client.profile.profile;
+        try batch.add(.{ .profile = .{ .display_name = try batch.dupe(own.display_name orelse localpart(w.client.user_id.?)) } });
+    }
     for (changes.rooms.items) |change| try batch.add(.{ .room = try w.roomUpdateOf(batch, change) });
 }
 
@@ -641,6 +662,19 @@ fn readDirect(w: *Worker) !void {
     for (by_user.map.values()) |rooms| {
         for (rooms) |id| try w.direct.put(w.gpa, id, {});
     }
+}
+
+/// `user_id` as the model shows them in `r`: by the name of their member
+/// event, else by the name of their profile, which the server is asked
+/// for, else by their id.
+fn memberOf(w: *Worker, batch: *Batch, r: *const matrix.Room, user_id: []const u8) !Room.Member {
+    const kept = try batch.dupe(user_id);
+    if (r.members.get(user_id)) |m| if (m.display_name) |name| return .{ .user_id = kept, .display_name = try batch.dupe(name) };
+    const profile = w.client.fetchProfile(user_id) catch |err| {
+        log.info("no profile of {s}: {t}", .{ user_id, err });
+        return .{ .user_id = kept, .display_name = kept };
+    };
+    return .{ .user_id = kept, .display_name = if (profile.display_name) |name| try batch.dupe(name) else kept };
 }
 
 /// What `change` did to its room, as the model reads it, with its strings
@@ -665,7 +699,10 @@ fn roomUpdateOf(w: *Worker, batch: *Batch, change: matrix.Changes.Change) !RoomU
         .encryption = if (r.encryption) |algorithm| try batch.dupe(algorithm) else null,
         .is_direct = w.direct.contains(r.id),
     };
-    if (is_new or what.members) {
+    // A member's level shows beside their name, so the members are read
+    // again when the levels change.
+    if (is_new or what.members or what.power_levels) {
+        const levels = try w.client.getPowerLevels(r);
         var members: std.ArrayList(Room.Member) = .empty;
         for (r.members.keys(), r.members.values()) |user_id, m| {
             const membership: Room.Membership = switch (m.membership) {
@@ -677,10 +714,27 @@ fn roomUpdateOf(w: *Worker, batch: *Batch, change: matrix.Changes.Change) !RoomU
             try members.append(arena, .{
                 .user_id = kept,
                 .display_name = if (m.display_name) |name| try batch.dupe(name) else kept,
+                // The `PowerLevels.infinite` of a creator in room version
+                // 12 stays above every other level.
+                .power_level = std.math.lossyCast(i32, levels.getUserLevel(user_id)),
                 .membership = membership,
             });
         }
         update.members = members.items;
+    }
+    if (r.membership == .invite and (is_new or what.members)) {
+        if (w.client.getInviter(r)) |inviter| update.inviter = try w.memberOf(batch, r, inviter);
+    }
+    if (r.membership == .join and (is_new or what.power_levels)) {
+        const levels = try w.client.getPowerLevels(r);
+        const me = w.client.user_id.?;
+        update.allowed = .{
+            .invite = levels.allows(me, .invite),
+            .send = levels.allows(me, .{ .send_message = "m.room.message" }),
+            .react = levels.allows(me, .{ .send_message = "m.reaction" }),
+            .redact_own = levels.allows(me, .redact_own),
+            .redact_other = levels.allows(me, .redact_other),
+        };
     }
     if (is_new or what.typing) {
         const typing = try arena.alloc([]const u8, r.typing.items.len);

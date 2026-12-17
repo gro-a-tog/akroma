@@ -273,6 +273,7 @@ fn run(source: *Source, model: *Model, what: What, now_ms: i64) Allocator.Error!
                 .encryption = "m.megolm.v1.aes-sha2",
             });
             try room.members.append(model.arena(), .{ .user_id = content.account.user_id, .display_name = content.account.display_name, .power_level = 100 });
+            room.allowed.redact_other = true;
             room.joined_member_count = 1;
             room.has_more = false;
             room.latest_ts = now_ms;
@@ -326,7 +327,7 @@ fn fill(source: *Source, model: *Model) Allocator.Error!void {
             .avatar = if (spec.avatar) |at| source.landscapes[at] else null,
             .is_direct = spec.is_direct,
             .encryption = if (spec.is_encrypted) "m.megolm.v1.aes-sha2" else null,
-            .inviter = if (spec.inviter) |who| content.people[who].user_id else null,
+            .inviter = if (spec.inviter) |who| .{ .user_id = content.people[who].user_id, .display_name = content.people[who].name, .avatar = source.faces[who] } else null,
         });
         for (spec.members) |who| {
             const person = content.people[who];
@@ -339,6 +340,9 @@ fn fill(source: *Source, model: *Model) Allocator.Error!void {
                 .membership = if (is_account and spec.inviter != null) .invite else .join,
             });
         }
+        // The account's level reaches the default level of deleting the
+        // messages of others when it moderates the room.
+        room.allowed.redact_other = std.mem.findScalar(u8, spec.admins, 0) != null or std.mem.findScalar(u8, spec.moderators, 0) != null;
         room.joined_member_count = @intCast(spec.members.len - @intFromBool(spec.inviter != null));
         room.invited_member_count = @intFromBool(spec.inviter != null);
         for (spec.lines, 0..) |line, i| {

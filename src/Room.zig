@@ -48,8 +48,11 @@ notification_count: u32 = 0,
 highlight_count: u32 = 0,
 /// The others typing now, by user id. The account is never among them.
 typing: std.ArrayList([]const u8) = .empty,
-/// Who invited the user, for an invite.
-inviter: ?[]const u8 = null,
+/// Who invited the user, for an invite, with the name their profile gives,
+/// since the invite's state need not hold their member event.
+inviter: ?Member = null,
+/// What the account may do in the room, as its power levels allow.
+allowed: Allowed = .{},
 /// The messages the app holds, oldest first.
 items: std.ArrayList(Item) = .empty,
 /// How many messages were put in front of the first one since the room
@@ -69,6 +72,23 @@ revision: u64 = 0,
 next_serial: u64 = 0,
 
 pub const Membership = enum(u8) { join, invite, leave };
+
+/// What the account may do in a room, as matrix-sdk's
+/// `PowerLevels.allows` answers for each action. A field is named by its
+/// action, as `std.Io.Dir.OpenOptions` names `iterate`. The defaults are
+/// what the specification's default levels allow a member at level 0.
+pub const Allowed = struct {
+    /// Inviting someone.
+    invite: bool = true,
+    /// Sending a message (`m.room.message`).
+    send: bool = true,
+    /// Reacting to a message (`m.reaction`).
+    react: bool = true,
+    /// Deleting the account's own messages.
+    redact_own: bool = true,
+    /// Deleting the messages of others.
+    redact_other: bool = false,
+};
 
 /// One member: who it is and how far it may act, from `m.room.member` and
 /// `m.room.power_levels`.

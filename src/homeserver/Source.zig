@@ -135,6 +135,7 @@ fn apply(model: *Model, update: Worker.Update) Allocator.Error!void {
             .display_name = try model.keep(session.display_name),
         }),
         .sign_in_failed => |failure| model.refuseSignIn(failure),
+        .profile => |profile| model.setDisplayName(try model.keep(profile.display_name)),
         .signed_out => model.finishSignOut(),
         .room => |room_update| try applyRoom(model, room_update),
         .sent => |sent| {
@@ -190,12 +191,7 @@ fn applyRoom(model: *Model, update: Worker.RoomUpdate) Allocator.Error!void {
         var joined: u32 = 0;
         var invited: u32 = 0;
         for (members) |m| {
-            const user_id = try model.keep(m.user_id);
-            r.members.appendAssumeCapacity(.{
-                .user_id = user_id,
-                .display_name = if (std.mem.eql(u8, m.display_name, m.user_id)) user_id else try model.keep(m.display_name),
-                .membership = m.membership,
-            });
+            r.members.appendAssumeCapacity(try keepMember(model, m));
             switch (m.membership) {
                 .join => joined += 1,
                 .invite => invited += 1,
@@ -205,6 +201,8 @@ fn applyRoom(model: *Model, update: Worker.RoomUpdate) Allocator.Error!void {
         r.joined_member_count = joined;
         r.invited_member_count = invited;
     }
+    if (update.inviter) |inviter| r.inviter = try keepMember(model, inviter);
+    if (update.allowed) |allowed| r.allowed = allowed;
     if (update.is_reset) r.reset();
     for (update.happenings) |happening| try applyHappening(model, r, happening, .append);
     if (update.typing) |typing| {
@@ -226,6 +224,14 @@ fn applyRoom(model: *Model, update: Worker.RoomUpdate) Allocator.Error!void {
     r.touch();
     if (r.membership == .join) model.sortRooms(r);
     model.touch();
+}
+
+/// The model's copy of `m`, whose name is its id when it has no other.
+fn keepMember(model: *Model, m: Room.Member) Allocator.Error!Room.Member {
+    var kept = m;
+    kept.user_id = try model.keep(m.user_id);
+    kept.display_name = if (std.mem.eql(u8, m.display_name, m.user_id)) kept.user_id else try model.keep(m.display_name);
+    return kept;
 }
 
 /// `old` when it reads as `new`, else a copy of `new`.
@@ -355,6 +361,19 @@ const Server = struct {
         defer s.hs.unlock();
         _ = try world.say(world.findRoom(room_id).?, sender, body);
     }
+
+    fn setProfile(s: *Server, user_id: []const u8, display_name: []const u8) !void {
+        const world = s.hs.lock();
+        defer s.hs.unlock();
+        try world.setProfile(user_id, display_name, null);
+    }
+
+    /// Sends the state event of `event_type` with an empty state key.
+    fn setState(s: *Server, room_id: []const u8, sender: []const u8, event_type: []const u8, content: []const u8) !void {
+        const world = s.hs.lock();
+        defer s.hs.unlock();
+        _ = try world.addEvent(world.findRoom(room_id).?, .{ .type = event_type, .sender = sender, .state_key = "", .content = content });
+    }
 };
 
 /// Serves `model` until `isDone` says so, or fails after ten seconds.
@@ -402,6 +421,67 @@ test "alice signs in, and the first sync fills her rooms" {
     try testing.expectEqualStrings("@bob:fake.local", garden.latest().?.readers.items[0]);
     try testing.expect(model.roomById(chat_id).?.is_direct);
     try testing.expect(model.roomById("!vault:fake.local").?.encryption != null);
+}
+
+fn isRenamed(name: []const u8, model: *Model) bool {
+    return std.mem.eql(u8, model.session.?.display_name, name);
+}
+
+test "an invite names who sent it by their profile, and alice's name follows hers" {
+    const s = try Server.start();
+    defer s.stop();
+    try s.setProfile("@carol:fake.local", "Carol Singer");
+    try s.setProfile("@alice:fake.local", "Alice Liddell");
+    var model: Model = .init(testing.allocator);
+    defer model.deinit();
+    var source: Source = try .init(testing.allocator, testing.io, .{ .timeout_ms = 60_000 });
+    defer source.deinit();
+
+    try signInAlice(&source, &model, s);
+    try testing.expectEqualStrings("Alice Liddell", model.session.?.display_name);
+    // The invite's state holds alice's member event and not carol's, so
+    // carol's name comes from her profile.
+    const party = model.invites.items[0];
+    try testing.expectEqualStrings("@carol:fake.local", party.inviter.?.user_id);
+    try testing.expectEqualStrings("Carol Singer", party.inviter.?.display_name);
+
+    // A change of the profile comes as a join in each of alice's rooms.
+    try s.setProfile("@alice:fake.local", "Alice");
+    try serveUntil(&source, &model, @as([]const u8, "Alice"), isRenamed);
+    try testing.expectEqualStrings("Alice", model.roomById(garden_id).?.displayName("@alice:fake.local"));
+}
+
+fn isDemoted(r: *Room, _: *Model) bool {
+    return !r.allowed.invite;
+}
+
+test "the garden's power levels say what alice may do, and who leads it" {
+    const s = try Server.start();
+    defer s.stop();
+    var model: Model = .init(testing.allocator);
+    defer model.deinit();
+    var source: Source = try .init(testing.allocator, testing.io, .{ .timeout_ms = 60_000 });
+    defer source.deinit();
+
+    try signInAlice(&source, &model, s);
+    // Alice made the garden, and its levels give her 100.
+    const garden = model.roomById(garden_id).?;
+    try testing.expect(garden.allowed.invite and garden.allowed.redact_other);
+    try testing.expectEqualStrings("Admin", garden.member("@alice:fake.local").?.role().?);
+    try testing.expectEqual(null, garden.member("@bob:fake.local").?.role());
+
+    // Alice hands the garden to bob, and inviting now needs 50, and
+    // reacting 10.
+    try s.setState(garden_id, "@alice:fake.local", "m.room.power_levels",
+        \\{"users":{"@bob:fake.local":100,"@carol:fake.local":50},"invite":50,"events":{"m.reaction":10}}
+    );
+    try serveUntil(&source, &model, garden, isDemoted);
+    try testing.expect(!garden.allowed.redact_other);
+    try testing.expect(!garden.allowed.react);
+    try testing.expect(garden.allowed.send and garden.allowed.redact_own);
+    try testing.expectEqual(null, garden.member("@alice:fake.local").?.role());
+    try testing.expectEqualStrings("Admin", garden.member("@bob:fake.local").?.role().?);
+    try testing.expectEqualStrings("Moderator", garden.member("@carol:fake.local").?.role().?);
 }
 
 fn isRefused(_: void, model: *Model) bool {

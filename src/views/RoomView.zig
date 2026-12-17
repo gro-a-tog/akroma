@@ -80,15 +80,24 @@ pub fn render(view: *RoomView, ui: *Ui, props: Props) !void {
         ui.describe(typing, .{ .role = .status });
     }
 
-    _ = ui.mount(Composer, .{
-        .model = model,
-        .state = state,
-        .room = r,
-        .name = r.name,
-        .reply_to = props.reply_to,
-        .editing = props.editing,
-        .wants_focus = props.wants_focus,
-    }, .{ .id = .named("composer"), .width = .fill });
+    if (r.allowed.send) {
+        _ = ui.mount(Composer, .{
+            .model = model,
+            .state = state,
+            .room = r,
+            .name = r.name,
+            .reply_to = props.reply_to,
+            .editing = props.editing,
+            .wants_focus = props.wants_focus,
+        }, .{ .id = .named("composer"), .width = .fill });
+    } else {
+        // The room's power levels keep the account from sending, so the
+        // composer gives way to a line that says so.
+        const note = ui.open(.{ .id = .named("read-only"), .width = .fill, .padding = .symmetric(20, 14), .classes = comptime &.{ .named("composer"), .named("type-small"), .named("type-secondary") } });
+        defer ui.close(note);
+        ui.write("Only some members may send messages here.", .{ .width = .fill });
+        ui.describe(note, .{ .role = .status });
+    }
 
     const is_read = r.notification_count == 0 and r.highlight_count == 0;
     if (!is_read) ui.runAfter(.named("read"), .fromMilliseconds(read_after_ms));
@@ -158,7 +167,8 @@ fn header(view: *RoomView, ui: *Ui, props: Props) !void {
         ui.dispatchAction(keys.actions.toggle_members);
         is_done = true;
     }
-    if (RoomList.menuItem(ui, .named("invite"), icons.user_plus, "Invite someone…", false)) {
+    // The room's power levels may keep the account from inviting.
+    if (r.allowed.invite and RoomList.menuItem(ui, .named("invite"), icons.user_plus, "Invite someone…", false)) {
         view.is_invite_open = true;
         view.is_invite_sent = false;
         props.model.clearFailure(&props.model.inviting);
@@ -184,6 +194,7 @@ fn inviteForm(view: *RoomView, ui: *Ui, props: Props, tool: zui.Tape.Node) !void
         view.is_invite_sent = false;
         state.invitee.clear();
     }
+    if (!props.room.allowed.invite) view.is_invite_open = false;
     if (!view.is_invite_open) return;
     const form = popover_form.render(ui, &state.invitee, state.gpa, .{
         .id = .named("invite-form"),

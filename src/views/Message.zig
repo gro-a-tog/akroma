@@ -189,7 +189,7 @@ fn menu(message: *Message, ui: *Ui, props: Props, item: *const Room.Item, anchor
     const is_sent = item.send_state == .remote;
     const body = item.body();
 
-    if (is_sent and item.content != .redacted) {
+    if (is_sent and item.content != .redacted and r.allowed.react) {
         const row = ui.open(.{ .direction = .row, .width = .fill, .gap = 2, .padding = .symmetric(2, 4), .align_main = .space_between });
         defer ui.close(row);
         for (quick_reactions, 0..) |key, i| {
@@ -204,11 +204,14 @@ fn menu(message: *Message, ui: *Ui, props: Props, item: *const Room.Item, anchor
             }
         }
     }
-    if (is_sent and item.isMessage() and RoomList.menuItem(ui, .named("reply"), icons.reply, "Reply", false)) {
+    // A reply and an edit are messages, which the room's power levels may
+    // keep the account from sending.
+    const is_sending_allowed = is_sent and r.allowed.send;
+    if (is_sending_allowed and item.isMessage() and RoomList.menuItem(ui, .named("reply"), icons.reply, "Reply", false)) {
         props.state.replyTo(item.event_id);
         is_done = true;
     }
-    if (is_sent and is_own and body != null and item.content != .image and RoomList.menuItem(ui, .named("edit"), icons.pencil, "Edit", false)) {
+    if (is_sending_allowed and is_own and body != null and item.content != .image and RoomList.menuItem(ui, .named("edit"), icons.pencil, "Edit", false)) {
         try props.state.startEdit(item.event_id, body.?);
         is_done = true;
     }
@@ -216,7 +219,9 @@ fn menu(message: *Message, ui: *Ui, props: Props, item: *const Room.Item, anchor
         ui.copy(.clipboard, text);
         is_done = true;
     };
-    if (is_sent and is_own and item.isMessage()) {
+    // The room's power levels say whose messages the account may delete.
+    const is_deletable = if (is_own) r.allowed.redact_own else r.allowed.redact_other;
+    if (is_sent and is_deletable and item.isMessage()) {
         ui.close(ui.open(.{ .width = .fill, .classes = comptime &.{.named("menu-separator")} }));
         if (RoomList.menuItem(ui, .named("delete"), icons.trash_2, "Delete…", true)) {
             ui.chooseAnswer(.named("delete"), .{
@@ -340,7 +345,10 @@ fn reactions(ui: *Ui, props: Props, item: *const Room.Item) !void {
     defer ui.close(row);
     for (item.reactions.items, 0..) |reaction, i| {
         const is_on = props.room.hasReaction(props.index, reaction.key, props.user_id);
-        const chip = ui.open(.{ .id = .index(i), .clickable = true, .focusable = true, .classes = if (is_on) comptime &.{ .named("chip"), .named("on"), .named("reaction") } else comptime &.{ .named("chip"), .named("reaction") } });
+        // Giving a reaction sends one, and taking it back deletes it, as the
+        // room's power levels allow.
+        const is_allowed = if (is_on) props.room.allowed.redact_own else props.room.allowed.react;
+        const chip = ui.open(.{ .id = .index(i), .clickable = is_allowed, .focusable = is_allowed, .classes = if (is_on) comptime &.{ .named("chip"), .named("on"), .named("reaction") } else comptime &.{ .named("chip"), .named("reaction") } });
         ui.write(reaction.key, .{ .size = 15 });
         ui.print("{d}", .{reaction.senders.items.len}, .{});
         var buffer: [96]u8 = undefined;

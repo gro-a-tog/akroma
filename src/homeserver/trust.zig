@@ -467,7 +467,7 @@ fn addDecrypted(w: *Worker, batch: *Batch, r: *const matrix.Room) !void {
 /// Reads where the account stands, and tells the model, with its devices.
 fn addSecurity(w: *Worker, batch: *Batch) !Trust.Security {
     const security = try securityOf(w);
-    const devices = try devicesOf(w, batch);
+    const devices = try devicesOf(w, batch, security);
     try add(batch, .{ .security = .{ .security = security, .devices = devices } });
     w.trust_state.security = security;
     return security;
@@ -504,8 +504,9 @@ fn securityOf(w: *Worker) !Trust.Security {
 }
 
 /// The account's devices, this one first, with their strings in the
-/// batch.
-fn devicesOf(w: *Worker, batch: *Batch) ![]const Trust.Device {
+/// batch. This one is as verified as `security` says, since matrix-sdk's
+/// `deviceTrust` calls this device verified whatever signed it.
+fn devicesOf(w: *Worker, batch: *Batch, security: Trust.Security) ![]const Trust.Device {
     const c = &w.client;
     const me = c.user_id orelse return &.{};
     const this = c.device_id orelse return &.{};
@@ -523,7 +524,8 @@ fn devicesOf(w: *Worker, batch: *Batch) ![]const Trust.Device {
     var visitor: Visitor = .{ .arena = arena };
     try c.loadDevices(me, &visitor);
     var devices: std.ArrayList(Trust.Device) = .empty;
-    try devices.append(arena, .{ .id = try batch.dupe(this), .trust = deviceTrustOf(w, me, this), .is_this = true });
+    const this_trust: Trust.DeviceTrust = if (security.is_verified) .verified else .unverified;
+    try devices.append(arena, .{ .id = try batch.dupe(this), .trust = this_trust, .is_this = true });
     // The trust of a device reads the store, so it waits until the
     // statement that lists them is done.
     for (visitor.ids.items) |id| {
@@ -912,6 +914,9 @@ test "two devices of alice verify each other by emoji, and the new one reads the
     try second.open();
     defer second.close();
     try signIn(&second, s, isUnverifiedAsked);
+    // The new device's list marks it as its status does, not verified.
+    try testing.expect(second.model.trust.devices[0].is_this);
+    try testing.expectEqual(Trust.DeviceTrust.unverified, second.model.trust.devices[0].trust);
     try second.model.trust.verifyThisDevice();
     try serveUntil(&.{ &first, &second }, &second, struct {
         fn f(d: *Device) bool {
@@ -929,6 +934,7 @@ test "two devices of alice verify each other by emoji, and the new one reads the
     // The new device takes the keys from the first, and the backup.
     try serveUntil(&.{ &first, &second }, &second, isVerifiedWithBackup);
     try testing.expect(second.model.trust.security.?.holds_keys);
+    try testing.expectEqual(Trust.DeviceTrust.verified, second.model.trust.devices[0].trust);
     // Both show the other verified.
     try serveUntil(&.{ &first, &second }, &first, struct {
         fn f(d: *Device) bool {

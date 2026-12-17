@@ -23,7 +23,9 @@ pub fn render(_: *@This(), ui: *Ui, props: Props) !void {
         look.print(ui, "Invited by {s}", .{inviter}, comptime &.{ .named("type-small"), .named("type-secondary") }, .{ .width = .fill, .overflow = .ellipsis, .max_lines = 1 });
     }
     const decline = look.tool(ui, .named("decline"), icons.x, "Decline", .icon, look.classes.tool_icon);
-    if (ui.wasClicked(decline)) try props.model.leave(r);
+    // An invite declined is forgotten as well, since nothing of it stays
+    // to come back to.
+    if (ui.wasClicked(decline)) try props.model.leave(r, .{ .is_forgotten = true });
     const accept = look.tool(ui, .named("accept"), icons.check, "Join", .icon_and_name, comptime &.{ .named("droplet"), .named("small") });
     if (ui.wasClicked(accept)) try props.model.join(r);
 }

@@ -33,6 +33,13 @@ sign_in: SignIn = .{},
 /// model can zero it and free it as soon as the source answers.
 password: ?[]u8 = null,
 session: ?Session = null,
+/// The form that makes a room, and the one that invites someone, while
+/// the source answers them.
+creating: Form = .{},
+inviting: Form = .{},
+/// The room the source made at the user's word, which the shell shows
+/// once and takes with `takeCreated`.
+created: ?Room.Key = null,
 /// Every room the user is in or is invited to, in the order they came.
 /// The model owns each.
 rooms: std.ArrayList(*Room) = .empty,
@@ -89,6 +96,35 @@ pub const SignIn = struct {
     };
 };
 
+/// The state of a small form that asks the source for one thing at a
+/// time, as `SignIn` is the sign-in form's.
+pub const Form = struct {
+    is_pending: bool = false,
+    failure: ?Failure = null,
+
+    pub const Failure = enum {
+        /// What the user wrote is no user id.
+        invalid_user,
+        /// The homeserver refused, as `M_FORBIDDEN`.
+        refused,
+        /// The homeserver knows no such user, as `M_NOT_FOUND`.
+        not_found,
+        /// The homeserver failed, asked the client to wait, or did not
+        /// answer.
+        unavailable,
+
+        /// What the form says under its field.
+        pub fn message(failure: Failure) []const u8 {
+            return switch (failure) {
+                .invalid_user => "Write the address as @name:example.org.",
+                .refused => "The homeserver refused.",
+                .not_found => "The homeserver knows no such user.",
+                .unavailable => "The homeserver cannot do this now. Try again later.",
+            };
+        }
+    };
+};
+
 /// What a view asked of the source. Each names a room by its key, which
 /// outlives any reordering, and a message by its event id.
 pub const Request = union(enum) {
@@ -109,13 +145,17 @@ pub const Request = union(enum) {
     paginate: struct { room: Room.Key },
     /// `Client.sendReadReceipt`
     read: struct { room: Room.Key, event_id: []const u8 },
-    /// The typing notice, `PUT /rooms/{id}/typing/{user}`, which matrix-sdk
-    /// lacks.
+    /// `Client.setTyping`, which the views ask on each change of a draft
+    /// and the source asks no more often than the server needs.
     typing: struct { room: Room.Key, is_typing: bool },
-    /// `POST /rooms/{id}/leave`, which matrix-sdk lacks.
-    leave: struct { room: Room.Key },
-    /// `POST /join/{id}`, which matrix-sdk lacks.
+    /// `Client.leave`, and `Client.forget` when `is_forgotten`.
+    leave: struct { room: Room.Key, is_forgotten: bool },
+    /// `Client.join`, which accepts the invite to the room.
     join: struct { room: Room.Key },
+    /// `Client.invite`
+    invite: struct { room: Room.Key, user_id: []const u8 },
+    /// `Client.createRoom` of a private room, which matrix-sdk encrypts.
+    create: struct { name: []const u8 },
 };
 
 pub fn init(gpa: Allocator) Model {
@@ -270,19 +310,74 @@ fn hasRead(r: *const Room, item: *const Room.Item, user_id: []const u8) bool {
     return false;
 }
 
-/// Says whether the user is typing in `r`.
+/// Says whether the user is typing in `r`, which a view says again on
+/// each change of the draft.
 pub fn setTyping(model: *Model, r: *Room, is_typing: bool) Allocator.Error!void {
     try model.queue(.{ .typing = .{ .room = r.key, .is_typing = is_typing } });
 }
 
-/// Asks to leave `r`. The room goes when the source says the user left.
-pub fn leave(model: *Model, r: *Room) Allocator.Error!void {
-    try model.queue(.{ .leave = .{ .room = r.key } });
+pub const LeaveOptions = struct {
+    /// Whether the server forgets the room for the user as well, as
+    /// `Client.forget` does: no sync names it again, and its history is
+    /// out of the user's reach.
+    is_forgotten: bool = false,
+};
+
+/// Asks to leave `r`, or to decline the invite to it. The room goes when
+/// the source says the user left.
+pub fn leave(model: *Model, r: *Room, options: LeaveOptions) Allocator.Error!void {
+    try model.queue(.{ .leave = .{ .room = r.key, .is_forgotten = options.is_forgotten } });
 }
 
 /// Accepts the invite to `r`.
 pub fn join(model: *Model, r: *Room) Allocator.Error!void {
     try model.queue(.{ .join = .{ .room = r.key } });
+}
+
+/// Asks the source to invite `user_id` to `r`. An address that is no user
+/// id fails at once, and an invite that waits for its answer takes no
+/// other.
+pub fn invite(model: *Model, r: *Room, user_id: []const u8) Allocator.Error!void {
+    if (model.inviting.is_pending) return;
+    model.touch();
+    const address = std.mem.trim(u8, user_id, " ");
+    if (!isUserId(address)) {
+        model.inviting.failure = .invalid_user;
+        return;
+    }
+    try model.queue(.{ .invite = .{ .room = r.key, .user_id = try model.keep(address) } });
+    model.inviting = .{ .is_pending = true };
+}
+
+/// Whether `address` reads as a user id, `@localpart:server`.
+fn isUserId(address: []const u8) bool {
+    const local = std.mem.cutPrefix(u8, address, "@") orelse return false;
+    const colon = std.mem.findScalar(u8, local, ':') orelse return false;
+    return colon != 0 and colon + 1 != local.len;
+}
+
+/// Asks the source to make a room named `name`, which the user joins. A
+/// name of spaces asks nothing.
+pub fn createRoom(model: *Model, name: []const u8) Allocator.Error!void {
+    if (model.creating.is_pending) return;
+    const trimmed = std.mem.trim(u8, name, " ");
+    if (trimmed.len == 0) return;
+    model.touch();
+    try model.queue(.{ .create = .{ .name = try model.keep(trimmed) } });
+    model.creating = .{ .is_pending = true };
+}
+
+/// Forgets why `form` failed, as when the user edits or closes it.
+pub fn clearFailure(model: *Model, form: *Form) void {
+    if (form.failure == null) return;
+    form.failure = null;
+    model.touch();
+}
+
+/// The room the source made since the last call, which the shell shows.
+pub fn takeCreated(model: *Model) ?Room.Key {
+    defer model.created = null;
+    return model.created;
 }
 
 /// Asks to sign out.
@@ -333,6 +428,25 @@ fn forgetPassword(model: *Model) void {
     model.password = null;
 }
 
+/// Says that the invite was sent, or why not.
+pub fn finishInvite(model: *Model, failure: ?Form.Failure) void {
+    model.inviting = .{ .failure = failure };
+    model.touch();
+}
+
+/// Says that the source made `r` at the user's word.
+pub fn finishCreate(model: *Model, r: *Room) void {
+    model.creating = .{};
+    model.created = r.key;
+    model.touch();
+}
+
+/// Says why the source could not make the room.
+pub fn refuseCreate(model: *Model, failure: Form.Failure) void {
+    model.creating = .{ .failure = failure };
+    model.touch();
+}
+
 /// Forgets the session and every room, as `Client.logout` does.
 pub fn finishSignOut(model: *Model) void {
     for (model.rooms.items) |r| model.gpa.destroy(r);
@@ -341,6 +455,9 @@ pub fn finishSignOut(model: *Model) void {
     model.invites.clearRetainingCapacity();
     model.ids.clearRetainingCapacity();
     model.session = null;
+    model.creating = .{};
+    model.inviting = .{};
+    model.created = null;
     model.touch();
 }
 
@@ -515,6 +632,42 @@ test "the password of a sign-in is forgotten once the source answers" {
     try testing.expectEqualStrings("better", model.password.?);
     model.finishSignIn(.{ .homeserver = "https://example.org", .user_id = "@me:example.org", .device_id = "D", .display_name = "Me" });
     try testing.expectEqual(null, model.password);
+}
+
+test "an invite of an address that is no user id fails at once, and one waits for its answer" {
+    var model: Model = .init(testing.allocator);
+    defer model.deinit();
+    const r = try model.addRoom(.{ .id = "!a:example.org", .name = "A" });
+    for ([_][]const u8{ "bob", "@bob", "@:example.org", "@bob:", "bob:example.org" }) |address| {
+        try model.invite(r, address);
+        try testing.expectEqual(Form.Failure.invalid_user, model.inviting.failure.?);
+    }
+    try testing.expectEqual(0, model.requests.items.len);
+
+    try model.invite(r, " @bob:example.org ");
+    try testing.expect(model.inviting.is_pending);
+    try testing.expectEqual(null, model.inviting.failure);
+    try model.invite(r, "@carol:example.org");
+    try testing.expectEqual(1, model.requests.items.len);
+    try testing.expectEqualStrings("@bob:example.org", model.requests.items[0].invite.user_id);
+    model.finishInvite(.not_found);
+    try testing.expect(!model.inviting.is_pending);
+    try testing.expectEqual(Form.Failure.not_found, model.inviting.failure.?);
+}
+
+test "a room made at the user's word is shown once" {
+    var model: Model = .init(testing.allocator);
+    defer model.deinit();
+    try model.createRoom("   ");
+    try testing.expectEqual(0, model.requests.items.len);
+    try model.createRoom(" Picnic ");
+    try testing.expect(model.creating.is_pending);
+    try testing.expectEqualStrings("Picnic", model.requests.items[0].create.name);
+    const r = try model.addRoom(.{ .id = "!picnic:example.org", .name = "Picnic" });
+    model.finishCreate(r);
+    try testing.expect(!model.creating.is_pending);
+    try testing.expectEqual(r.key, model.takeCreated().?);
+    try testing.expectEqual(null, model.takeCreated());
 }
 
 test "an empty field fails the sign-in at once, and asks nothing" {

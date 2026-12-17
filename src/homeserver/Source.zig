@@ -37,6 +37,14 @@ task: Io.Future(void),
 requests: std.ArrayList(Model.Request) = .empty,
 jobs: std.ArrayList(Worker.Job) = .empty,
 batches: std.ArrayList(*Worker.Batch) = .empty,
+/// The typing notice the worker was handed last, and when, so that each
+/// change of a draft does not cancel the sync.
+typing: ?Typing = null,
+
+const Typing = struct {
+    request: @FieldType(Model.Request, "typing"),
+    at_ms: i64,
+};
 
 pub const Options = Worker.Options;
 
@@ -76,11 +84,11 @@ pub fn nextDue(source: *const Source, model: *const Model) ?i64 {
 /// Hands the worker what the views asked, and writes what it answered into
 /// the model.
 pub fn serve(source: *Source, model: *Model, now_ms: i64) Allocator.Error!void {
-    _ = now_ms;
     try model.takeRequests(&source.requests);
     if (source.requests.items.len != 0) {
         source.jobs.clearRetainingCapacity();
         for (source.requests.items) |request| {
+            if (request == .typing and !source.takesTyping(request.typing, now_ms)) continue;
             try source.jobs.append(source.gpa, .{ .request = request, .room_id = roomIdOf(model, request) });
         }
         try source.worker.hand(source.jobs.items);
@@ -95,10 +103,23 @@ pub fn serve(source: *Source, model: *Model, now_ms: i64) Allocator.Error!void {
     }
 }
 
+/// Whether the worker must hear of `typing`: the user started or stopped,
+/// moved to another room, or typed on for as long as the server's notice
+/// stands before it is renewed. `Client.setTyping` sends nothing for any
+/// other, which would cancel the sync for nothing.
+fn takesTyping(source: *Source, typing: @FieldType(Model.Request, "typing"), now_ms: i64) bool {
+    if (source.typing) |last| {
+        const is_same = last.request.room == typing.room and last.request.is_typing == typing.is_typing;
+        if (is_same and (!typing.is_typing or now_ms - last.at_ms < Worker.typing_renew_ms)) return false;
+    } else if (!typing.is_typing) return false;
+    source.typing = .{ .request = typing, .at_ms = now_ms };
+    return true;
+}
+
 /// The id of the room `request` names, or an empty one.
 fn roomIdOf(model: *const Model, request: Model.Request) []const u8 {
     const key = switch (request) {
-        .sign_in, .sign_out => return "",
+        .sign_in, .sign_out, .create => return "",
         inline else => |named| named.room,
     };
     const r = model.room(key) orelse return "";
@@ -124,6 +145,12 @@ fn apply(model: *Model, update: Worker.Update) Allocator.Error!void {
             const r = model.roomById(failed.room_id) orelse return;
             model.failSent(r, failed.transaction_id);
         },
+        .created => |room_update| {
+            try applyRoom(model, room_update);
+            if (model.roomById(room_update.id)) |r| model.finishCreate(r);
+        },
+        .create_failed => |failure| model.refuseCreate(failure),
+        .invited => |failure| model.finishInvite(failure),
         .page => |page| {
             const r = model.roomById(page.room_id) orelse return;
             try applyPage(model, r, page.happenings);
@@ -181,9 +208,15 @@ fn applyRoom(model: *Model, update: Worker.RoomUpdate) Allocator.Error!void {
     if (update.is_reset) r.reset();
     for (update.happenings) |happening| try applyHappening(model, r, happening, .append);
     if (update.typing) |typing| {
+        // The server sends the account's own notice back, and the account
+        // need not be told that it types.
+        const own: []const u8 = if (model.session) |session| session.user_id else "";
         var kept: std.ArrayList([]const u8) = .empty;
         defer kept.deinit(model.gpa);
-        for (typing) |user_id| try kept.append(model.gpa, try keepUser(model, r, user_id));
+        for (typing) |user_id| {
+            if (std.mem.eql(u8, user_id, own)) continue;
+            try kept.append(model.gpa, try keepUser(model, r, user_id));
+        }
         try r.setTyping(arena, kept.items);
     }
     if (update.receipts) |receipts| {
@@ -543,4 +576,135 @@ test "a reaction goes to the server and back, and so does its redaction" {
         _ = try world.redact(world.findRoom(garden_id).?, bob_reaction, "@bob:fake.local", null, null, null);
     }
     try serveUntil(&source, &model, bob, hasBobTakenBack);
+}
+
+test "a typing notice goes to the worker when it changes, and again when the server's notice needs renewing" {
+    var source: Source = undefined;
+    source.typing = null;
+    const a: Room.Key = @fromBackingInt(@intCast(1));
+    const b: Room.Key = @fromBackingInt(@intCast(2));
+    // Stopping, before a notice, says nothing.
+    try testing.expect(!source.takesTyping(.{ .room = a, .is_typing = false }, 0));
+    try testing.expect(source.takesTyping(.{ .room = a, .is_typing = true }, 0));
+    try testing.expect(!source.takesTyping(.{ .room = a, .is_typing = true }, 100));
+    try testing.expect(!source.takesTyping(.{ .room = a, .is_typing = true }, Worker.typing_renew_ms - 1));
+    try testing.expect(source.takesTyping(.{ .room = a, .is_typing = true }, Worker.typing_renew_ms));
+    try testing.expect(source.takesTyping(.{ .room = b, .is_typing = true }, Worker.typing_renew_ms + 1));
+    try testing.expect(source.takesTyping(.{ .room = b, .is_typing = false }, Worker.typing_renew_ms + 2));
+    try testing.expect(!source.takesTyping(.{ .room = b, .is_typing = false }, Worker.typing_renew_ms + 3));
+}
+
+fn isAliceTyping(s: *Server, _: *Model) bool {
+    const world = s.hs.lock();
+    defer s.hs.unlock();
+    for (world.findRoom(garden_id).?.typing) |user_id| {
+        if (std.mem.eql(u8, user_id, "@alice:fake.local")) return true;
+    }
+    return false;
+}
+
+fn isAliceIdle(s: *Server, model: *Model) bool {
+    return !isAliceTyping(s, model);
+}
+
+test "the account's own typing notice, which the server sends back, is left out" {
+    var model: Model = .init(testing.allocator);
+    defer model.deinit();
+    try apply(&model, .{ .signed_in = .{ .homeserver = "http://fake.local", .user_id = "@alice:fake.local", .device_id = "ALICE", .display_name = "alice" } });
+    try apply(&model, .{ .room = .{ .id = garden_id, .membership = .join, .typing = &.{ "@carol:fake.local", "@alice:fake.local" } } });
+    const typing = model.roomById(garden_id).?.typing.items;
+    try testing.expectEqual(1, typing.len);
+    try testing.expectEqualStrings("@carol:fake.local", typing[0]);
+}
+
+test "the server hears that alice types, and that she stopped" {
+    const s = try Server.start();
+    defer s.stop();
+    var model: Model = .init(testing.allocator);
+    defer model.deinit();
+    var source: Source = try .init(testing.allocator, testing.io, .{ .timeout_ms = 200 });
+    defer source.deinit();
+
+    try signInAlice(&source, &model, s);
+    const garden = model.roomById(garden_id).?;
+    try model.setTyping(garden, true);
+    try model.setTyping(garden, true);
+    try serveUntil(&source, &model, s, isAliceTyping);
+    try model.setTyping(garden, false);
+    try serveUntil(&source, &model, s, isAliceIdle);
+}
+
+const party_id = "!party:fake.local";
+const vault_id = "!vault:fake.local";
+
+fn isPartyJoined(_: void, model: *Model) bool {
+    const party = model.roomById(party_id) orelse return false;
+    return party.membership == .join and model.invites.items.len == 0;
+}
+
+fn isVaultGone(_: void, model: *Model) bool {
+    return model.roomById(vault_id) == null;
+}
+
+fn isCreateAnswered(_: void, model: *Model) bool {
+    return !model.creating.is_pending;
+}
+
+fn isInviteAnswered(_: void, model: *Model) bool {
+    return !model.inviting.is_pending;
+}
+
+fn isBobInvited(picnic: *Room, _: *Model) bool {
+    const bob = picnic.member("@bob:fake.local") orelse return false;
+    return bob.membership == .invite;
+}
+
+/// The membership of `user_id` in the room `room_id`, as the server holds it.
+fn worldMembership(s: *Server, room_id: []const u8, user_id: []const u8) ?[]const u8 {
+    const world = s.hs.lock();
+    defer s.hs.unlock();
+    return world.findRoom(room_id).?.membershipOf(user_id);
+}
+
+test "alice joins an invite, leaves and forgets a room, makes one, and invites bob to it" {
+    const s = try Server.start();
+    defer s.stop();
+    var model: Model = .init(testing.allocator);
+    defer model.deinit();
+    var source: Source = try .init(testing.allocator, testing.io, .{ .timeout_ms = 200 });
+    defer source.deinit();
+    const alice = "@alice:fake.local";
+
+    try signInAlice(&source, &model, s);
+    try model.join(model.invites.items[0]);
+    try serveUntil(&source, &model, {}, isPartyJoined);
+    try testing.expectEqualStrings("join", worldMembership(s, party_id, alice).?);
+
+    try model.leave(model.roomById(vault_id).?, .{ .is_forgotten = true });
+    try serveUntil(&source, &model, {}, isVaultGone);
+    try testing.expectEqualStrings("leave", worldMembership(s, vault_id, alice).?);
+    {
+        const world = s.hs.lock();
+        defer s.hs.unlock();
+        try testing.expect(world.findRoom(vault_id).?.isForgotten(alice));
+    }
+
+    try model.createRoom("Picnic");
+    try serveUntil(&source, &model, {}, isCreateAnswered);
+    try testing.expectEqual(null, model.creating.failure);
+    const picnic = model.room(model.takeCreated().?).?;
+    try testing.expectEqualStrings("Picnic", picnic.name);
+    try testing.expectEqual(Room.Membership.join, picnic.membership);
+    try testing.expect(picnic.encryption != null);
+    try testing.expectEqualStrings("join", worldMembership(s, picnic.id, alice).?);
+
+    try model.invite(picnic, "@bob:fake.local");
+    try serveUntil(&source, &model, {}, isInviteAnswered);
+    try testing.expectEqual(null, model.inviting.failure);
+    try testing.expectEqualStrings("invite", worldMembership(s, picnic.id, "@bob:fake.local").?);
+    try serveUntil(&source, &model, picnic, isBobInvited);
+
+    try model.invite(picnic, "@nobody:fake.local");
+    try serveUntil(&source, &model, {}, isInviteAnswered);
+    try testing.expectEqual(Model.Form.Failure.not_found, model.inviting.failure.?);
 }

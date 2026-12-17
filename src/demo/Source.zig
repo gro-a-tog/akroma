@@ -47,6 +47,8 @@ next_tick_ms: i64 = 0,
 /// back from.
 signed_in_ms: i64 = 0,
 next_event: u32 = 0,
+/// How many rooms the user made, which numbers the next one's id.
+next_room: u32 = 0,
 
 pub const Options = struct {
     /// Whether messages, reactions and typing arrive on their own.
@@ -88,6 +90,10 @@ const What = union(enum) {
     /// Another member answers the message with `event_id`.
     answer: struct { room: Room.Key, event_id: []const u8 },
     membership: struct { room: Room.Key, membership: Room.Membership },
+    /// The user's invite of `user_id` reaches the room.
+    invited: struct { room: Room.Key, user_id: []const u8 },
+    /// The room the user asked for, by its name, is made.
+    created: []const u8,
 };
 
 const History = struct {
@@ -181,6 +187,8 @@ fn take(source: *Source, request: Model.Request, now_ms: i64) Allocator.Error!vo
         .paginate => |page| try source.later(now_ms + delays.page, .{ .page = page.room }),
         .leave => |leave| try source.later(now_ms + delays.membership, .{ .membership = .{ .room = leave.room, .membership = .leave } }),
         .join => |join| try source.later(now_ms + delays.membership, .{ .membership = .{ .room = join.room, .membership = .join } }),
+        .invite => |invitation| try source.later(now_ms + delays.membership, .{ .invited = .{ .room = invitation.room, .user_id = invitation.user_id } }),
+        .create => |create| try source.later(now_ms + delays.membership, .{ .created = create.name }),
         // The server takes these as they are, and the model shows them.
         .edit, .react, .redact, .read, .typing => {},
     }
@@ -247,6 +255,29 @@ fn run(source: *Source, model: *Model, what: What, now_ms: i64) Allocator.Error!
                 .reply_to = quoted,
             });
             model.sortRooms(room);
+        },
+        .invited => |invitation| {
+            const room = model.room(invitation.room) orelse return model.finishInvite(.unavailable);
+            if (room.member(invitation.user_id) == null) {
+                try room.members.append(model.arena(), .{ .user_id = invitation.user_id, .display_name = invitation.user_id, .membership = .invite });
+                room.invited_member_count += 1;
+                room.touch();
+            }
+            model.finishInvite(null);
+        },
+        .created => |name| {
+            source.next_room += 1;
+            const room = try model.addRoom(.{
+                .id = try model.arena().print("!new{d}:{s}", .{ source.next_room, content.account.server_name }),
+                .name = name,
+                .encryption = "m.megolm.v1.aes-sha2",
+            });
+            try room.members.append(model.arena(), .{ .user_id = content.account.user_id, .display_name = content.account.display_name, .power_level = 100 });
+            room.joined_member_count = 1;
+            room.has_more = false;
+            room.latest_ts = now_ms;
+            model.sortRooms(room);
+            model.finishCreate(room);
         },
         .membership => |change| {
             const room = model.room(change.room) orelse return;

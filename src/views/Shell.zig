@@ -83,6 +83,7 @@ pub fn render(shell: *Shell, ui: *Ui, props: Props) !void {
             .editing = state.editing,
             .wants_focus = state.focus == .composer,
             .now_ms = state.now_ms,
+            .inviting = model.inviting,
         }, .{ .id = .index(@backingInt(r.key)), .width = .fill, .height = .fill, .classes = comptime &.{.named("room-pane")} });
         if (state.is_members_shown) {
             _ = ui.mount(Members, .{ .room = r, .revision = r.revision }, .{
@@ -106,6 +107,12 @@ fn takeActions(shell: *Shell, ui: *Ui, model: *Model, state: *State) !void {
         if (r.key == key) break i;
     } else null else null;
 
+    // The room the user made shows, ready for its first message.
+    if (model.takeCreated()) |key| if (model.room(key)) |r| {
+        state.show(r);
+        state.focus = .composer;
+        state.touch();
+    };
     if (ui.wasAction(keys.actions.find_room)) {
         state.focus = .filter;
         state.touch();
@@ -136,17 +143,17 @@ fn takeActions(shell: *Shell, ui: *Ui, model: *Model, state: *State) !void {
                 .level = .destructive,
                 .message = std.mem.print(&buffer, "Leave {s}?", .{r.name}) catch "Leave the room?",
                 .detail = if (r.is_direct)
-                    "The conversation leaves your list. You can be invited back."
+                    "The conversation leaves your list. You can be invited back. Forget it too, and its history is out of your reach."
                 else
-                    "You will stop getting its messages. To come back, you need to be invited or to join it again.",
-                .choices = &.{ .{ .label = "Stay" }, .{ .label = "Leave", .is_destructive = true } },
+                    "You will stop getting its messages. To come back, you need to be invited or to join it again. Forget it too, and its history is out of your reach.",
+                .choices = &.{ .{ .label = "Stay" }, .{ .label = "Leave and forget", .is_destructive = true }, .{ .label = "Leave", .is_destructive = true } },
                 .default_choice = 0,
             });
         };
     }
     if (ui.answerChosen(.named("leave"))) |answer| switch (answer) {
-        .chosen => |index| if (index == 1) {
-            if (shell.leaving) |key| if (model.room(key)) |r| try model.leave(r);
+        .chosen => |index| if (index != 0) {
+            if (shell.leaving) |key| if (model.room(key)) |r| try model.leave(r, .{ .is_forgotten = index == 1 });
         },
         .cancelled => {},
     };
@@ -252,6 +259,48 @@ test "the demo account signs in, a room is chosen by keyboard, and a message sen
     try std.testing.expectEqual(Room.SendState.remote, r.items.items[before].send_state);
     try proof.wait(Proof.Source.delays.answer);
     try std.testing.expectEqual(before + 2, r.items.items.len);
+}
+
+test "a room made from the list shows at once, and someone is invited to it" {
+    var proof: Proof = undefined;
+    try proof.init(std.testing.allocator);
+    defer proof.deinit();
+    try proof.source.signInNow(&proof.model, proof.now_ms);
+    try proof.open();
+    const w = proof.driver;
+
+    // The form's field has the focus as it opens, and Enter sends it.
+    try w.click(.{ .id = .named("new-room") });
+    try std.testing.expect(try w.isFocused(.{ .id = .named("field"), .in = .named("new-room-form") }));
+    try w.typeText("Picnic");
+    try w.key("enter");
+    try w.expectText("Creating…");
+    try proof.wait(Proof.Source.delays.membership);
+    try w.expectNoText("Creating…");
+    const picnic = proof.model.room(proof.state.shown.?).?;
+    try std.testing.expectEqualStrings("Picnic", picnic.name);
+    try proof.wait(16);
+    try std.testing.expect(try w.isFocused(.{ .id = .named("draft") }));
+
+    // An address that is no user id fails at once, and a good one goes.
+    // The pointer rests on the item for a frame before the click, as a
+    // person's does: a press that comes with the move onto it is lost
+    // (zui-gaps entry 13).
+    try w.click(.{ .id = .named("room-menu") });
+    try w.hover(.{ .id = .named("invite"), .in = .named("menu") });
+    try w.click(.{ .id = .named("invite"), .in = .named("menu") });
+    try std.testing.expect(try w.isFocused(.{ .id = .named("field"), .in = .named("invite-form") }));
+    try w.typeText("ines");
+    try w.key("enter");
+    try w.expectText("Write the address as @name:example.org.");
+    try w.key("ctrl+a");
+    try w.typeText("@ines:example.org");
+    try w.expectNoText("Write the address as @name:example.org.");
+    try w.key("enter");
+    try w.expectText("Inviting…");
+    try proof.wait(Proof.Source.delays.membership);
+    try w.expectNoText("Invite someone");
+    try std.testing.expectEqual(Room.Membership.invite, picnic.member("@ines:example.org").?.membership);
 }
 
 test "older messages load above the one at the top, which stays where it was" {

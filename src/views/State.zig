@@ -34,6 +34,9 @@ user: Text = .{},
 /// `forgetPassword` zeroes the rest once the user is signed in, and
 /// `deinit` before it frees them.
 password: Text = .{},
+/// The name of the room the user makes, and whom the user invites.
+room_name: Text = .{},
+invitee: Text = .{},
 /// The text of the room list's filter, and the joined rooms whose names
 /// hold it, which the list fills as it renders.
 filter: Text = .{},
@@ -86,6 +89,8 @@ pub fn deinit(state: *State) void {
     state.user.deinit(state.gpa);
     state.forgetPassword();
     state.password.deinit(state.gpa);
+    state.room_name.deinit(state.gpa);
+    state.invitee.deinit(state.gpa);
     state.filter.deinit(state.gpa);
     state.matches.deinit(state.gpa);
     state.draft.deinit(state.gpa);

@@ -4,7 +4,9 @@
 //! while the draft replies to a message or edits one. Escape drops the
 //! reply or the edit.
 //!
-//! It tells the room when the account starts or stops typing.
+//! It tells the room when the account starts or stops typing, and again on
+//! each change of the draft while it types, so that the source can renew
+//! the notice for as long as the typing goes on.
 
 const Composer = @This();
 
@@ -79,7 +81,7 @@ pub fn render(composer: *Composer, ui: *Ui, props: Props) !void {
         ui.focus(result.node);
     }
     const is_typing = std.mem.trim(u8, state.draft.bytes.items, " \n").len != 0 and props.editing == null;
-    if (is_typing != composer.is_typing) {
+    if (is_typing != composer.is_typing or (is_typing and result.changed)) {
         composer.is_typing = is_typing;
         try props.model.setTyping(r, is_typing);
     }

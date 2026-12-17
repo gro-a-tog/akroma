@@ -83,6 +83,10 @@ pub const Options = struct {
 /// How many older events one page brings.
 pub const page_size = 50;
 
+/// How long a typing notice stands before `Client.setTyping` renews it:
+/// half of how long the server keeps one.
+pub const typing_renew_ms = (matrix.Client.Options{}).typing_timeout_ms / 2;
+
 /// A request of the views, with the id of the room it names, or an empty
 /// one when it names none. Its strings are the model's, which outlives the
 /// worker.
@@ -145,6 +149,11 @@ pub const Update = union(enum) {
     send_failed: struct { room_id: []const u8, transaction_id: []const u8 },
     /// Older events, oldest first, for the front of the room.
     page: struct { room_id: []const u8, happenings: []const Happening, has_more: bool },
+    /// The server made the room the user asked for.
+    created: RoomUpdate,
+    create_failed: Model.Form.Failure,
+    /// The server sent the invite, or refused it.
+    invited: ?Model.Form.Failure,
 };
 
 /// What a sync changed in one room. A null field did not change.
@@ -394,9 +403,31 @@ fn runJob(w: *Worker, batch: *Batch, job: Job) !void {
             if (!isEventId(read.event_id)) return;
             try w.client.sendReadReceipt(try w.room(job.room_id), read.event_id);
         },
-        // matrix-sdk cannot send these yet; lane sdk-rooms adds them.
-        .typing, .leave, .join => {},
+        .typing => |typing| try w.client.setTyping(try w.room(job.room_id), typing.is_typing),
+        .leave => |leaving| try w.leave(batch, job.room_id, leaving.is_forgotten),
+        .join => {
+            _ = try w.client.join(job.room_id, .{});
+            // The sync after the jobs brings the room's state and timeline.
+            try batch.add(.{ .room = .{ .id = try batch.dupe(job.room_id), .membership = .join } });
+        },
+        .invite => |invitation| {
+            w.client.invite(try w.room(job.room_id), invitation.user_id, null) catch |err| {
+                log.info("could not invite {s} to {s}: {t}", .{ invitation.user_id, job.room_id, err });
+                return batch.add(.{ .invited = failureOf(err) });
+            };
+            try batch.add(.{ .invited = null });
+        },
+        .create => |creation| try w.createRoom(batch, creation.name),
     }
+}
+
+/// What a form says of `err`, which a request of matrix-sdk returned.
+fn failureOf(err: anyerror) Model.Form.Failure {
+    return switch (err) {
+        error.Forbidden => .refused,
+        error.NotFound => .not_found,
+        else => .unavailable,
+    };
 }
 
 /// Whether `id` names an event the server gave, rather than a message the
@@ -430,6 +461,26 @@ fn signIn(w: *Worker, batch: *Batch, homeserver: []const u8, user: []const u8, p
         .device_id = try batch.dupe(w.client.device_id.?),
         .display_name = try batch.dupe(user_id[@min(1, at)..at]),
     } });
+}
+
+/// Leaves the room, or declines its invite, and forgets it when asked.
+/// The model hears at once, since a room forgotten is in no sync.
+fn leave(w: *Worker, batch: *Batch, room_id: []const u8, is_forgotten: bool) !void {
+    const r = try w.room(room_id);
+    try w.client.leave(r, null);
+    try batch.add(.{ .room = .{ .id = try batch.dupe(room_id), .membership = .leave } });
+    if (is_forgotten) try w.client.forget(r);
+}
+
+/// Makes a private room named `name`, and hands the model all that the
+/// client holds of it, so that the room shows before the sync that brings
+/// its timeline.
+fn createRoom(w: *Worker, batch: *Batch, name: []const u8) !void {
+    const r = w.client.createRoom(.{ .name = name }) catch |err| {
+        log.info("could not make the room {s}: {t}", .{ name, err });
+        return batch.add(.{ .create_failed = failureOf(err) });
+    };
+    try batch.add(.{ .created = try w.roomUpdateOf(batch, .{ .room = r, .what = .{ .joined = true } }) });
 }
 
 fn signOut(w: *Worker, batch: *Batch) !void {
@@ -571,7 +622,7 @@ fn publishSync(w: *Worker) void {
 
 fn fillSync(w: *Worker, batch: *Batch, changes: *const matrix.Changes) !void {
     if (changes.has_account_data or changes.is_initial) try w.readDirect();
-    for (changes.rooms.items) |change| try w.addRoomUpdate(batch, change);
+    for (changes.rooms.items) |change| try batch.add(.{ .room = try w.roomUpdateOf(batch, change) });
 }
 
 /// Reads the direct chats from `m.direct`: each user's rooms by user id.
@@ -592,7 +643,9 @@ fn readDirect(w: *Worker) !void {
     }
 }
 
-fn addRoomUpdate(w: *Worker, batch: *Batch, change: matrix.Changes.Change) !void {
+/// What `change` did to its room, as the model reads it, with its strings
+/// in the batch's arena.
+fn roomUpdateOf(w: *Worker, batch: *Batch, change: matrix.Changes.Change) !RoomUpdate {
     const arena = batch.arena();
     const r = change.room;
     const what = change.what;
@@ -661,7 +714,7 @@ fn addRoomUpdate(w: *Worker, batch: *Batch, change: matrix.Changes.Change) !void
         if (try w.happeningOf(batch, r.id, entry)) |happening| try happenings.append(arena, happening);
     }
     update.happenings = happenings.items;
-    try batch.add(.{ .room = update });
+    return update;
 }
 
 // Events.

@@ -1,8 +1,9 @@
 //! The room shown: a header with its avatar, name, topic, member count and
 //! a mark when it is encrypted, the timeline, who is typing, and the
-//! composer. Its menu holds the members and leaving the room, which asks
-//! first: the root takes `keys.actions.leave_room` and asks with
-//! `Ui.chooseAnswer`.
+//! composer. Its menu holds the members, inviting someone, which asks for
+//! the user in a form that hangs from the menu's tool, and leaving the
+//! room, which asks first: the root takes `keys.actions.leave_room` and
+//! asks with `Ui.chooseAnswer`.
 //!
 //! While the room shows and has unread messages, a timer reads it: the
 //! counts go and the read receipt is sent.
@@ -21,9 +22,14 @@ const look = @import("look.zig");
 const Timeline = @import("Timeline.zig");
 const Composer = @import("Composer.zig");
 const RoomList = @import("RoomList.zig");
+const popover_form = @import("popover_form.zig");
 
 /// Whether the room's menu is open.
 is_menu_open: bool = false,
+/// Whether the form that invites someone is open, and whether it asked
+/// the source, so that it closes once the invite went out.
+is_invite_open: bool = false,
+is_invite_sent: bool = false,
 
 /// The props carry what the view and those under it read of the state.
 pub const Props = struct {
@@ -36,6 +42,8 @@ pub const Props = struct {
     editing: ?[]const u8,
     wants_focus: bool,
     now_ms: i64,
+    /// The model's form that invites someone, which the view reads.
+    inviting: Model.Form,
 };
 
 /// How long a room shows before it counts as read, in milliseconds.
@@ -131,6 +139,7 @@ fn header(view: *RoomView, ui: *Ui, props: Props) !void {
 
     const more = look.tool(ui, .named("room-menu"), icons.menu, "Room menu", .icon, look.classes.tool_icon);
     if (ui.wasClicked(more)) view.is_menu_open = !view.is_menu_open;
+    try view.inviteForm(ui, props, more);
     if (!view.is_menu_open) return;
     const menu = ui.open(.{
         .id = .named("menu"),
@@ -149,10 +158,53 @@ fn header(view: *RoomView, ui: *Ui, props: Props) !void {
         ui.dispatchAction(keys.actions.toggle_members);
         is_done = true;
     }
+    if (RoomList.menuItem(ui, .named("invite"), icons.user_plus, "Invite someone…", false)) {
+        view.is_invite_open = true;
+        view.is_invite_sent = false;
+        props.model.clearFailure(&props.model.inviting);
+        is_done = true;
+    }
     ui.close(ui.open(.{ .width = .fill, .classes = comptime &.{.named("menu-separator")} }));
     if (RoomList.menuItem(ui, .named("leave"), icons.log_out, "Leave the room…", true)) {
         ui.dispatchAction(keys.actions.leave_room);
         is_done = true;
     }
     if (is_done) view.is_menu_open = false;
+}
+
+/// The form that invites someone to the room, which hangs from the room's
+/// menu tool.
+fn inviteForm(view: *RoomView, ui: *Ui, props: Props, tool: zui.Tape.Node) !void {
+    const model = props.model;
+    const state = props.state;
+    // The form closes before it is drawn once the source invited them,
+    // since the view need not run again after this render.
+    if (view.is_invite_sent and !props.inviting.is_pending and props.inviting.failure == null) {
+        view.is_invite_open = false;
+        view.is_invite_sent = false;
+        state.invitee.clear();
+    }
+    if (!view.is_invite_open) return;
+    const form = popover_form.render(ui, &state.invitee, state.gpa, .{
+        .id = .named("invite-form"),
+        .anchor = tool,
+        .title = "Invite someone",
+        .placeholder = "@name:example.org",
+        .action = "Invite",
+        .pending_action = "Inviting…",
+        .form = props.inviting,
+    });
+    if (form.is_edited) {
+        model.clearFailure(&model.inviting);
+        view.is_invite_sent = false;
+    }
+    if (form.is_sent) {
+        try model.invite(props.room, state.invitee.bytes.items);
+        // An address that is no user id fails at once, and asks nothing.
+        view.is_invite_sent = model.inviting.is_pending;
+    }
+    if (form.is_closed) {
+        view.is_invite_open = false;
+        model.clearFailure(&model.inviting);
+    }
 }

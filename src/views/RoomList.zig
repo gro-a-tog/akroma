@@ -23,9 +23,14 @@ const keys = @import("keys.zig");
 const look = @import("look.zig");
 const room_row = @import("room_row.zig");
 const invite_row = @import("invite_row.zig");
+const popover_form = @import("popover_form.zig");
 
 /// Whether the account's menu is open.
 is_account_open: bool = false,
+/// Whether the form that makes a room is open, and whether it asked the
+/// source, so that it closes once the source made the room.
+is_new_room_open: bool = false,
+is_new_room_sent: bool = false,
 
 /// The props carry what the list reads of the state, so that it runs
 /// again when that changes and not for the rest.
@@ -99,6 +104,8 @@ fn head(list: *RoomList, ui: *Ui, model: *Model, state: *State) !void {
         look.text(ui, session.user_id, look.classes.caption, .{ .overflow = .ellipsis, .max_lines = 1, .width = .fill });
     }
 
+    try list.newRoom(ui, model, state);
+
     const keys_tool = look.tool(ui, .named("keys-tool"), icons.keyboard, "Keys (Ctrl+/)", .icon, if (state.is_keys_shown) look.classes.tool_icon_on else look.classes.tool_icon);
     if (ui.wasClicked(keys_tool)) {
         state.is_keys_shown = !state.is_keys_shown;
@@ -152,6 +159,46 @@ fn head(list: *RoomList, ui: *Ui, model: *Model, state: *State) !void {
             list.is_account_open = false;
             try model.signOut();
         }
+    }
+}
+
+/// The tool that makes a room, and its form. The shell shows the room
+/// once the source made it.
+fn newRoom(list: *RoomList, ui: *Ui, model: *Model, state: *State) !void {
+    const tool = look.tool(ui, .named("new-room"), icons.plus, "New room", .icon, if (list.is_new_room_open) look.classes.tool_icon_on else look.classes.tool_icon);
+    if (ui.wasClicked(tool)) {
+        list.is_new_room_open = !list.is_new_room_open;
+        list.is_new_room_sent = false;
+        model.clearFailure(&model.creating);
+    }
+    // The form closes before it is drawn once the source made the room,
+    // since the list need not run again after this render.
+    if (list.is_new_room_sent and !model.creating.is_pending and model.creating.failure == null) {
+        list.is_new_room_open = false;
+        list.is_new_room_sent = false;
+        state.room_name.clear();
+    }
+    if (!list.is_new_room_open) return;
+    const form = popover_form.render(ui, &state.room_name, state.gpa, .{
+        .id = .named("new-room-form"),
+        .anchor = tool,
+        .title = "New room",
+        .placeholder = "Name",
+        .action = "Create",
+        .pending_action = "Creating…",
+        .form = model.creating,
+    });
+    if (form.is_edited) {
+        model.clearFailure(&model.creating);
+        list.is_new_room_sent = false;
+    }
+    if (form.is_sent) {
+        try model.createRoom(state.room_name.bytes.items);
+        list.is_new_room_sent = model.creating.is_pending;
+    }
+    if (form.is_closed) {
+        list.is_new_room_open = false;
+        model.clearFailure(&model.creating);
     }
 }
 

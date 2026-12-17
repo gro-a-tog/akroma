@@ -46,7 +46,7 @@ invited_member_count: u32 = 0,
 /// The server's unread counts, from the sync's `unread_notifications`.
 notification_count: u32 = 0,
 highlight_count: u32 = 0,
-/// The users typing now, by user id.
+/// The others typing now, by user id. The account is never among them.
 typing: std.ArrayList([]const u8) = .empty,
 /// Who invited the user, for an invite.
 inviter: ?[]const u8 = null,

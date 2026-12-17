@@ -60,6 +60,7 @@ pub const keymap = zui.input.default_keymap ++ zui.field.keymap ++ zui.field.are
     .{ "shift+f10", actions.message_menu, "message" },
     .{ "enter", actions.message_menu, "message" },
     .{ "escape", zui.input.actions.dismiss, "menu" },
+    .{ "escape", zui.input.actions.dismiss, "popover" },
     .{ "down", zui.input.actions.focus_next, "menu" },
     .{ "up", zui.input.actions.focus_prev, "menu" },
     .{ "down", zui.input.actions.focus_next, "rooms" },

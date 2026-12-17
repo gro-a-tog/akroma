@@ -112,10 +112,10 @@ fn poster(video: *Video, ui: *Ui, props: Props) !void {
     if (attachment.thumbnail) |thumbnail| {
         const picture: Room.Picture = .{ .bytes = thumbnail.bytes, .source = thumbnail.source, .width = thumbnail.width orelse 0, .height = thumbnail.height orelse 0 };
         switch (try pictures.find(ui, props.media, picture, pictures.timeline)) {
-            .bytes => |bytes| {
+            .source => |source| {
                 const behind = ui.open(.{ .position = .absolute, .inset = &.{ .top = .{ .fixed = 0 }, .left = .{ .fixed = 0 } } });
                 defer ui.close(behind);
-                _ = ui.image(.{ .bytes = bytes }, box, .{ .fit = .cover });
+                _ = ui.image(source, box, .{ .fit = .cover });
             },
             .loading, .failed => {},
         }

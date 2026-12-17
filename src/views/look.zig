@@ -59,9 +59,9 @@ pub fn avatar(ui: *Ui, cache: ?*Cache, id: zui.Tape.Id, name: []const u8, seed: 
     });
     defer ui.close(node);
     if (picture) |shown| switch (try pictures.find(ui, cache, shown, pictures.avatar)) {
-        .bytes => |bytes| {
+        .source => |source| {
             const box: zui.style.Box = .{ .width = .{ .fixed = size }, .height = .{ .fixed = size }, .radius = .all(size / 2) };
-            switch (ui.image(.{ .bytes = bytes }, box, .{ .fit = .cover })) {
+            switch (ui.image(source, box, .{ .fit = .cover })) {
                 .shown => return,
                 .loading, .failed => {},
             }

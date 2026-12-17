@@ -15,8 +15,10 @@
 //! source the desktop's answer.
 //!
 //! The media the views fetch, avatars, pictures, videos and files, go
-//! through one cache, which outlives the window, since zui keeps a picture
-//! under the address of its bytes. Videos and sounds go to disk to play,
+//! through one cache, which the source's fetcher fills. zui keeps the
+//! pictures that the window draws and those that fit `picture_budget`, and
+//! the cache keeps the bytes of pictures within its own budget, which the
+//! loop trims between frames. Videos and sounds go to disk to play,
 //! in a directory of the runtime directory that the program deletes when
 //! it ends. When the program ends it logs how many frames it drew and how
 //! many bodies it ran, the cost of what it showed.
@@ -49,6 +51,11 @@ const keys = app_module.views.keys;
 const sheet = app_module.sheet;
 
 const log = std.log.scoped(.akroma);
+
+/// How many bytes of decoded pictures that no view draws the window keeps,
+/// so that a picture scrolled away and back shows at once. A picture of
+/// the timeline takes about 1.2 MB decoded and an avatar about 36 kB.
+const picture_budget = 16 << 20;
 
 const Options = struct {
     color_scheme: ?zui.css.query.Preferences.ColorScheme = null,
@@ -206,6 +213,7 @@ pub fn main(init: std.process.Init) !void {
         .keymap = &keys.keymap,
     });
     try window.content.setSheet(sheet.source, null);
+    try window.content.setImageBudget(picture_budget);
     // zui drops what it cannot read of a sheet, as CSS does, and says so.
     const diagnostics = window.content.core.sheetDiagnostics();
     for (diagnostics.errors) |dropped| log.warn("app.css:{f}", .{diagnostics.fmt(dropped)});
@@ -217,6 +225,8 @@ pub fn main(init: std.process.Init) !void {
         const next_minute = toMinute(now_ms) + std.time.ms_per_min;
         const wake_ms = if (source.nextDue(&model)) |due| @min(due, next_minute) else next_minute;
         try app.poll(.{ .duration = .{ .raw = .fromMilliseconds(@max(1, wake_ms - now_ms)), .clock = .awake } });
+        // The frames ran in the poll, and no body holds bytes of the cache.
+        cache.trim();
         // A wake of the homeserver source's worker only ends the poll, and
         // the desktop answers only what the source asked of it.
         while (app.takeEvent()) |taken| {

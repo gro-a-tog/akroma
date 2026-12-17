@@ -86,14 +86,14 @@ pub fn render(viewer: *Viewer, ui: *Ui, props: Props) !void {
     const cache = props.model.media;
     const whole: ?Room.Picture = if (image.file) |file| .{ .source = file.source, .width = file.width orelse 0, .height = file.height orelse 0 } else null;
     const found: pictures.Found = if (whole) |picture| switch (try pictures.find(ui, cache, picture, .whole)) {
-        .bytes => |bytes| .{ .bytes = bytes },
+        .source => |source| .{ .source = source },
         // The thumbnail stands in while the file comes.
         .loading => try pictures.find(ui, cache, image.picture, pictures.timeline),
         .failed => .failed,
     } else try pictures.find(ui, cache, image.picture, pictures.timeline);
     switch (found) {
-        .bytes => |bytes| {
-            const shown = ui.image(.{ .bytes = bytes }, .{ .width = .fill, .height = .fill }, .{ .fit = .contain });
+        .source => |source| {
+            const shown = ui.image(source, .{ .width = .fill, .height = .fill }, .{ .fit = .contain });
             if (shown == .failed) look.text(ui, "The picture cannot be shown.", comptime &.{ .named("type-secondary"), .named("viewer-note") }, .{});
         },
         .loading => look.text(ui, "Loading the picture…", comptime &.{ .named("type-secondary"), .named("viewer-note") }, .{}),

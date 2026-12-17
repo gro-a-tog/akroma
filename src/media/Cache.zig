@@ -10,15 +10,21 @@
 //! into the queue that the fetcher takes from with `next`, newest first, so
 //! that what shows now comes before what a fling scrolled past.
 //!
-//! The cache keeps what it fetched for as long as it lives. A picture's
-//! bytes stay, since zui keeps the picture it decoded from them under their
-//! address for as long as the window lives
-//! (`.audit/probes/client-media/zui-gaps.md`), and so the cache must
-//! outlive the window. A video's file is the exception: the cache deletes
-//! it once the view that plays it lets it go (`release`), since a player
-//! opens a file only (zui-gaps.md), and the clear bytes of an encrypted
-//! video should last no longer than its player. Those it wrote into
-//! `Options.dir` and still has it deletes in `deinit`.
+//! A picture's bytes stay while the views asked for them lately. The views
+//! hand them to zui under their key (`zui.image.Source.keyed`), and zui
+//! keeps the picture it decoded while a view draws it, and others within
+//! the window's budget. Once the pictures' bytes take more than
+//! `Options.budget`, `trim` forgets those that the views asked for longest
+//! ago, and a view that asks again has them fetched anew, which matrix-sdk
+//! serves from its cache on disk. A video's file goes once the view that
+//! plays it lets it go (`release`), since a player opens a file only
+//! (`.audit/probes/client-media/zui-gaps.md`), and the clear bytes of an
+//! encrypted video should last no longer than its player. Those it wrote
+//! into `Options.dir` and still has it deletes in `deinit`.
+//!
+//! The order of the pictures is an intrusive `std.DoublyLinkedList`, as
+//! std/DoublyLinkedList.zig embeds its node in the element, so that an
+//! asked picture moves to the end in constant time.
 //!
 //! The views and the fetcher lock `mutex`. The fetcher waits on `queued` as
 //! the decoding task of zui's `video.Player` waits for room, with an
@@ -49,6 +55,14 @@ queue: std.ArrayList(*Entry) = .empty,
 is_closed: bool = false,
 /// How many files the cache named in `Options.dir`, which numbers the next.
 named: u32 = 0,
+/// The entries that hold a picture's bytes, the one a view asked for
+/// longest ago first.
+kept: std.DoublyLinkedList = .{},
+/// How many bytes the entries of `kept` hold.
+held: usize = 0,
+
+/// How many bytes of pictures a cache keeps unless `Options.budget` says.
+pub const default_budget = 8 << 20;
 
 pub const Options = struct {
     /// The directory the files that play are written to, which must exist,
@@ -60,6 +74,9 @@ pub const Options = struct {
     /// may be written there. Without it a request of `.file` for an
     /// encrypted file fails, and its clear bytes never reach a disk.
     is_in_memory: bool = false,
+    /// How many bytes of the pictures that came, thumbnails and pictures
+    /// whole, `trim` leaves.
+    budget: usize = default_budget,
 };
 
 /// What a view asks of a file.
@@ -136,6 +153,8 @@ pub const Entry = struct {
     is_released: bool = false,
     /// Holds the key, the strings of the request and the path.
     arena: std.heap.ArenaAllocator,
+    /// Its place in `kept`, while it holds bytes.
+    node: std.DoublyLinkedList.Node = .{},
 
     fn lookup(entry: *Entry) Lookup {
         return .{ .state = entry.state, .bytes = entry.bytes, .path = entry.path, .received = entry.received, .size = entry.size, .entry = entry };
@@ -202,6 +221,10 @@ pub fn get(cache: *Cache, request: Request, waiter: ?Invalidator) Allocator.Erro
             entry.is_released = false;
         }
         if (entry.state == .wanted or entry.state == .fetching) try addWaiter(cache.gpa, entry, waiter);
+        if (entry.bytes.len != 0) {
+            cache.kept.remove(&entry.node);
+            cache.kept.append(&entry.node);
+        }
         return entry.lookup();
     }
     try cache.entries.ensureUnusedCapacity(cache.gpa, 1);
@@ -271,6 +294,29 @@ pub fn retry(cache: *Cache, request: Request, waiter: ?Invalidator) Allocator.Er
     entry.received = 0;
     cache.queue.appendAssumeCapacity(entry);
     cache.queued.signal(cache.io);
+}
+
+/// Forgets the pictures that the views asked for longest ago, until those
+/// left hold no more than `Options.budget`. A view that asks for one again
+/// has it fetched anew. The window's thread calls it between frames, since
+/// a body hands the bytes that `get` returned to zui before it returns, and
+/// no body holds them after.
+pub fn trim(cache: *Cache) void {
+    cache.mutex.lockUncancelable(cache.io);
+    defer cache.mutex.unlock(cache.io);
+    while (cache.held > cache.options.budget) {
+        const node = cache.kept.popFirst() orelse break;
+        const entry: *Entry = @fieldParentPtr("node", node);
+        cache.held -= entry.bytes.len;
+        // Nothing else holds the entry of a picture that came: a view keeps
+        // only the entry of a file it plays, and the fetcher only those it
+        // fetches.
+        _ = cache.entries.remove(entry.key);
+        cache.gpa.free(entry.bytes);
+        entry.waiters.deinit(cache.gpa);
+        entry.arena.deinit();
+        cache.gpa.destroy(entry);
+    }
 }
 
 /// Lets go of the file of `entry`, a request of `.file` that a view asked
@@ -363,9 +409,13 @@ pub fn finish(cache: *Cache, entry: *Entry, result: Result) void {
         defer cache.mutex.unlock(cache.io);
         switch (result) {
             .bytes => |bytes| {
-                cache.gpa.free(entry.bytes);
+                cache.forgetBytes(entry);
                 entry.bytes = bytes;
                 entry.state = .ready;
+                if (bytes.len != 0) {
+                    cache.kept.append(&entry.node);
+                    cache.held += bytes.len;
+                }
             },
             .written => entry.state = .ready,
             .failed => entry.state = .failed,
@@ -379,6 +429,16 @@ pub fn finish(cache: *Cache, entry: *Entry, result: Result) void {
     if (released) |path| Io.Dir.cwd().deleteFile(cache.io, path) catch {};
     defer waiters.deinit(cache.gpa);
     for (waiters.items) |waiter| waiter.post(cache.io);
+}
+
+/// Frees the bytes of `entry` and takes it out of `kept`. The caller holds
+/// the lock.
+fn forgetBytes(cache: *Cache, entry: *Entry) void {
+    if (entry.bytes.len == 0) return;
+    cache.kept.remove(&entry.node);
+    cache.held -= entry.bytes.len;
+    cache.gpa.free(entry.bytes);
+    entry.bytes = "";
 }
 
 /// Ends `next`, which returns null from then on.
@@ -450,6 +510,40 @@ test "a thumbnail of an encrypted file is the whole file, and a failure can be t
     try cache.retry(.{ .source = encrypted, .want = .whole }, null);
     try testing.expectEqual(entry, (try cache.next()).?);
     cache.finish(entry, .{ .bytes = try testing.allocator.dupe(u8, "clear") });
+}
+
+test "the pictures asked for longest ago go past the budget, and come again when asked" {
+    var cache: Cache = .init(testing.allocator, testing.io, .{ .budget = 10 });
+    defer cache.deinit();
+    const size: Want = .{ .thumbnail = .{ .width = 96, .height = 96 } };
+    const names = [_][]const u8{ "mxc://example.org/a", "mxc://example.org/b", "mxc://example.org/c" };
+    for (names) |name| {
+        _ = try cache.get(.{ .source = .{ .url = name }, .want = size }, null);
+        cache.finish((try cache.next()).?, .{ .bytes = try testing.allocator.dupe(u8, "sixsix") });
+    }
+    try testing.expectEqual(18, cache.held);
+    // A view asks for the first again, which makes it the newest.
+    const first: Request = .{ .source = .{ .url = names[0] }, .want = size };
+    try testing.expectEqual(State.ready, (try cache.get(first, null)).state);
+
+    cache.trim();
+    try testing.expectEqual(6, cache.held);
+    try testing.expectEqual(1, cache.entries.count());
+    try testing.expectEqualStrings("sixsix", (try cache.get(first, null)).bytes);
+    // A picture that went is fetched anew.
+    var counter: Counter = .{};
+    const second: Request = .{ .source = .{ .url = names[1] }, .want = size };
+    try testing.expectEqual(State.wanted, (try cache.get(second, counter.invalidator(1))).state);
+    const again = (try cache.next()).?;
+    try testing.expectEqualStrings(names[1], again.request.source.url);
+    cache.finish(again, .{ .bytes = try testing.allocator.dupe(u8, "sixsix") });
+    try testing.expectEqual(1, counter.wake.len);
+    try testing.expectEqual(12, cache.held);
+    // A file to play holds no bytes in memory, and stays.
+    _ = try cache.get(.{ .source = .{ .url = "mxc://example.org/film" }, .want = .file }, null);
+    cache.trim();
+    try testing.expectEqual(6, cache.held);
+    try testing.expectEqual(2, cache.entries.count());
 }
 
 test "a file to play is named in the cache's directory" {

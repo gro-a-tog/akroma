@@ -1036,6 +1036,14 @@ fn isPartyJoined(_: void, model: *Model) bool {
     return party.membership == .join and model.invites.items.len == 0;
 }
 
+/// Whether the sync after the join brought the line that alice joined,
+/// which comes after the worker's answer to the join itself.
+fn isJoinShown(_: void, model: *Model) bool {
+    const party = model.roomById(party_id) orelse return false;
+    const newest = party.latest() orelse return false;
+    return newest.content == .membership and newest.content.membership.change == .joined;
+}
+
 fn isVaultGone(_: void, model: *Model) bool {
     return model.roomById(vault_id) == null;
 }
@@ -1074,6 +1082,7 @@ test "alice joins an invite, leaves and forgets a room, makes one, and invites b
     try serveUntil(&source, &model, {}, isPartyJoined);
     try testing.expectEqualStrings("join", worldMembership(s, party_id, alice).?);
     // The name a member event gives outlives the worker's batch.
+    try serveUntil(&source, &model, {}, isJoinShown);
     try testing.expectEqualStrings("alice", model.roomById(party_id).?.latest().?.content.membership.name.?);
 
     try model.leave(model.roomById(vault_id).?, .{ .is_forgotten = true });

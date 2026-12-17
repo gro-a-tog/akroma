@@ -179,7 +179,7 @@
 }
 
 .quote {
-  border-left: 3px solid var(--accent);
+  border-left: 3px solid var(--accent-line);
   border-radius: 4px;
   background-color: var(--well);
 }
@@ -227,7 +227,7 @@
 }
 
 .composer .field:focus-within {
-  border-color: var(--accent);
+  border-color: var(--accent-line);
 }
 
 .banner {
@@ -293,7 +293,7 @@
 }
 
 .zui-dialog-answer:state(default) {
-  color: var(--accent-ink);
+  color: var(--droplet-ink);
   background-color: var(--droplet-tone);
   border-color: transparent;
 }

@@ -14,7 +14,7 @@ pub fn render(_: *@This(), ui: *Ui, props: Props) !void {
     const r = props.room;
     const row = ui.open(.{ .id = .named("invite"), .direction = .row, .width = .fill, .align_cross = .center, .gap = 10, .padding = .symmetric(8, 6), .classes = comptime &.{.named("invite-row")} });
     defer ui.close(row);
-    look.avatar(ui, .named("avatar"), r.name, r.id, r.avatar, 36);
+    try look.avatar(ui, props.model.media, .named("avatar"), r.name, r.id, r.avatar, 36);
     {
         const lines = ui.open(.{ .width = .fill, .gap = 2 });
         defer ui.close(lines);

@@ -19,6 +19,7 @@ const Room = @This();
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
+const media = @import("media.zig");
 const Trust = @import("Trust.zig");
 
 /// Names a room for as long as the program runs, so that a view or an
@@ -108,10 +109,14 @@ pub const Member = struct {
     }
 };
 
-/// A decoded picture's file, which a view hands to `zui.Ui.image`, and its
-/// size, so that a view lays it out before it decodes.
+/// A picture's file, which a view hands to `zui.Ui.image`, and its size,
+/// so that a view lays it out before it decodes. The demo holds the bytes,
+/// and a picture on the server, such as an avatar, names where it is in
+/// `source`, and a view asks the media cache for its bytes.
 pub const Picture = struct {
-    bytes: []const u8,
+    bytes: []const u8 = "",
+    source: ?media.Source = null,
+    /// Zero when the server says no size, as of an avatar.
     width: u32,
     height: u32,
 };
@@ -165,7 +170,25 @@ pub const Item = struct {
         return switch (item.content) {
             .text, .emote, .notice => |text| text.body,
             .image => |image| image.caption,
+            .file, .video, .audio => |attachment| attachment.caption,
             .membership, .redacted => null,
+        };
+    }
+
+    /// Whether the item is text the account may edit: no file.
+    pub fn isText(item: Item) bool {
+        return switch (item.content) {
+            .text, .emote, .notice => true,
+            .image, .file, .video, .audio, .membership, .redacted => false,
+        };
+    }
+
+    /// Whether the item carries a file: a picture, a video, a sound or
+    /// another.
+    pub fn hasFile(item: Item) bool {
+        return switch (item.content) {
+            .image, .file, .video, .audio => true,
+            .text, .emote, .notice, .membership, .redacted => false,
         };
     }
 
@@ -173,7 +196,7 @@ pub const Item = struct {
     /// neighbours and has a menu.
     pub fn isMessage(item: Item) bool {
         return switch (item.content) {
-            .text, .emote, .notice, .image => true,
+            .text, .emote, .notice, .image, .file, .video, .audio => true,
             .membership, .redacted => false,
         };
     }
@@ -185,6 +208,12 @@ pub const Content = union(enum) {
     emote: Text,
     notice: Text,
     image: Image,
+    /// `m.file`, which the user saves.
+    file: media.Attachment,
+    /// `m.video`, which plays in the timeline.
+    video: media.Attachment,
+    /// `m.audio`, which plays as a video with no picture does.
+    audio: media.Attachment,
     /// An `m.room.member` event: someone joined, left or was invited.
     membership: MembershipChange,
     /// A message a redaction emptied.
@@ -200,7 +229,11 @@ pub const Content = union(enum) {
 
     pub const Image = struct {
         caption: ?[]const u8 = null,
+        /// What the timeline shows: the picture, or its thumbnail.
         picture: Picture,
+        /// The file as the server holds it, which the viewer shows whole,
+        /// or null for a picture the demo drew, which is whole.
+        file: ?media.Attachment = null,
     };
 
     pub const MembershipChange = struct {
@@ -373,6 +406,7 @@ pub fn edit(room: *Room, index: usize, body: []const u8) void {
     switch (item.content) {
         .text, .emote, .notice => |*text| text.body = body,
         .image => |*image| image.caption = body,
+        .file, .video, .audio => |*attachment| attachment.caption = body,
         .membership, .redacted => return,
     }
     item.is_edited = true;

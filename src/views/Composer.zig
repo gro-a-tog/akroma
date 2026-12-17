@@ -7,6 +7,10 @@
 //! It tells the room when the account starts or stops typing, and again on
 //! each change of the draft while it types, so that the source can renew
 //! the notice for as long as the typing goes on.
+//!
+//! The paperclip sends files: the desktop's file chooser picks them, and
+//! each goes as a message of its kind, a picture, a video, a sound or a
+//! file.
 
 const Composer = @This();
 
@@ -55,6 +59,7 @@ pub fn render(composer: *Composer, ui: *Ui, props: Props) !void {
 
     const row = ui.open(.{ .id = .named("entry"), .direction = .row, .width = .fill, .gap = 8, .align_cross = .end });
     defer ui.close(row);
+    try attach(ui, props);
     var buffer: [128]u8 = undefined;
     const result = ui.textArea(.named("draft"), &state.draft.field, .{
         .text = &state.draft.bytes,
@@ -85,6 +90,24 @@ pub fn render(composer: *Composer, ui: *Ui, props: Props) !void {
         composer.is_typing = is_typing;
         try props.model.setTyping(r, is_typing);
     }
+}
+
+/// The button that sends files, and the files the chooser gave.
+fn attach(ui: *Ui, props: Props) !void {
+    const button = look.tool(ui, .named("attach"), icons.paperclip, "Send files", .icon, comptime &.{ .named("tool"), .named("icon"), .named("attach") });
+    if (ui.wasClicked(button)) ui.chooseFile(.named("chooser"), .{
+        .kind = .open,
+        .title = "Send files",
+        .accept_label = "Send",
+        .is_multiple = true,
+    });
+    if (ui.fileChosen(.named("chooser"))) |answer| switch (answer) {
+        .chosen => |paths| {
+            var each = paths.iterator();
+            while (each.next()) |path| try props.model.sendFile(props.room, path);
+        },
+        .cancelled, .failed => {},
+    };
 }
 
 /// What the draft does to another message, with a button that drops it.

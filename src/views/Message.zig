@@ -23,6 +23,10 @@ const keys = @import("keys.zig");
 const look = @import("look.zig");
 const time = @import("time.zig");
 const RoomList = @import("RoomList.zig");
+const media = @import("../media.zig");
+const FileCard = @import("FileCard.zig");
+const Video = @import("Video.zig");
+const pictures = @import("pictures.zig");
 
 /// Whether the message's menu is open.
 is_menu_open: bool = false,
@@ -116,7 +120,7 @@ pub fn render(message: *Message, ui: *Ui, props: Props) !void {
         defer ui.close(side);
         if (!layout.is_continuation) {
             const member = r.member(item.sender);
-            look.avatar(ui, .named("avatar"), r.displayName(item.sender), item.sender, if (member) |m| m.avatar else null, 36);
+            try look.avatar(ui, props.model.media, .named("avatar"), r.displayName(item.sender), item.sender, if (member) |m| m.avatar else null, 36);
         }
     }
 
@@ -129,7 +133,7 @@ pub fn render(message: *Message, ui: *Ui, props: Props) !void {
         ui.close(head);
     }
     if (item.reply_to) |quoted| quote(ui, r, quoted);
-    try content(ui, item);
+    try content(ui, props, item);
     {
         const notes = ui.open(.{ .direction = .row, .gap = 8, .align_cross = .center });
         if (item.is_edited) look.text(ui, "(edited)", look.classes.micro, .{});
@@ -140,8 +144,14 @@ pub fn render(message: *Message, ui: *Ui, props: Props) !void {
         };
         switch (item.send_state) {
             .remote => {},
-            .sending, .sent => look.text(ui, "Sending…", look.classes.micro, .{}),
-            .failed => look.text(ui, "Not sent", comptime &.{ .named("type-micro"), .named("type-danger") }, .{}),
+            .sending, .sent => if (props.model.upload(item.event_id)) |sending| if (sending.size != 0) {
+                look.print(ui, "Sending… {d}%", .{sending.sent * 100 / sending.size}, look.classes.micro, .{});
+            } else look.text(ui, "Sending…", look.classes.micro, .{}) else look.text(ui, "Sending…", look.classes.micro, .{}),
+            .failed => {
+                look.text(ui, "Not sent", comptime &.{ .named("type-micro"), .named("type-danger") }, .{});
+                const again = look.tool(ui, .named("again"), null, "Try again", .icon_and_name, comptime &.{ .named("tool"), .named("small") });
+                if (ui.wasClicked(again)) try props.model.retrySend(r, props.index);
+            },
         }
         ui.close(notes);
     }
@@ -154,7 +164,7 @@ pub fn render(message: *Message, ui: *Ui, props: Props) !void {
         // never make a message taller.
         const end = ui.open(.{ .direction = .row, .width = .{ .fixed = receipts_width }, .height = .fill, .align_main = .end, .align_cross = .end, .classes = comptime &.{.named("readers")} });
         defer ui.close(end);
-        readers(ui, r, item, props.user_id);
+        try readers(ui, props, item);
     }
     {
         // The message's tool shows only under the pointer or the focus, so
@@ -216,7 +226,7 @@ fn menu(message: *Message, ui: *Ui, props: Props, item: *const Room.Item, anchor
         props.state.replyTo(item.event_id);
         is_done = true;
     }
-    if (is_sending_allowed and is_own and body != null and item.content != .image and RoomList.menuItem(ui, .named("edit"), icons.pencil, "Edit", false)) {
+    if (is_sending_allowed and is_own and body != null and item.isText() and RoomList.menuItem(ui, .named("edit"), icons.pencil, "Edit", false)) {
         try props.state.startEdit(item.event_id, body.?);
         is_done = true;
     }
@@ -242,28 +252,72 @@ fn menu(message: *Message, ui: *Ui, props: Props, item: *const Room.Item, anchor
     if (is_done) message.is_menu_open = false;
 }
 
-/// What the message holds: text with its links, a picture, or a note that
-/// it was deleted.
-fn content(ui: *Ui, item: *const Room.Item) !void {
+/// The widest a picture or a video shows in the timeline.
+const media_width = 320;
+
+/// What the message holds: text with its links, a picture, a video, a
+/// sound or another file, or a note that it was deleted.
+fn content(ui: *Ui, props: Props, item: *const Room.Item) !void {
+    const cache = props.model.media;
     switch (item.content) {
         .text, .notice => |text| writeBody(ui, text.body, text.language, false),
         .emote => |text| writeBody(ui, text.body, text.language, true),
         .image => |image| {
-            const width: f32 = @floatFromInt(@min(image.picture.width, 320));
-            const height = width * @as(f32, @floatFromInt(image.picture.height)) / @as(f32, @floatFromInt(image.picture.width));
-            const frame = ui.open(.{ .id = .named("picture"), .width = .{ .fixed = width }, .height = .{ .fixed = height }, .classes = comptime &.{.named("picture")} });
-            switch (ui.image(.{ .bytes = image.picture.bytes }, .{ .width = .{ .fixed = width }, .height = .{ .fixed = height }, .radius = .all(12) }, .{ .fit = .cover })) {
-                .shown => {},
-                .loading => look.text(ui, "Loading the picture…", look.classes.tertiary, .{}),
-                .failed => look.text(ui, "The picture cannot be shown.", look.classes.tertiary, .{}),
-            }
-            ui.describe(frame, .{ .role = .image, .name = image.caption orelse "Picture" });
-            ui.close(frame);
+            try picture(ui, props, item, image);
             if (image.caption) |caption| writeBody(ui, caption, null, false);
+        },
+        // A sound shows as a file: zui's player plays no sound of a file
+        // that has no picture (.audit/probes/client-media/zui-gaps.md).
+        .file, .audio => |attachment| {
+            _ = ui.mount(FileCard, .{ .attachment = attachment, .media = cache }, .{ .id = .named("file") });
+            if (attachment.caption) |caption| writeBody(ui, caption, null, false);
+        },
+        .video => |attachment| {
+            // The clear bytes of an encrypted video go only where they
+            // stay in memory, so with no such place it shows as a file.
+            const is_playable = attachment.source != .encrypted or if (cache) |c| c.options.is_in_memory else true;
+            if (is_playable) {
+                const size = attachment.shownSize(media_width) orelse .{ media_width, 180 };
+                _ = ui.mount(Video, .{ .attachment = attachment, .media = cache, .size = size }, .{ .id = .named("video") });
+            } else _ = ui.mount(FileCard, .{ .attachment = attachment, .media = cache }, .{ .id = .named("file") });
+            if (attachment.caption) |caption| writeBody(ui, caption, null, false);
         },
         .redacted => look.text(ui, "This message was deleted.", comptime &.{ .named("type-tertiary"), .named("deleted") }, .{}),
         .membership => {},
     }
+}
+
+/// A picture as large as the message says, 320 points wide at most, and
+/// a placeholder of its size until it came. A click shows it whole.
+fn picture(ui: *Ui, props: Props, item: *const Room.Item, image: Room.Content.Image) !void {
+    const shown = image.picture;
+    const width: f32, const height: f32 = if (shown.width != 0 and shown.height != 0)
+        media.fitWidth(shown.width, shown.height, media_width)
+    else
+        .{ media_width, 240 };
+    const frame = ui.open(.{
+        .id = .named("picture"),
+        .width = .{ .fixed = width },
+        .height = .{ .fixed = height },
+        .align_main = .center,
+        .align_cross = .center,
+        .clickable = true,
+        .cursor = .pointer,
+        .classes = comptime &.{.named("picture")},
+    });
+    const box: zui.style.Box = .{ .width = .{ .fixed = width }, .height = .{ .fixed = height }, .radius = .all(12) };
+    switch (try pictures.find(ui, props.model.media, shown, pictures.timeline)) {
+        .bytes => |bytes| switch (ui.image(.{ .bytes = bytes }, box, .{ .fit = .cover })) {
+            .shown => {},
+            .loading => look.text(ui, "Loading the picture…", look.classes.tertiary, .{}),
+            .failed => look.text(ui, "The picture cannot be shown.", look.classes.tertiary, .{}),
+        },
+        .loading => look.text(ui, "Loading the picture…", look.classes.tertiary, .{}),
+        .failed => look.text(ui, "The picture cannot be shown.", look.classes.tertiary, .{}),
+    }
+    ui.describe(frame, .{ .role = .image, .name = image.caption orelse if (image.file) |file| file.name else "Picture" });
+    ui.close(frame);
+    if (ui.wasClicked(frame)) props.state.view(props.room, item.event_id);
 }
 
 /// Writes `body` as one paragraph, its links underlined and opened with a
@@ -365,7 +419,9 @@ fn reactions(ui: *Ui, props: Props, item: *const Room.Item) !void {
 
 /// Who has read up to this message, besides the account: how many more
 /// than three, then up to three small avatars, which the sheet overlaps.
-fn readers(ui: *Ui, r: *const Room, item: *const Room.Item, user_id: []const u8) void {
+fn readers(ui: *Ui, props: Props, item: *const Room.Item) !void {
+    const r = props.room;
+    const user_id = props.user_id;
     const shown_max = 3;
     var others: usize = 0;
     for (item.readers.items) |reader| {
@@ -377,7 +433,7 @@ fn readers(ui: *Ui, r: *const Room, item: *const Room.Item, user_id: []const u8)
         if (shown == shown_max) break;
         if (std.mem.eql(u8, reader, user_id)) continue;
         const member = r.member(reader);
-        look.avatar(ui, .index(shown), r.displayName(reader), reader, if (member) |m| m.avatar else null, 16);
+        try look.avatar(ui, props.model.media, .index(shown), r.displayName(reader), reader, if (member) |m| m.avatar else null, 16);
         shown += 1;
     }
 }

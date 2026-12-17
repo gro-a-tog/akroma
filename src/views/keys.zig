@@ -37,7 +37,8 @@ pub const JumpToRoom = struct {
 
 /// The bindings, with zui's own, a text field's, a text area's, and Enter
 /// to send, as zui's examples/notes.zig and examples/composer.zig join them.
-pub const keymap = zui.input.default_keymap ++ zui.field.keymap ++ zui.field.area_keymap ++ zui.field.enter_sends ++ zui.input.keymap(.{
+/// zui's player takes its own keys while it has the focus.
+pub const keymap = zui.input.default_keymap ++ zui.field.keymap ++ zui.field.area_keymap ++ zui.field.enter_sends ++ zui.video.controls.keymap ++ zui.slider.keymap ++ zui.input.keymap(.{
     .{ "ctrl+k", actions.find_room },
     .{ "alt+down", actions.next_room },
     .{ "alt+up", actions.previous_room },
@@ -61,6 +62,7 @@ pub const keymap = zui.input.default_keymap ++ zui.field.keymap ++ zui.field.are
     .{ "enter", actions.message_menu, "message" },
     .{ "escape", zui.input.actions.dismiss, "menu" },
     .{ "escape", zui.input.actions.dismiss, "popover" },
+    .{ "escape", zui.input.actions.dismiss, "viewer" },
     .{ "down", zui.input.actions.focus_next, "menu" },
     .{ "up", zui.input.actions.focus_prev, "menu" },
     .{ "down", zui.input.actions.focus_next, "rooms" },

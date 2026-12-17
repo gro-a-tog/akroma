@@ -122,7 +122,7 @@ fn header(view: *RoomView, ui: *Ui, props: Props) !void {
     const back = look.tool(ui, .named("back"), icons.chevron_left, "Back to the rooms (Alt+←)", .icon, comptime &.{ .named("tool"), .named("icon"), .named("back") });
     if (ui.wasClicked(back)) ui.dispatchAction(keys.actions.back);
 
-    look.avatar(ui, .named("avatar"), r.name, r.id, r.avatar, 38);
+    try look.avatar(ui, props.model.media, .named("avatar"), r.name, r.id, r.avatar, 38);
     {
         const names = ui.open(.{ .width = .fill, .gap = 1 });
         defer ui.close(names);

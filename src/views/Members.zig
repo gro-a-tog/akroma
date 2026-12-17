@@ -11,6 +11,7 @@ const icons = @import("icons");
 const Ui = zui.Ui;
 const Model = @import("../Model.zig");
 const Room = Model.Room;
+const Cache = @import("../media.zig").Cache;
 const keys = @import("keys.zig");
 const look = @import("look.zig");
 
@@ -24,6 +25,8 @@ pub const Props = struct {
     revision: u64,
     /// The revision of the model's trust, whose marks the rows show.
     trust_revision: u64,
+    /// Where the avatars come from.
+    media: ?*Cache = null,
 };
 
 /// How many members the panel sorts. Past them, members show in the
@@ -73,7 +76,7 @@ pub fn render(members: *Members, ui: *Ui, props: Props) !void {
         const member = all[if (row < sorted) members.order[row] else row];
         const line = ui.open(.{ .id = .index(row), .direction = .row, .width = .fill, .height = .{ .fixed = row_height }, .align_cross = .center, .gap = 10, .focusable = true, .classes = comptime &.{ .named("row"), .named("member") } });
         defer ui.close(line);
-        look.avatar(ui, .named("avatar"), member.display_name, member.user_id, member.avatar, 32);
+        try look.avatar(ui, props.media, .named("avatar"), member.display_name, member.user_id, member.avatar, 32);
         const names = ui.open(.{ .width = .fill, .gap = 0 });
         look.text(ui, member.display_name, &.{}, .{ .overflow = .ellipsis, .max_lines = 1, .width = .fill });
         look.text(ui, member.user_id, look.classes.caption, .{ .overflow = .ellipsis, .max_lines = 1, .width = .fill });

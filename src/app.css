@@ -8,8 +8,11 @@
 @import "meniscus/meniscus.css";
 
 /* The window. */
+/* The panes take the glass's ink from the shell, since the glass is a
+   layer behind them (Shell.zig says why). */
 .shell {
   border-radius: 0;
+  color: var(--ink);
 }
 
 .sidebar {
@@ -193,6 +196,59 @@
 .picture {
   border-radius: 12px;
   box-shadow: var(--shadow);
+  background-color: var(--well);
+  cursor: pointer;
+}
+
+/* A video before it plays: its thumbnail on dark frost, under a round
+   button of the same frost. The button stands for a sound too. */
+.poster {
+  background-color: var(--frost-dark);
+}
+
+.play {
+  width: 44px;
+  height: 44px;
+  border-radius: 999px;
+  color: var(--frost-dark-ink);
+  background-color: var(--frost-dark);
+  box-shadow: var(--shadow);
+  cursor: pointer;
+}
+
+.play:hover {
+  background-color: color-mix(in srgb, var(--frost-dark-ink) 16%, var(--frost-dark));
+}
+
+.play:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 3px;
+}
+
+.video {
+  border-radius: 12px;
+  background-color: var(--frost-dark);
+}
+
+/* A file, and a sound that plays: a well with an edge, as a tool on paper
+   has one. */
+.file-card {
+  border-radius: var(--radius-field);
+  border: 1px solid var(--line);
+  background-color: var(--well);
+  color: var(--ink);
+}
+
+/* The viewer: a picture whole over the window, on the darkest frost. */
+.viewer {
+  background-color: var(--frost-dark);
+  color: var(--frost-dark-ink);
+}
+
+.viewer-name,
+.viewer-note,
+.viewer .tool {
+  color: var(--frost-dark-ink);
 }
 
 /* Who has read up to a message: avatars that overlap in a row, each

@@ -58,6 +58,8 @@ draft_room: ?Room.Key = null,
 /// An element that should take the focus at the next frame, which only
 /// the view that declares it can give it.
 focus: Focus = .none,
+/// The message whose picture the viewer shows whole, over the window.
+viewing: ?Viewing = null,
 
 /// A field's text and its caret, as `zui.Ui.textField` takes them.
 pub const Text = struct {
@@ -83,6 +85,13 @@ pub const Text = struct {
 };
 
 pub const Focus = enum { none, filter, composer };
+
+/// A message whose picture the viewer shows, by its room and event id,
+/// which the model keeps.
+pub const Viewing = struct {
+    room: Room.Key,
+    event_id: []const u8,
+};
 
 pub fn init(gpa: Allocator) Allocator.Error!State {
     var state: State = .{ .gpa = gpa };
@@ -125,6 +134,19 @@ pub fn show(state: *State, r: *const Room) void {
 pub fn showList(state: *State) void {
     state.shown = null;
     state.is_members_shown = false;
+    state.touch();
+}
+
+/// Shows the picture of the message `event_id` of `r` whole, over the
+/// window.
+pub fn view(state: *State, r: *const Room, event_id: []const u8) void {
+    state.viewing = .{ .room = r.key, .event_id = event_id };
+    state.touch();
+}
+
+/// Closes the viewer.
+pub fn closeViewer(state: *State) void {
+    state.viewing = null;
     state.touch();
 }
 

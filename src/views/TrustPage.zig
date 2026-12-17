@@ -164,16 +164,20 @@ fn signOut(ui: *Ui, trust: *Trust) !void {
     heading(ui, icons.shield_alert, "Keep your keys before you sign out");
     const security = trust.security orelse Trust.Security{};
     const count = trust.unbacked_keys;
+    const is_one = count == 1;
     var buffer: [320]u8 = undefined;
-    const words = std.mem.print(&buffer, "{s}{d} {s} on this device and not in your key backup. Sign out now, and the messages {s} open stay locked for good, here and on any device you sign in on later.", .{
+    const words = std.mem.print(&buffer, "{s}{d} {s} on this device and not in your key backup. Sign out now, and the messages {s} stay locked for good, here and on any device you sign in on later.", .{
         if (count >= Trust.max_counted_keys) "At least " else "",
         count,
-        if (count == 1) "key of your encrypted messages is" else "keys of your encrypted messages are",
-        if (count == 1) "it" else "they",
+        if (is_one) "key of your encrypted messages is" else "keys of your encrypted messages are",
+        if (is_one) "it opens" else "they open",
     }) catch "Some keys of your encrypted messages are on this device and not in your key backup.";
     look.text(ui, words, look.classes.secondary, wrap);
     if (security.has_backup and !security.is_backing_up) {
-        look.text(ui, "This device reads your key backup but does not add to it, so they are there only if another of your devices that backs up received them.", look.classes.caption, wrap);
+        look.text(ui, if (is_one)
+            "This device reads your key backup but does not add to it, so the key is there only if another of your devices that backs up received it."
+        else
+            "This device reads your key backup but does not add to it, so they are there only if another of your devices that backs up received them.", look.classes.caption, wrap);
     }
     // A device can turn backup on when the account has no keys yet, or
     // when it holds the keys that sign the backup.
@@ -565,4 +569,24 @@ test "a sign-out that would lose keys says how many, and offers backup first" {
     try redraw(&proof);
     try w.click(.{ .id = .named("sign-out-anyway") });
     try testing.expectEqual(.sign_out, std.meta.activeTag(proof.model.requests.items[proof.model.requests.items.len - 1]));
+}
+
+test "a device that only reads the backup warns of one key in the singular, and offers no backup" {
+    var proof: Shell.Proof = undefined;
+    try proof.init(testing.allocator);
+    defer proof.deinit();
+    try proof.source.signInNow(&proof.model, proof.now_ms);
+    proof.model.trust.setSecurity(.{ .has_identity = true, .is_verified = true, .holds_keys = true, .has_backup = true }, &.{});
+    try proof.open();
+    const w = proof.driver;
+
+    try w.click(.{ .id = .named("account") });
+    try w.click(.{ .id = .named("sign-out"), .in = .named("account-menu") });
+    try proof.model.trust.finishSignOutCheck(1);
+    try redraw(&proof);
+    try w.expectText("1 key of your encrypted messages is on this device and not in your key backup. Sign out now, and the messages it opens stay locked for good, here and on any device you sign in on later.");
+    try w.expectText("This device reads your key backup but does not add to it, so the key is there only if another of your devices that backs up received it.");
+    try testing.expectError(error.TargetNotFound, w.find(.{ .id = .named("back-up") }));
+    try w.click(.{ .id = .named("cancel") });
+    try testing.expectEqual(.none, proof.model.trust.step);
 }

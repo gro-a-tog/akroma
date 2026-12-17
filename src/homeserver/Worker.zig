@@ -31,6 +31,7 @@ const matrix = @import("matrix");
 const zui = @import("zui");
 const Model = @import("../Model.zig");
 const Room = Model.Room;
+const trust = @import("trust.zig");
 
 const log = std.log.scoped(.homeserver);
 
@@ -69,6 +70,8 @@ direct_arena: std.heap.ArenaAllocator,
 sync_error: ?anyerror = null,
 /// How long the next sync waits before it asks, after one failed.
 backoff_ms: u32 = 0,
+/// What the jobs of trust keep between them.
+trust_state: trust.State = .{},
 
 pub const Options = struct {
     /// The file of matrix-sdk's store, or ":memory:" for a store that ends
@@ -121,19 +124,21 @@ pub const Batch = struct {
     }
 
     pub fn destroy(batch: *Batch, gpa: Allocator) void {
+        // A recovery key that the model did not take is zeroed.
+        for (batch.updates.items) |*update| if (update.* == .trust) update.trust.deinit(gpa);
         batch.arena_state.deinit();
         gpa.destroy(batch);
     }
 
-    fn arena(batch: *Batch) Allocator {
+    pub fn arena(batch: *Batch) Allocator {
         return batch.arena_state.allocator();
     }
 
-    fn add(batch: *Batch, update: Update) Allocator.Error!void {
+    pub fn add(batch: *Batch, update: Update) Allocator.Error!void {
         try batch.updates.append(batch.arena(), update);
     }
 
-    fn dupe(batch: *Batch, bytes: []const u8) Allocator.Error![]const u8 {
+    pub fn dupe(batch: *Batch, bytes: []const u8) Allocator.Error![]const u8 {
         return batch.arena().dupe(u8, bytes);
     }
 };
@@ -156,6 +161,7 @@ pub const Update = union(enum) {
     create_failed: Model.Form.Failure,
     /// The server sent the invite, or refused it.
     invited: ?Model.Form.Failure,
+    trust: trust.Update,
 };
 
 /// What a sync changed in one room. A null field did not change.
@@ -218,9 +224,15 @@ pub fn create(gpa: Allocator, io: Io, options: Options) !*Worker {
 }
 
 fn openClient(gpa: Allocator, io: Io, options: Options) !matrix.Client {
+    // The store lives as long as the client, so a key of its own seals the
+    // device's keys in it, and the client keeps the copy it needs.
+    var pickle_key: [32]u8 = undefined;
+    io.random(&pickle_key);
+    defer std.crypto.secureZero(u8, &pickle_key);
     return matrix.Client.init(gpa, io, .{
         .store_path = options.store_path,
         .device_display_name = "akroma",
+        .pickle_key = &pickle_key,
     });
 }
 
@@ -424,6 +436,7 @@ fn runJob(w: *Worker, batch: *Batch, job: Job) !void {
             try batch.add(.{ .invited = null });
         },
         .create => |creation| try w.createRoom(batch, creation.name),
+        .trust => |request| try trust.runJob(w, batch, request),
     }
 }
 
@@ -472,6 +485,7 @@ fn signIn(w: *Worker, batch: *Batch, homeserver: []const u8, user: []const u8, p
         .device_id = try batch.dupe(w.client.device_id.?),
         .display_name = try batch.dupe(display_name orelse localpart(user_id)),
     } });
+    try trust.afterSignIn(w, batch);
 }
 
 /// The localpart of `user_id`, which names a user who set no display name.
@@ -519,6 +533,7 @@ fn restart(w: *Worker) !void {
     w.forgetReactions();
     w.direct.clearRetainingCapacity();
     _ = w.direct_arena.reset(.retain_capacity);
+    w.trust_state = .{};
 }
 
 fn forgetReactions(w: *Worker) void {
@@ -644,6 +659,8 @@ fn fillSync(w: *Worker, batch: *Batch, changes: *const matrix.Changes) !void {
         try batch.add(.{ .profile = .{ .display_name = try batch.dupe(own.display_name orelse localpart(w.client.user_id.?)) } });
     }
     for (changes.rooms.items) |change| try batch.add(.{ .room = try w.roomUpdateOf(batch, change) });
+    // Last, since a restore of the key backup makes changes of its own.
+    try trust.afterSync(w, batch, changes);
 }
 
 /// Reads the direct chats from `m.direct`: each user's rooms by user id.
@@ -796,9 +813,12 @@ fn readJson(comptime T: type, batch: *Batch, json: []const u8) ?T {
     }) catch null;
 }
 
+/// What the app shows of a message that it could not decrypt.
+pub const unreadable = "This message is encrypted, and this device cannot read it.";
+
 /// What `entry` of the room `room_id` does to the room as the app shows it,
 /// or null for an event the app does not show.
-fn happeningOf(w: *Worker, batch: *Batch, room_id: []const u8, entry: matrix.room.Timeline.Entry) !?Happening {
+pub fn happeningOf(w: *Worker, batch: *Batch, room_id: []const u8, entry: matrix.room.Timeline.Entry) !?Happening {
     const event_type = entry.type;
     if (std.mem.eql(u8, event_type, "m.room.redaction")) {
         const fields = readJson(EventFields, batch, entry.raw) orelse return null;
@@ -850,11 +870,12 @@ fn happeningOf(w: *Worker, batch: *Batch, room_id: []const u8, entry: matrix.roo
     }
     switch (entry.encryption) {
         .missing_session, .failed => {
-            item.content = .{ .notice = .{ .body = "This message is encrypted, and this device cannot read it." } };
+            item.content = .{ .notice = .{ .body = unreadable } };
             return .{ .message = item };
         },
         .none, .decrypted => {},
     }
+    item.sender_trust = trust.senderTrust(w, entry);
     if (!std.mem.eql(u8, event_type, "m.room.message")) return null;
     if (entry.is_redacted) return .{ .message = item };
     const content = readJson(MessageContent, batch, entry.content) orelse return null;
@@ -875,6 +896,9 @@ fn happeningOf(w: *Worker, batch: *Batch, room_id: []const u8, entry: matrix.roo
         item.content = .{ .emote = item.content.text };
     } else if (std.mem.eql(u8, msgtype, "m.notice")) {
         item.content = .{ .notice = item.content.text };
+    } else if (std.mem.eql(u8, msgtype, "m.key.verification.request")) {
+        // Its body is for a client that cannot verify, which this one can.
+        item.content = .{ .notice = .{ .body = "Asked to verify with emoji." } };
     }
     // Any other msgtype shows its body, as the specification asks of a
     // client that does not know it.

@@ -27,6 +27,7 @@ const Io = std.Io;
 const Model = @import("../Model.zig");
 const Room = Model.Room;
 pub const Worker = @import("Worker.zig");
+const trust = @import("trust.zig");
 
 gpa: Allocator,
 io: Io,
@@ -99,7 +100,11 @@ pub fn serve(source: *Source, model: *Model, now_ms: i64) Allocator.Error!void {
         source.batches.clearRetainingCapacity();
     }
     for (source.batches.items) |batch| {
-        for (batch.updates.items) |update| try apply(model, update);
+        for (batch.updates.items) |*update| switch (update.*) {
+            // The model takes the recovery key from the batch.
+            .trust => |*answer| try trust.apply(model, answer),
+            else => try apply(model, update.*),
+        };
     }
 }
 
@@ -119,7 +124,7 @@ fn takesTyping(source: *Source, typing: @FieldType(Model.Request, "typing"), now
 /// The id of the room `request` names, or an empty one.
 fn roomIdOf(model: *const Model, request: Model.Request) []const u8 {
     const key = switch (request) {
-        .sign_in, .sign_out, .create => return "",
+        .sign_in, .sign_out, .create, .trust => return "",
         inline else => |named| named.room,
     };
     const r = model.room(key) orelse return "";
@@ -152,6 +157,8 @@ fn apply(model: *Model, update: Worker.Update) Allocator.Error!void {
         },
         .create_failed => |failure| model.refuseCreate(failure),
         .invited => |failure| model.finishInvite(failure),
+        // `serve` hands the answers of trust to `trust.apply`.
+        .trust => unreachable,
         .page => |page| {
             const r = model.roomById(page.room_id) orelse return;
             try applyPage(model, r, page.happenings);
@@ -308,7 +315,7 @@ fn applyPage(model: *Model, r: *Room, happenings: []const Worker.Happening) Allo
 }
 
 /// A copy of `item` whose strings live in the model.
-fn keepItem(model: *Model, r: *const Room, item: Room.Item) Allocator.Error!Room.Item {
+pub fn keepItem(model: *Model, r: *const Room, item: Room.Item) Allocator.Error!Room.Item {
     var kept = item;
     kept.event_id = try model.keep(item.event_id);
     kept.sender = try keepUser(model, r, item.sender);

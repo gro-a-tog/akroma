@@ -5,6 +5,7 @@
 
 pub const Model = @import("Model.zig");
 pub const Room = @import("Room.zig");
+pub const Trust = @import("Trust.zig");
 pub const sheet = @import("sheet.zig");
 pub const views = struct {
     pub const Shell = @import("views/Shell.zig");
@@ -23,6 +24,8 @@ pub const demo = struct {
 test {
     _ = Model;
     _ = Room;
+    _ = Trust;
+    _ = @import("homeserver/trust.zig");
     _ = demo.Source;
     _ = homeserver.Source;
     _ = @import("homeserver/Worker.zig");

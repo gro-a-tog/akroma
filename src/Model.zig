@@ -23,6 +23,7 @@ const Model = @This();
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 pub const Room = @import("Room.zig");
+pub const Trust = @import("Trust.zig");
 
 gpa: Allocator,
 /// Holds every string, picture and list the model keeps.
@@ -53,6 +54,8 @@ joined: std.ArrayList(*Room) = .empty,
 invites: std.ArrayList(*Room) = .empty,
 /// What the views asked of the source, oldest first.
 requests: std.ArrayList(Request) = .empty,
+/// The account's security, the verifications, and whom it trusts.
+trust: Trust = .{},
 /// Moves with every change of the model.
 revision: u64 = 0,
 next_key: u32 = 0,
@@ -156,6 +159,8 @@ pub const Request = union(enum) {
     invite: struct { room: Room.Key, user_id: []const u8 },
     /// `Client.createRoom` of a private room, which matrix-sdk encrypts.
     create: struct { name: []const u8 },
+    /// Cross-signing, verification, secret storage and key backup.
+    trust: Trust.Request,
 };
 
 pub fn init(gpa: Allocator) Model {
@@ -170,6 +175,7 @@ pub fn deinit(model: *Model) void {
     model.joined.deinit(model.gpa);
     model.invites.deinit(model.gpa);
     model.requests.deinit(model.gpa);
+    model.trust.deinit(model.gpa);
     model.arena_state.deinit();
     model.* = undefined;
 }
@@ -466,6 +472,7 @@ pub fn finishSignOut(model: *Model) void {
     model.creating = .{};
     model.inviting = .{};
     model.created = null;
+    model.trust.reset(model.gpa);
     model.touch();
 }
 

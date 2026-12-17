@@ -1,4 +1,4 @@
-//! A verification by emoji as the user sees it: on the trust page, who it
+//! A verification by emoji as the user sees it: in the trust dialog, who it
 //! is with, where it stands, the seven emoji to compare and the answers to
 //! give; and above the rooms, the banner of a request from another side.
 //!
@@ -18,7 +18,10 @@ const TrustPage = @import("TrustPage.zig");
 const wrap: zui.style.Text = .{ .width = .fill, .wrap = .words };
 
 /// Declares the flow `f` in the trust page's card.
-pub fn render(ui: *Ui, model: *Model, f: *Trust.Flow) !void {
+pub fn render(ui: *Ui, model: *Model, f: *Trust.Flow, is_cancelled: bool) !void {
+    // Escape or a press outside the dialog closes it, and cancels a
+    // verification that still runs, as its Cancel does.
+    if (is_cancelled) return model.trust.dismiss(f);
     const trust = &model.trust;
     const is_own = f.isOwn(model.userId());
     const name = otherName(model, f);

@@ -358,7 +358,9 @@ fn reason(why: Room.Content.Unreadable) []const u8 {
 }
 
 /// A picture as large as the message says, 320 points wide at most, and
-/// a placeholder of its size until it came. A click shows it whole.
+/// a placeholder of its size until it came. It is a button, as the play
+/// button of a video is: a click, or Enter while it has the focus, shows
+/// it whole, and the focus comes back to it when the viewer closes.
 fn picture(ui: *Ui, props: Props, item: *const Room.Item, image: Room.Content.Image) !void {
     const shown = image.picture;
     const width: f32, const height: f32 = if (shown.width != 0 and shown.height != 0)
@@ -372,6 +374,8 @@ fn picture(ui: *Ui, props: Props, item: *const Room.Item, image: Room.Content.Im
         .align_main = .center,
         .align_cross = .center,
         .clickable = true,
+        .focusable = true,
+        .key_context = look.button_context,
         .cursor = .pointer,
         .classes = comptime &.{.named("picture")},
     });
@@ -385,7 +389,7 @@ fn picture(ui: *Ui, props: Props, item: *const Room.Item, image: Room.Content.Im
         .loading => look.text(ui, "Loading the picture…", look.classes.tertiary, .{}),
         .failed => look.text(ui, "The picture cannot be shown.", look.classes.tertiary, .{}),
     }
-    ui.describe(frame, .{ .role = .image, .name = image.caption orelse if (image.file) |file| file.name else "Picture" });
+    ui.describe(frame, .{ .role = .button, .name = image.caption orelse if (image.file) |file| file.name else "Picture" });
     ui.close(frame);
     if (ui.wasClicked(frame)) props.state.view(props.room, item.event_id);
 }
@@ -477,7 +481,7 @@ fn reactions(ui: *Ui, props: Props, item: *const Room.Item) !void {
         // Giving a reaction sends one, and taking it back deletes it, as the
         // room's power levels allow.
         const is_allowed = if (is_on) props.room.allowed.redact_own else props.room.allowed.react;
-        const chip = ui.open(.{ .id = .index(i), .clickable = is_allowed, .focusable = is_allowed, .classes = if (is_on) comptime &.{ .named("chip"), .named("on"), .named("reaction") } else comptime &.{ .named("chip"), .named("reaction") } });
+        const chip = ui.open(.{ .id = .index(i), .clickable = is_allowed, .focusable = is_allowed, .key_context = look.button_context, .classes = if (is_on) comptime &.{ .named("chip"), .named("on"), .named("reaction") } else comptime &.{ .named("chip"), .named("reaction") } });
         ui.write(reaction.key, .{ .size = 15 });
         ui.print("{d}", .{reaction.senders.items.len}, .{});
         var buffer: [96]u8 = undefined;

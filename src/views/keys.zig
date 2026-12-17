@@ -60,9 +60,13 @@ pub const keymap = zui.input.default_keymap ++ zui.field.keymap ++ zui.field.are
     .{ "escape", actions.cancel_draft, "composer" },
     .{ "shift+f10", actions.message_menu, "message" },
     .{ "enter", actions.message_menu, "message" },
+    // A button or a menu inside a message, such as its picture, an offer
+    // under it or its own menu, takes Enter before the message around it,
+    // since the deepest context wins. `look.tool` names its buttons so.
+    .{ "enter", zui.input.actions.activate, "button" },
+    .{ "enter", zui.input.actions.activate, "menu" },
     .{ "escape", zui.input.actions.dismiss, "menu" },
     .{ "escape", zui.input.actions.dismiss, "popover" },
-    .{ "escape", zui.input.actions.dismiss, "viewer" },
     .{ "down", zui.input.actions.focus_next, "menu" },
     .{ "up", zui.input.actions.focus_prev, "menu" },
     .{ "down", zui.input.actions.focus_next, "rooms" },

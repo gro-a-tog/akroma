@@ -200,6 +200,11 @@
   cursor: pointer;
 }
 
+.picture:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 3px;
+}
+
 /* A video before it plays: its thumbnail on dark frost, under a round
    button of the same frost. The button stands for a sound too. */
 .poster {
@@ -314,6 +319,12 @@
   background-color: var(--scrim);
 }
 
+/* A modal dialog of the client's own (zui's Ui.openModal), the trust and
+   security cards and the viewer, over the same scrim. */
+dialog::backdrop {
+  background-color: var(--scrim);
+}
+
 .zui-dialog {
   background-color: var(--paper);
   color: var(--ink);
@@ -372,11 +383,19 @@
   outline-offset: 3px;
 }
 
-/* Trust: the card of the trust and security pages, the marks of how far
+/* Trust: the card of the trust and security dialogs, the marks of how far
    someone is trusted, the emoji of a verification, and the banner of a
-   request. Meniscus has no emoji tile, mark or banner of a request, so
-   they are written here from its tokens. */
+   request. The card is paper over the scrim, as Meniscus draws a dialog
+   (§7) and as the question dialog above is: glass in the top layer has
+   nothing under it to blur. Meniscus has no emoji tile, mark or banner of
+   a request, so they are written here from its tokens. */
 .trust-card {
+  /* Meniscus's well is a pale face on glass, which on paper does not
+     show; a choice, a status and an emoji sit on the card as the question
+     dialog's answers do. */
+  --paper-well: color-mix(in srgb, var(--ink) 6%, var(--paper));
+  background-color: var(--paper);
+  color: var(--ink);
   border-radius: var(--radius-container);
   box-shadow: var(--glass-shadow);
 }
@@ -406,7 +425,7 @@
 
 .choice {
   border-radius: var(--radius-button);
-  background-color: var(--well);
+  background-color: var(--paper-well);
   cursor: pointer;
 }
 
@@ -417,7 +436,7 @@
 
 .status {
   border-radius: var(--radius-button);
-  background-color: var(--well);
+  background-color: var(--paper-well);
 }
 
 .device {
@@ -430,7 +449,7 @@
 
 .emoji-tile {
   border-radius: var(--radius-button);
-  background-color: var(--well);
+  background-color: var(--paper-well);
   box-shadow: var(--shadow);
 }
 

@@ -3,8 +3,9 @@
 //! the key backup is on, the recovery key and a way to make a new one, and
 //! the account's devices with how far each is trusted.
 //!
-//! It takes the window, as the trust page does, and the trust page takes
-//! it over this one while a step or a verification needs the user.
+//! It is a modal dialog over the window, which Escape, a press outside it
+//! and its close button close. The trust dialog opens over it while a step
+//! or a verification needs the user, and closes back to it.
 
 const zui = @import("zui");
 const icons = @import("icons");
@@ -27,22 +28,27 @@ const wrap: zui.style.Text = .{ .width = .fill, .wrap = .words };
 pub fn render(_: *@This(), ui: *Ui, props: Props) !void {
     const model = props.model;
     const trust = &model.trust;
-    const page = ui.open(.{ .width = .fill, .height = .fill, .align_main = .center, .align_cross = .center, .padding = .all(24) });
-    defer ui.close(page);
-    const card = ui.open(.{
+    // A body declares one root, and a dialog is two elements of the top
+    // layer, its backdrop and itself, so they stand inside an empty root.
+    // It fills the slot, which covers the window, so that the backdrop
+    // does too (.audit/probes/app-frontend/zui-gaps.md, entry 17), until
+    // zui's lane modal-backdrop lands.
+    const root = ui.open(.{ .width = .fill, .height = .fill });
+    defer ui.close(root);
+    const dialog = ui.openModal(.{
         .id = .named("card"),
         .width = .{ .fixed = 540 },
         .padding = .all(28),
         .gap = 16,
-        .classes = comptime &.{ .named("trust-card"), .named("glass") },
-    });
-    defer ui.close(card);
+        .classes = comptime &.{.named("trust-card")},
+    }, .{ .name = "Security" });
+    defer ui.close(dialog.node);
     {
         const head = ui.open(.{ .direction = .row, .width = .fill, .align_cross = .center, .gap = 10 });
         defer ui.close(head);
         look.text(ui, "Security", look.classes.page_title, .{ .width = .fill });
         const close = look.tool(ui, .named("close"), icons.x, "Close", .icon, look.classes.tool_icon);
-        if (ui.wasClicked(close) or ui.takeAction(card) == zui.input.actions.dismiss) props.state.showSecurity(false);
+        if (ui.wasClicked(close) or dialog.was_cancelled) props.state.showSecurity(false);
     }
 
     const security = trust.security orelse {

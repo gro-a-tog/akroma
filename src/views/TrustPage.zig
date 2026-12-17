@@ -1,11 +1,13 @@
-//! The trust page, which takes the window while trust needs the user, as
-//! the sign-in form takes it before: the steps of setting the account's
-//! security up and of recovering it on a new device, and the verification
-//! by emoji that the user opened.
+//! The trust dialog, a modal over the window while trust needs the user:
+//! the steps of setting the account's security up and of recovering it on
+//! a new device, and the verification by emoji that the user opened. The
+//! rooms and the timeline stay under it as they were, as zui's
+//! `Ui.openModal` keeps the views under a dialog.
 //!
-//! zui gives a program no modal that holds a field, so the page takes the
-//! window rather than float over the rooms
-//! (`.audit/probes/client-trust/zui-gaps.md`, entry 1).
+//! Escape and a press outside the card close it as the step's way out
+//! does: "Not now" or "Cancel", and for a verification its cancel. The
+//! step that makes the keys has no way out, and neither has the recovery
+//! key, which shows only once and must be saved.
 //!
 //! The recovery key shows here and nowhere else, once, in a well of code
 //! type. The field of a secret lets go of what it holds as soon as the
@@ -25,6 +27,9 @@ const verification = @import("verification.zig");
 
 /// Whether the recovery key that shows went to the clipboard.
 is_copied: bool = false,
+/// The step the dialog showed last, so that a step that asks for a secret
+/// gives its field the focus once, when it shows.
+shown_step: ?Trust.Step = null,
 
 pub const Props = struct {
     model: *Model,
@@ -37,46 +42,80 @@ pub fn render(page_view: *TrustPage, ui: *Ui, props: Props) !void {
     const model = props.model;
     const state = props.state;
     const trust = &model.trust;
-    const page = ui.open(.{ .width = .fill, .height = .fill, .align_main = .center, .align_cross = .center, .padding = .all(24) });
-    defer ui.close(page);
-    const card = ui.open(.{
+    const flow = trust.openFlow();
+    // A body declares one root, and a dialog is two elements of the top
+    // layer, its backdrop and itself, so they stand inside an empty root.
+    // It fills the slot, which covers the window, so that the backdrop
+    // does too (.audit/probes/app-frontend/zui-gaps.md, entry 17), until
+    // zui's lane modal-backdrop lands.
+    const root = ui.open(.{ .width = .fill, .height = .fill });
+    defer ui.close(root);
+    const dialog = ui.openModal(.{
         .id = .named("card"),
         .width = .{ .fixed = 540 },
         .padding = .all(28),
         .gap = 14,
-        .classes = comptime &.{ .named("trust-card"), .named("glass") },
+        .classes = comptime &.{.named("trust-card")},
+    }, .{
+        .name = if (flow != null) "Verification" else titleOf(trust.step, state.is_passphrase),
+        .is_alert = flow == null and trust.step == .sign_out,
     });
-    defer ui.close(card);
+    defer ui.close(dialog.node);
+    const is_cancelled = dialog.was_cancelled;
 
-    if (trust.openFlow()) |f| return verification.render(ui, model, f);
+    if (flow) |f| return verification.render(ui, model, f, is_cancelled);
     if (trust.step != .recovery_key) page_view.is_copied = false;
+    // The focus moves only in an event pass, which declares the step the
+    // pass began with, so a step's field takes it the frame after the
+    // step shows, as the composer takes it (`Composer.zig`).
+    if (ui.mode == .render and page_view.shown_step != trust.step) {
+        page_view.shown_step = trust.step;
+        if (trust.step == .password or trust.step == .recovery) ui.runNextFrame(focus_secret);
+    }
     switch (trust.step) {
         .none, .setting_up => {
-            look.text(ui, "Setting up encryption", look.classes.page_title, .{});
+            look.text(ui, titleOf(.setting_up, false), look.classes.page_title, .{});
             look.text(ui, "Making the keys that keep your messages safe…", look.classes.secondary, wrap);
         },
-        .password => try password(ui, trust, state),
+        .password => try password(ui, trust, state, is_cancelled),
         .recovery_key => page_view.recoveryKey(ui, trust),
-        .unverified => try unverified(ui, trust),
-        .recovery => try recovery(ui, trust, state),
-        .sign_out => try signOut(ui, trust),
+        .unverified => try unverified(ui, trust, is_cancelled),
+        .recovery => try recovery(ui, trust, state, is_cancelled),
+        .sign_out => try signOut(ui, trust, is_cancelled),
     }
+}
+
+/// The title of `step`, which its heading shows and a screen reader names
+/// the dialog by.
+fn titleOf(step: Trust.Step, is_passphrase: bool) []const u8 {
+    return switch (step) {
+        .none, .setting_up => "Setting up encryption",
+        .password => "Confirm it is you",
+        .recovery_key => "Save your recovery key",
+        .unverified => "Verify this device",
+        .recovery => if (is_passphrase) "Enter your passphrase" else "Enter your recovery key",
+        .sign_out => "Keep your keys before you sign out",
+    };
 }
 
 const wrap: zui.style.Text = .{ .width = .fill, .wrap = .words };
 
+/// The timer that gives the field of a secret the focus.
+const focus_secret: zui.Tape.Id = .named("focus-secret");
+
 /// The server asks for the password before it takes the account's new
 /// cross-signing keys.
-fn password(ui: *Ui, trust: *Trust, state: *State) !void {
-    heading(ui, icons.key_round, "Confirm it is you");
+fn password(ui: *Ui, trust: *Trust, state: *State, is_cancelled: bool) !void {
+    heading(ui, icons.key_round, titleOf(.password, false));
     look.text(ui, "Your homeserver asks for your password once more before it keeps the keys that prove your devices are yours.", look.classes.secondary, wrap);
     const field = secretField(ui, state, "Password", trust.failure == .refused);
+    if (ui.isDue(focus_secret)) ui.focus(field.node);
     failure(ui, trust);
     const row = actions(ui);
     const later = button(ui, .named("later"), "Not now", .tool, trust.is_pending);
     const is_sent = button(ui, .named("send"), if (trust.is_pending) "Checking…" else "Continue", .droplet, trust.is_pending);
     ui.close(row);
-    if (later) trust.show(.none);
+    if (later or (is_cancelled and !trust.is_pending)) trust.show(.none);
     if ((is_sent or field.submitted) and !trust.is_pending) {
         try trust.setUpWithPassword(state.secret.bytes.items);
         state.forgetSecret();
@@ -85,7 +124,7 @@ fn password(ui: *Ui, trust: *Trust, state: *State) !void {
 
 /// The recovery key, the one time it shows.
 fn recoveryKey(page_view: *TrustPage, ui: *Ui, trust: *Trust) void {
-    heading(ui, icons.key_round, "Save your recovery key");
+    heading(ui, icons.key_round, titleOf(.recovery_key, false));
     const key = trust.recovery_key orelse {
         look.text(ui, "Making your recovery key…", look.classes.secondary, wrap);
         return;
@@ -108,8 +147,8 @@ fn recoveryKey(page_view: *TrustPage, ui: *Ui, trust: *Trust) void {
 
 /// A new device of an account that has an identity: the ways to prove it
 /// is the user's.
-fn unverified(ui: *Ui, trust: *Trust) !void {
-    heading(ui, icons.shield_alert, "Verify this device");
+fn unverified(ui: *Ui, trust: *Trust, is_cancelled: bool) !void {
+    heading(ui, icons.shield_alert, titleOf(.unverified, false));
     look.text(ui, "Your account is set up on other devices. Prove that this one is yours, and it reads your encrypted messages and others trust it.", look.classes.secondary, wrap);
     const asking = trust.is_pending;
     if (choice(ui, .named("other-device"), icons.smartphone, if (asking) "Asking your other devices…" else "Use another device", "Compare emoji with a device you are signed in on.", asking)) {
@@ -122,13 +161,13 @@ fn unverified(ui: *Ui, trust: *Trust) !void {
     const row = actions(ui);
     const later = button(ui, .named("later"), "Not now", .tool, false);
     ui.close(row);
-    if (later) trust.show(.none);
+    if (later or is_cancelled) trust.show(.none);
 }
 
 /// The recovery key or the passphrase, which opens secret storage.
-fn recovery(ui: *Ui, trust: *Trust, state: *State) !void {
+fn recovery(ui: *Ui, trust: *Trust, state: *State, is_cancelled: bool) !void {
     const is_passphrase = state.is_passphrase;
-    heading(ui, icons.key_round, if (is_passphrase) "Enter your passphrase" else "Enter your recovery key");
+    heading(ui, icons.key_round, titleOf(.recovery, is_passphrase));
     look.text(ui, "It opens the keys that you kept on the server, and this device reads your messages from before.", look.classes.secondary, wrap);
     {
         const segments = ui.open(.{ .id = .named("kind"), .direction = .row, .width = .fill, .classes = comptime &.{.named("segments")} });
@@ -143,11 +182,15 @@ fn recovery(ui: *Ui, trust: *Trust, state: *State) !void {
         }
     }
     const field = secretField(ui, state, if (is_passphrase) "Passphrase" else "Recovery key", trust.failure == .wrong_key);
+    if (ui.isDue(focus_secret)) ui.focus(field.node);
     failure(ui, trust);
     const row = actions(ui);
     const back = button(ui, .named("back"), "Back", .tool, trust.is_pending);
     const is_sent = button(ui, .named("send"), if (trust.is_pending) "Unlocking…" else "Unlock", .droplet, trust.is_pending);
     ui.close(row);
+    // Escape closes the dialog, wherever it was opened from, and Back goes
+    // to the step before.
+    if (is_cancelled and !trust.is_pending) trust.show(.none);
     if (back) {
         const security = trust.security orelse Trust.Security{};
         trust.show(if (security.has_identity and !security.is_verified) .unverified else .none);
@@ -160,8 +203,8 @@ fn recovery(ui: *Ui, trust: *Trust, state: *State) !void {
 
 /// The room keys that a sign-out would lose, and the ways on: turn key
 /// backup on first where this device can, sign out anyway, or stay.
-fn signOut(ui: *Ui, trust: *Trust) !void {
-    heading(ui, icons.shield_alert, "Keep your keys before you sign out");
+fn signOut(ui: *Ui, trust: *Trust, is_cancelled: bool) !void {
+    heading(ui, icons.shield_alert, titleOf(.sign_out, false));
     const security = trust.security orelse Trust.Security{};
     const count = trust.unbacked_keys;
     const is_one = count == 1;
@@ -189,7 +232,7 @@ fn signOut(ui: *Ui, trust: *Trust) !void {
     const anyway = button(ui, .named("sign-out-anyway"), "Sign out anyway", .destructive, trust.is_pending);
     const back_up = can_back_up and button(ui, .named("back-up"), if (trust.is_pending) "Turning backup on…" else "Turn on key backup", .droplet, trust.is_pending);
     ui.close(row);
-    if (stay) trust.show(.none);
+    if (stay or (is_cancelled and !trust.is_pending)) trust.show(.none);
     if (anyway) try trust.signOutAnyway();
     if (back_up) try trust.makeRecoveryKey();
 }
@@ -512,7 +555,8 @@ test "the security page opens from the account's menu, and members and messages 
     try w.expectText("Not verified");
     try w.click(.{ .id = .named("new-recovery-key") });
     try testing.expectEqual(.new_recovery_key, std.meta.activeTag(lastRequest(&proof.model).?));
-    try w.click(.{ .id = .named("close") });
+    // The members' pane stays under the dialog, with a close of its own.
+    try w.click(.{ .id = .named("close"), .in = .named("card") });
     try w.expectNoText("PHONE");
 
     // Ines is not verified: her row offers to verify her.

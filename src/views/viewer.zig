@@ -7,16 +7,9 @@
 //! the file itself, so that it shows every pixel the sender sent. Until it
 //! came the thumbnail stands in, as large.
 //!
-//! It is an anchored element, which draws in zui's top layer over every
-//! view and takes the pointer first, as the backdrop of zui's own modal
-//! dialog does (src/dialog.zig of zui). The view's root fills the slot the
-//! shell gives it, as large as the window, and the layer, as large as that,
-//! stands below an empty box at the root's top-left corner, which puts it
-//! over the window. A layer of `position: fixed` with a z-index
-//! drew under the panes mounted after it, or nowhere when mounted after
-//! them (.audit/probes/client-media/zui-gaps.md).
-
-const Viewer = @This();
+//! It is a modal dialog as large as the window (`Ui.openModal`), so that
+//! nothing under it takes the pointer or the keys while it shows, and the
+//! focus goes back to the picture that opened it when it closes.
 
 const zui = @import("zui");
 const icons = @import("icons");
@@ -27,10 +20,6 @@ const State = @import("State.zig");
 const look = @import("look.zig");
 const pictures = @import("pictures.zig");
 
-/// Whether the viewer took the focus, which it does once, so that Escape
-/// reaches it.
-is_focused: bool = false,
-
 pub const Props = struct {
     model: *Model,
     state: *State,
@@ -40,32 +29,8 @@ pub const Props = struct {
     revision: u64,
 };
 
-pub fn render(viewer: *Viewer, ui: *Ui, props: Props) !void {
+pub fn render(_: *@This(), ui: *Ui, props: Props) !void {
     const state = props.state;
-    const root = ui.open(.{ .width = .fill, .height = .fill });
-    defer ui.close(root);
-    const corner = ui.open(.{});
-    ui.close(corner);
-    const backdrop = ui.open(.{
-        .id = .named("backdrop"),
-        .position = .{ .anchored = .{ .to = corner } },
-        .width = .{ .percent = 1 },
-        .height = .{ .percent = 1 },
-        .padding = .all(24),
-        .gap = 12,
-        .align_cross = .center,
-        .clickable = true,
-        .focusable = true,
-        .key_context = .named("viewer"),
-        .classes = comptime &.{.named("viewer")},
-    });
-    defer ui.close(backdrop);
-    if (ui.takeAction(backdrop) == zui.input.actions.dismiss or ui.wasClicked(backdrop)) return state.closeViewer();
-    if (ui.isDue(.named("focus"))) {
-        ui.focus(backdrop);
-        viewer.is_focused = true;
-    } else if (!viewer.is_focused) ui.runNextFrame(.named("focus"));
-
     const r = props.model.room(props.viewing.room) orelse return state.closeViewer();
     const index = r.findItem(props.viewing.event_id) orelse return state.closeViewer();
     const image = switch (r.items.items[index].content) {
@@ -73,6 +38,27 @@ pub fn render(viewer: *Viewer, ui: *Ui, props: Props) !void {
         else => return state.closeViewer(),
     };
     const name = if (image.file) |file| file.name else image.caption orelse "Picture";
+    // A body declares one root, and a dialog is two elements of the top
+    // layer, its backdrop and itself, so they stand inside an empty root.
+    // It fills the slot, which covers the window, so that the backdrop
+    // does too (.audit/probes/app-frontend/zui-gaps.md, entry 17), until
+    // zui's lane modal-backdrop lands.
+    const root = ui.open(.{ .width = .fill, .height = .fill });
+    defer ui.close(root);
+    const dialog = ui.openModal(.{
+        .id = .named("backdrop"),
+        .width = .{ .percent = 1 },
+        .height = .{ .percent = 1 },
+        .padding = .all(24),
+        .gap = 12,
+        .align_cross = .center,
+        .clickable = true,
+        .classes = comptime &.{.named("viewer")},
+    }, .{ .name = name });
+    const backdrop = dialog.node;
+    defer ui.close(backdrop);
+    if (dialog.was_cancelled or ui.wasClicked(backdrop)) return state.closeViewer();
+
     {
         const bar = ui.open(.{ .direction = .row, .width = .fill, .align_cross = .center, .gap = 8 });
         defer ui.close(bar);
@@ -99,5 +85,4 @@ pub fn render(viewer: *Viewer, ui: *Ui, props: Props) !void {
         .loading => look.text(ui, "Loading the picture…", comptime &.{ .named("type-secondary"), .named("viewer-note") }, .{}),
         .failed => look.text(ui, "The picture cannot be shown.", comptime &.{ .named("type-secondary"), .named("viewer-note") }, .{}),
     }
-    ui.describe(backdrop, .{ .role = .dialog, .name = name });
 }

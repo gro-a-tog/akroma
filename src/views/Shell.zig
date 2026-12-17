@@ -8,7 +8,9 @@
 //! actions that concern the whole window, from a key or from a view that
 //! dispatches them, since every action passes it: moving between rooms,
 //! the members, going back, and the question before leaving a room. Over
-//! it all, the viewer shows a picture whole.
+//! it all, in modal dialogs that keep the rooms and the timeline as they
+//! were under them, the viewer shows a picture whole, the security page
+//! the account's keys, and the trust dialog a step that needs the user.
 
 const Shell = @This();
 
@@ -25,7 +27,7 @@ const sign_in = @import("sign_in.zig");
 const RoomList = @import("RoomList.zig");
 const RoomView = @import("RoomView.zig");
 const Members = @import("Members.zig");
-const Viewer = @import("Viewer.zig");
+const viewer = @import("viewer.zig");
 const TrustPage = @import("TrustPage.zig");
 const security_page = @import("security_page.zig");
 const verification = @import("verification.zig");
@@ -53,25 +55,8 @@ pub fn render(shell: *Shell, ui: *Ui, props: Props) !void {
     // sign-out shows the form empty.
     if (state.password.bytes.items.len != 0) state.forgetPassword();
 
-    // While trust needs the user, its page takes the window, as the
-    // sign-in form does, and then the security page while it is open.
-    if (model.trust.hasPage()) {
-        _ = ui.mount(TrustPage, .{ .model = model, .state = state, .revision = model.trust.revision, .state_revision = state.revision }, .{
-            .id = .named("trust"),
-            .width = .fill,
-            .height = .fill,
-        });
-        return;
-    }
-    if (state.secret.bytes.items.len != 0) state.forgetSecret();
-    if (state.is_security_shown) {
-        _ = ui.mount(security_page, .{ .model = model, .state = state, .revision = model.trust.revision }, .{
-            .id = .named("security"),
-            .width = .fill,
-            .height = .fill,
-        });
-        return;
-    }
+    // The secret's field lives only while the trust dialog shows it.
+    if (!model.trust.hasPage() and state.secret.bytes.items.len != 0) state.forgetSecret();
     if (model.trust.incoming()) |f| try verification.banner(ui, model, f);
 
     try shell.takeActions(ui, model, state);
@@ -85,18 +70,6 @@ pub fn render(shell: *Shell, ui: *Ui, props: Props) !void {
         comptime &.{ .named("shell"), .named("has-room"), .named("has-members") }
     else
         comptime &.{ .named("shell"), .named("has-room") };
-    // The viewer draws in the top layer. Its slot is as large as the
-    // window, whose size it hands the viewer, and out of flow, so that it
-    // takes no room from the panes.
-    if (state.viewing) |viewing| {
-        const viewed = model.room(viewing.room);
-        _ = ui.mount(Viewer, .{
-            .model = model,
-            .state = state,
-            .viewing = viewing,
-            .revision = if (viewed) |v| v.revision else 0,
-        }, .{ .id = .named("viewer"), .position = .absolute, .inset = &.zero, .width = .{ .percent = 1 }, .height = .{ .percent = 1 } });
-    }
     {
         const shell_node = ui.open(.{ .id = .named("shell"), .direction = .row, .width = .fill, .height = .fill, .position = .relative, .z_index = 0, .classes = classes });
         defer ui.close(shell_node);
@@ -108,6 +81,42 @@ pub fn render(shell: *Shell, ui: *Ui, props: Props) !void {
         const glass = ui.open(.{ .position = .absolute, .inset = &.zero, .z_index = -1, .classes = comptime &.{.named("glass")} });
         ui.close(glass);
         try panes(ui, model, state, shown);
+    }
+    try dialogs(ui, model, state);
+}
+
+/// The modal dialogs over the shell, each mounted in a slot out of flow,
+/// since a dialog stands in the top layer against the window. One declared
+/// later opens over one before it, so a step of trust opens over the
+/// security page and closes back to it.
+///
+/// Each slot covers the window, though the dialog in it needs no room:
+/// zui sizes the backdrop of a modal that a mounted view declares by that
+/// view's space and not by the window
+/// (.audit/probes/app-frontend/zui-gaps.md, entry 17). The slot's inset
+/// and size go once zui's lane modal-backdrop lands.
+fn dialogs(ui: *Ui, model: *Model, state: *State) !void {
+    const slot: zui.style.Box = .{ .position = .absolute, .inset = &.zero, .width = .{ .percent = 1 }, .height = .{ .percent = 1 } };
+    if (state.viewing) |viewing| {
+        const viewed = model.room(viewing.room);
+        var box = slot;
+        box.id = .named("viewer");
+        _ = ui.mount(viewer, .{
+            .model = model,
+            .state = state,
+            .viewing = viewing,
+            .revision = if (viewed) |v| v.revision else 0,
+        }, box);
+    }
+    if (state.is_security_shown) {
+        var box = slot;
+        box.id = .named("security");
+        _ = ui.mount(security_page, .{ .model = model, .state = state, .revision = model.trust.revision }, box);
+    }
+    if (model.trust.hasPage()) {
+        var box = slot;
+        box.id = .named("trust");
+        _ = ui.mount(TrustPage, .{ .model = model, .state = state, .revision = model.trust.revision, .state_revision = state.revision }, box);
     }
 }
 
@@ -468,12 +477,17 @@ test "a click on a picture shows it over the whole window, which a click on its 
     try w.clickAt(.{ .id = .named("shell") }, .{ .x = 5, .y = 300 });
     try std.testing.expectEqual(null, proof.state.viewing);
 
-    // It takes the focus the frame after it opens, so that Escape reaches it.
-    try w.click(.{ .id = .named("picture") });
+    // It takes the focus the frame after it opens, so that Escape reaches
+    // it, and gives it back to the picture, which Enter opens again.
+    const picture: zui.testing.Harness.Target = .{ .id = .named("picture") };
+    try w.click(picture);
     try proof.wait(16);
     try w.key("escape");
     try std.testing.expectEqual(null, proof.state.viewing);
     try std.testing.expectError(error.TargetNotFound, w.find(.{ .id = .named("backdrop") }));
+    try std.testing.expect(try w.isFocused(picture));
+    try w.key("enter");
+    try std.testing.expect(proof.state.viewing != null);
 }
 
 test "Ctrl+K finds a room by its name, and Enter opens it" {
@@ -497,4 +511,155 @@ test "Ctrl+K finds a room by its name, and Enter opens it" {
     try w.expectText("Matching rooms");
     try w.key("enter");
     try std.testing.expectEqual(proof.model.roomById("!zig:example.org").?.key, proof.state.shown.?);
+}
+
+test "a dialog over a scrolled timeline takes the wheel and Tab, and Escape or a press outside closes it" {
+    const Target = zui.testing.Harness.Target;
+    var proof: Proof = undefined;
+    try proof.init(std.testing.allocator);
+    defer proof.deinit();
+    try proof.source.signInNow(&proof.model, proof.now_ms);
+    proof.state.show(proof.model.roomById("!zig:example.org").?);
+    proof.model.trust.setSecurity(.{ .has_identity = true, .is_verified = true, .holds_keys = true, .has_backup = true, .is_backing_up = true, .has_storage = true }, &.{});
+    try proof.open();
+    const w = proof.driver;
+    const list: Target = .{ .id = .named("messages") };
+    const start = try w.scrollOffset(list);
+    try w.scroll(list, .{ .x = 0, .y = -400 });
+    const scrolled = try w.scrollOffset(list);
+    try std.testing.expect(scrolled.y != start.y);
+
+    // The security page opens over the timeline, which a wheel no longer
+    // reaches.
+    const close: Target = .{ .id = .named("close"), .in = .named("card") };
+    try w.click(.{ .id = .named("account") });
+    try w.click(.{ .id = .named("security"), .in = .named("account-menu") });
+    try w.expectText("Key backup");
+    try w.scroll(list, .{ .x = 0, .y = -400 });
+    try std.testing.expectEqual(scrolled, try w.scrollOffset(list));
+    // Tab goes round the dialog's own elements, and never out of it.
+    var is_round = false;
+    for (0..12) |_| {
+        try w.key("tab");
+        try std.testing.expect(!try w.isFocused(.{ .id = .named("account") }));
+        try std.testing.expect(!try w.isFocused(.{ .id = .named("draft") }));
+        if (try w.isFocused(close)) is_round = true;
+    }
+    try std.testing.expect(is_round);
+    try w.key("escape");
+    try std.testing.expectError(error.TargetNotFound, w.find(close));
+    try std.testing.expectEqual(scrolled, try w.scrollOffset(list));
+
+    // A press outside closes it, and reaches nothing under it.
+    try w.click(.{ .id = .named("account") });
+    try w.click(.{ .id = .named("security"), .in = .named("account-menu") });
+    try w.click(.{ .id = .named("new-room") });
+    try std.testing.expectError(error.TargetNotFound, w.find(close));
+    try std.testing.expectError(error.TargetNotFound, w.find(.{ .id = .named("new-room-form") }));
+    try std.testing.expectEqual(scrolled, try w.scrollOffset(list));
+}
+
+test "a dialog that an offer opens gives the focus back to the offer when it closes" {
+    var proof: Proof = undefined;
+    try proof.init(std.testing.allocator);
+    defer proof.deinit();
+    try proof.source.signInNow(&proof.model, proof.now_ms);
+    proof.state.show(proof.model.roomById("!security:example.org").?);
+    proof.model.trust.setSecurity(.{ .has_identity = true, .has_storage = true }, &.{});
+    try proof.open();
+    const w = proof.driver;
+    const offer: zui.testing.Harness.Target = .{ .id = .named("recovery-key") };
+    try w.click(offer);
+    try w.expectText("Enter your recovery key");
+    try std.testing.expect(!try w.isFocused(offer));
+    // The field takes the focus the frame after the step shows.
+    const secret: zui.testing.Harness.Target = .{ .id = .named("secret"), .in = .named("card") };
+    try proof.wait(16);
+    try std.testing.expect(try w.isFocused(secret));
+    // A step that the dialog moves to gives its field the focus too.
+    try w.click(.{ .id = .named("back"), .in = .named("card") });
+    try w.click(.{ .id = .named("use-recovery-key"), .in = .named("card") });
+    try proof.wait(16);
+    try std.testing.expect(try w.isFocused(secret));
+    try w.key("escape");
+    try std.testing.expectEqual(Model.Trust.Step.none, proof.model.trust.step);
+    try w.expectNoText("Enter your recovery key");
+    try std.testing.expect(try w.isFocused(offer));
+    // Enter on the offer, under its message, opens the dialog again.
+    try w.key("enter");
+    try std.testing.expectEqual(Model.Trust.Step.recovery, proof.model.trust.step);
+}
+
+/// Meniscus's `--scrim` of the light scheme, rgb(36 49 64 / 30%), as the
+/// renderer draws it.
+const scrim: zui.geometry.Color = .{ .r = 36, .g = 49, .b = 64, .a = 77 };
+
+/// Whether the last frame drew the scrim over the whole window, as a
+/// dialog's `::backdrop` draws it, as `countQuads` of zui's src/modal.zig
+/// finds a backdrop.
+fn isDimmed(w: *const zui.testing.Harness.Driver) !bool {
+    const records = try w.records(std.testing.allocator);
+    defer std.testing.allocator.free(records);
+    const window: zui.geometry.Rect = .{ .w = 1120, .h = 740 };
+    for (records) |record| {
+        if (record.kind == .quad and std.meta.eql(record.rect, window) and std.meta.eql(record.color, scrim)) return true;
+    }
+    return false;
+}
+
+test "a dialog dims the whole window under it, whichever view declares it" {
+    var proof: Proof = undefined;
+    try proof.init(std.testing.allocator);
+    defer proof.deinit();
+    try proof.source.signInNow(&proof.model, proof.now_ms);
+    proof.state.show(proof.model.roomById("!security:example.org").?);
+    proof.model.trust.setSecurity(.{ .has_identity = true, .has_storage = true }, &.{});
+    try proof.open();
+    const w = proof.driver;
+    try std.testing.expect(!try isDimmed(w));
+
+    try w.click(.{ .id = .named("recovery-key") });
+    try w.expectText("Enter your recovery key");
+    try std.testing.expect(try isDimmed(w));
+    try w.key("escape");
+    try std.testing.expect(!try isDimmed(w));
+
+    try w.click(.{ .id = .named("account") });
+    try w.click(.{ .id = .named("security"), .in = .named("account-menu") });
+    try w.expectText("Key backup");
+    try std.testing.expect(try isDimmed(w));
+    try w.key("escape");
+    try std.testing.expect(!try isDimmed(w));
+}
+
+test "Enter opens a message's menu, and presses the item that has the focus" {
+    var proof: Proof = undefined;
+    try proof.init(std.testing.allocator);
+    defer proof.deinit();
+    try proof.source.signInNow(&proof.model, proof.now_ms);
+    const r = proof.model.roomById("!zig:example.org").?;
+    proof.state.show(r);
+    try proof.open();
+    const w = proof.driver;
+
+    // The newest message that is no change of membership, whose serial is
+    // not the room's key (`Proof.messageTop`).
+    var newest: u64 = 0;
+    var i = r.items.items.len;
+    while (i != 0) {
+        i -= 1;
+        const item = r.items.items[i];
+        if (item.content != .membership and item.serial != @backingInt(r.key)) {
+            newest = item.serial;
+            break;
+        }
+    }
+    try w.focus(.{ .id = .named("message"), .in = .index(newest) });
+    try w.key("enter");
+    const reply: zui.testing.Harness.Target = .{ .id = .named("reply"), .in = .named("menu") };
+    _ = try w.find(reply);
+    try w.focus(reply);
+    try w.key("enter");
+    try std.testing.expect(proof.state.reply_to != null);
+    try std.testing.expectError(error.TargetNotFound, w.find(reply));
 }

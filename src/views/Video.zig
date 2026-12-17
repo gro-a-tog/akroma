@@ -151,7 +151,7 @@ fn playButton(video: *Video, ui: *Ui, props: Props) !void {
             .ready => {},
         }
     };
-    const button = ui.open(.{ .id = .named("play"), .clickable = true, .focusable = true, .align_main = .center, .align_cross = .center, .classes = comptime &.{.named("play")} });
+    const button = ui.open(.{ .id = .named("play"), .clickable = true, .focusable = true, .key_context = look.button_context, .align_main = .center, .align_cross = .center, .classes = comptime &.{.named("play")} });
     defer ui.close(button);
     ui.icon(icons.play, .{ .size = 18 });
     ui.describe(button, .{ .role = .button, .name = "Play" });

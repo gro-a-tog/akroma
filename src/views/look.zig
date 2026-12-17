@@ -100,9 +100,11 @@ const languages = [_][]const u8{ "ja", "zh-Hans", "zh-Hant", "ko" };
 /// A tool: a button with no face until the pointer is on it, holding an
 /// icon, its name, or both, as `shows` says. A tool reads its name to a
 /// screen reader, and one that shows only its icon tells it in a tooltip.
-/// Returns its node, which the caller asks `wasClicked`.
+/// Its key context, `button`, has Enter press it inside a message too,
+/// whose own Enter opens its menu (`keys.keymap`). Returns its node, which
+/// the caller asks `wasClicked`.
 pub fn tool(ui: *Ui, id: zui.Tape.Id, icon: ?zui.icon.Icon, name: []const u8, shows: Shows, box_classes: []const Class) Ui.Node {
-    const node = ui.open(.{ .id = id, .clickable = true, .focusable = true, .classes = box_classes });
+    const node = ui.open(.{ .id = id, .clickable = true, .focusable = true, .key_context = button_context, .classes = box_classes });
     defer ui.close(node);
     if (icon) |drawn| ui.icon(drawn, .{ .size = 16 });
     if (shows == .icon_and_name) ui.write(name, .{});
@@ -112,6 +114,9 @@ pub fn tool(ui: *Ui, id: zui.Tape.Id, icon: ?zui.icon.Icon, name: []const u8, sh
 }
 
 pub const Shows = enum { icon, icon_and_name };
+
+/// The key context of a button, in which Enter presses it.
+pub const button_context: zui.Tape.Id = .named("button");
 
 /// Declares `words` in an element of `text_classes`, which the sheet
 /// gives its font, size and ink, since a text takes no class of its own.

@@ -151,7 +151,7 @@ pub const Item = struct {
     send_state: SendState = .remote,
     /// How far the device that sent it is trusted, for a message that came
     /// encrypted, and null for one that did not.
-    sender_trust: ?Trust.DeviceTrust = null,
+    sender_trust: ?Trust.SenderTrust = null,
     /// Whether it was the oldest item the room held when a page of older
     /// ones came in front of it. A message after the page goes on no group
     /// of the page's, so that its row keeps the height it had.

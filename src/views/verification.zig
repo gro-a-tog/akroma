@@ -67,9 +67,19 @@ pub fn render(ui: *Ui, model: *Model, f: *Trust.Flow) !void {
             }
         },
         .done => {
-            heading(ui, icons.shield_check, if (is_own) "This device is verified" else std.mem.print(&title_buffer, "{s} is verified", .{name}) catch "Verified", .verified);
-            look.text(ui, if (is_own)
+            // Of the account's own devices, the one that asked is the new
+            // one, which the other verified.
+            const title_done = if (is_own and f.is_ours)
+                "This device is verified"
+            else if (is_own)
+                std.mem.print(&title_buffer, "Your device {s} is verified", .{f.other_device orelse ""}) catch "Your device is verified"
+            else
+                std.mem.print(&title_buffer, "{s} is verified", .{name}) catch "Verified";
+            heading(ui, icons.shield_check, title_done, .verified);
+            look.text(ui, if (is_own and f.is_ours)
                 "Your devices trust each other. This one reads your encrypted messages, and others see that it is yours."
+            else if (is_own)
+                "Your devices trust each other. It reads your encrypted messages, and others see that it is yours."
             else
                 "Messages from their verified devices show no warning, and you will know if their keys change.", look.classes.secondary, wrap);
             const row = TrustPage.actions(ui);

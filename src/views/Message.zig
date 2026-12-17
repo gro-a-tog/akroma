@@ -133,7 +133,11 @@ pub fn render(message: *Message, ui: *Ui, props: Props) !void {
     {
         const notes = ui.open(.{ .direction = .row, .gap = 8, .align_cross = .center });
         if (item.is_edited) look.text(ui, "(edited)", look.classes.micro, .{});
-        if (item.sender_trust == .unverified) unverifiedMark(ui);
+        if (item.sender_trust) |sender_trust| switch (sender_trust) {
+            .unverified => unverifiedMark(ui),
+            .unknown_device => unknownMark(ui),
+            .cross_signed, .verified => {},
+        };
         switch (item.send_state) {
             .remote => {},
             .sending, .sent => look.text(ui, "Sending…", look.classes.micro, .{}),
@@ -389,6 +393,17 @@ fn unverifiedMark(ui: *Ui) void {
     ui.write("Unverified device", .{});
     ui.describe(node, .{ .role = .status, .name = "Sent from a device that its owner has not verified" });
     ui.tooltip(node, "Its sender has not verified the device that sent it", .{});
+}
+
+/// The mark of a message whose key came from the key backup or another
+/// device, which names no device that sent it.
+fn unknownMark(ui: *Ui) void {
+    const node = ui.open(.{ .id = .named("unknown-device"), .direction = .row, .align_cross = .center, .gap = 3, .classes = comptime &.{ .named("trust-mark"), .named("type-micro") } });
+    defer ui.close(node);
+    ui.icon(icons.shield_alert, .{ .size = 12 });
+    ui.write("Sender not confirmed", .{});
+    ui.describe(node, .{ .role = .status, .name = "This device cannot confirm which device sent it" });
+    ui.tooltip(node, "Its key came from your backup or another device, so this device cannot confirm which device sent it", .{});
 }
 
 fn daySeparator(ui: *Ui, ts: i64, now_ms: i64) void {

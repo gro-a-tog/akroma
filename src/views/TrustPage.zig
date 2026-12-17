@@ -428,6 +428,16 @@ test "emoji that differ end the verification, which says why" {
     try proof.open();
     const w = proof.driver;
     try w.expectText("Verify your device");
+    // The device that accepted names the other one once it is done.
+    flow.is_ours = false;
+    flow.state = .done;
+    try proof.model.trust.setFlows(&.{flow}, null);
+    try redraw(&proof);
+    try w.expectText("Your device PHONE is verified");
+    flow.is_ours = true;
+    flow.state = .comparing;
+    try proof.model.trust.setFlows(&.{flow}, null);
+    try redraw(&proof);
     try w.click(.{ .id = .named("mismatch") });
     try testing.expectEqualStrings("tx", lastRequest(&proof.model).?.mismatch);
 
@@ -488,4 +498,11 @@ test "the security page opens from the account's menu, and members and messages 
     proof.model.touch();
     try redraw(&proof);
     try w.expectText("Unverified device");
+    // A key from the backup names no device that sent the message.
+    r.items.items[newest].sender_trust = .unknown_device;
+    r.touchItem(newest);
+    proof.model.touch();
+    try redraw(&proof);
+    try w.expectNoText("Unverified device");
+    try w.expectText("Sender not confirmed");
 }

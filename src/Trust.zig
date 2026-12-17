@@ -143,12 +143,25 @@ pub const UserTrust = enum {
     changed,
 };
 
-/// How far the device that sent a message is trusted, as matrix-sdk's
-/// `Trust.DeviceTrust` says.
+/// How far a device is trusted, as matrix-sdk's `Trust.DeviceTrust` says.
 pub const DeviceTrust = enum {
     /// No one verified it: neither its owner nor this account.
     unverified,
     /// Its owner signed it, and this account has not verified the owner.
+    cross_signed,
+    verified,
+};
+
+/// How far the sender of a decrypted message is known: the trust of the
+/// device that sent it, or that this device cannot tell which device that
+/// was.
+pub const SenderTrust = enum {
+    /// Its key came from the key backup or was forwarded by another
+    /// device, and so names no device that sent it: matrix-sdk gives no
+    /// `sender_device` for such a session (its `crypto/Machine.zig`,
+    /// `senderDevice`).
+    unknown_device,
+    unverified,
     cross_signed,
     verified,
 };

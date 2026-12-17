@@ -82,7 +82,7 @@ pub const UserMark = struct { user_id: []const u8, trust: Trust.UserTrust };
 /// A message that came encrypted, as it reads now.
 pub const Decrypted = struct {
     event_id: []const u8,
-    sender_trust: ?Trust.DeviceTrust,
+    sender_trust: ?Trust.SenderTrust,
     /// The message, for one that decrypted.
     happening: ?Worker.Happening,
 };
@@ -397,12 +397,12 @@ fn userTrustOf(w: *Worker, user_id: []const u8) Trust.UserTrust {
 
 /// How far the device that sent `entry` is trusted, for an event that came
 /// encrypted, and null for one that did not.
-pub fn senderTrust(w: *Worker, entry: matrix.room.Timeline.Entry) ?Trust.DeviceTrust {
+pub fn senderTrust(w: *Worker, entry: matrix.room.Timeline.Entry) ?Trust.SenderTrust {
     if (entry.encryption != .decrypted) return null;
-    const device_id = entry.sender_device orelse return .unverified;
+    const device_id = entry.sender_device orelse return .unknown_device;
     const device_trust = w.client.deviceTrust(entry.sender, device_id) catch return .unverified;
     return switch (device_trust) {
-        inline else => |t| @field(Trust.DeviceTrust, @tagName(t)),
+        inline else => |t| @field(Trust.SenderTrust, @tagName(t)),
     };
 }
 
@@ -790,6 +790,11 @@ test "a new device reads the messages from before once the recovery key opens th
 
     try second.model.trust.recover(key, .recovery_key);
     try serveUntil(&.{&second}, &second, readsBefore);
+    // A key from the backup names no device that sent the message.
+    const vault = second.model.roomById(vault_id).?;
+    for (vault.items.items) |item| {
+        if (std.mem.eql(u8, item.body() orelse "", "before the new device")) try testing.expectEqual(Trust.SenderTrust.unknown_device, item.sender_trust.?);
+    }
     try serveUntil(&.{&second}, &second, struct {
         fn f(d: *Device) bool {
             return d.model.trust.step == .none and d.model.trust.security.?.is_verified;

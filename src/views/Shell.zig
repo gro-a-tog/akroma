@@ -283,11 +283,7 @@ test "a room made from the list shows at once, and someone is invited to it" {
     try std.testing.expect(try w.isFocused(.{ .id = .named("draft") }));
 
     // An address that is no user id fails at once, and a good one goes.
-    // The pointer rests on the item for a frame before the click, as a
-    // person's does: a press that comes with the move onto it is lost
-    // (zui-gaps entry 13).
     try w.click(.{ .id = .named("room-menu") });
-    try w.hover(.{ .id = .named("invite"), .in = .named("menu") });
     try w.click(.{ .id = .named("invite"), .in = .named("menu") });
     try std.testing.expect(try w.isFocused(.{ .id = .named("field"), .in = .named("invite-form") }));
     try w.typeText("ines");

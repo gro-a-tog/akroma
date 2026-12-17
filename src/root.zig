@@ -38,4 +38,5 @@ test {
     _ = @import("views/Timeline.zig");
     _ = @import("views/Message.zig");
     _ = @import("views/Shell.zig");
+    _ = @import("views/TrustPage.zig");
 }

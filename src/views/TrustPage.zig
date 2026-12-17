@@ -1,0 +1,491 @@
+//! The trust page, which takes the window while trust needs the user, as
+//! the sign-in form takes it before: the steps of setting the account's
+//! security up and of recovering it on a new device, and the verification
+//! by emoji that the user opened.
+//!
+//! zui gives a program no modal that holds a field, so the page takes the
+//! window rather than float over the rooms
+//! (`.audit/probes/client-trust/zui-gaps.md`, entry 1).
+//!
+//! The recovery key shows here and nowhere else, once, in a well of code
+//! type. The field of a secret lets go of what it holds as soon as the
+//! model took its copy, which the model zeroes once the source answered.
+
+const TrustPage = @This();
+
+const zui = @import("zui");
+const icons = @import("icons");
+const Ui = zui.Ui;
+const Class = zui.Tape.Class;
+const Model = @import("../Model.zig");
+const Trust = Model.Trust;
+const State = @import("State.zig");
+const look = @import("look.zig");
+const verification = @import("verification.zig");
+
+/// Whether the recovery key that shows went to the clipboard.
+is_copied: bool = false,
+
+pub const Props = struct {
+    model: *Model,
+    state: *State,
+    revision: u64,
+    state_revision: u64,
+};
+
+pub fn render(page_view: *TrustPage, ui: *Ui, props: Props) !void {
+    const model = props.model;
+    const state = props.state;
+    const trust = &model.trust;
+    const page = ui.open(.{ .width = .fill, .height = .fill, .align_main = .center, .align_cross = .center, .padding = .all(24) });
+    defer ui.close(page);
+    const card = ui.open(.{
+        .id = .named("card"),
+        .width = .{ .fixed = 540 },
+        .padding = .all(28),
+        .gap = 14,
+        .classes = comptime &.{ .named("trust-card"), .named("glass") },
+    });
+    defer ui.close(card);
+
+    if (trust.openFlow()) |f| return verification.render(ui, model, f);
+    if (trust.step != .recovery_key) page_view.is_copied = false;
+    switch (trust.step) {
+        .none, .setting_up => {
+            look.text(ui, "Setting up encryption", look.classes.page_title, .{});
+            look.text(ui, "Making the keys that keep your messages safe…", look.classes.secondary, wrap);
+        },
+        .password => try password(ui, trust, state),
+        .recovery_key => page_view.recoveryKey(ui, trust),
+        .unverified => try unverified(ui, trust),
+        .recovery => try recovery(ui, trust, state),
+    }
+}
+
+const wrap: zui.style.Text = .{ .width = .fill, .wrap = .words };
+
+/// The server asks for the password before it takes the account's new
+/// cross-signing keys.
+fn password(ui: *Ui, trust: *Trust, state: *State) !void {
+    heading(ui, icons.key_round, "Confirm it is you");
+    look.text(ui, "Your homeserver asks for your password once more before it keeps the keys that prove your devices are yours.", look.classes.secondary, wrap);
+    const field = secretField(ui, state, "Password", trust.failure == .refused);
+    failure(ui, trust);
+    const row = actions(ui);
+    const later = button(ui, .named("later"), "Not now", .tool, trust.is_pending);
+    const is_sent = button(ui, .named("send"), if (trust.is_pending) "Checking…" else "Continue", .droplet, trust.is_pending);
+    ui.close(row);
+    if (later) trust.show(.none);
+    if ((is_sent or field.submitted) and !trust.is_pending) {
+        try trust.setUpWithPassword(state.secret.bytes.items);
+        state.forgetSecret();
+    }
+}
+
+/// The recovery key, the one time it shows.
+fn recoveryKey(page_view: *TrustPage, ui: *Ui, trust: *Trust) void {
+    heading(ui, icons.key_round, "Save your recovery key");
+    const key = trust.recovery_key orelse {
+        look.text(ui, "Making your recovery key…", look.classes.secondary, wrap);
+        return;
+    };
+    look.text(ui, "If you lose your devices, this key opens your encrypted messages on a new one. Keep it somewhere safe, such as a password manager. It shows only this once.", look.classes.secondary, wrap);
+    const well = ui.open(.{ .id = .named("recovery-key"), .width = .fill, .padding = .all(16), .classes = comptime &.{ .named("well"), .named("type-code"), .named("recovery-key") } });
+    ui.write(key.text(), wrap);
+    ui.describe(well, .{ .role = .paragraph, .name = "Recovery key" });
+    ui.close(well);
+    const row = actions(ui);
+    const copy = look.tool(ui, .named("copy"), icons.copy, if (page_view.is_copied) "Copied" else "Copy", .icon_and_name, comptime &.{ .named("tool"), .named("edged") });
+    const is_saved = button(ui, .named("saved"), "I saved it", .droplet, false);
+    ui.close(row);
+    if (ui.wasClicked(copy)) {
+        ui.copy(.clipboard, key.text());
+        page_view.is_copied = true;
+    }
+    if (is_saved) trust.finishRecoveryKey();
+}
+
+/// A new device of an account that has an identity: the ways to prove it
+/// is the user's.
+fn unverified(ui: *Ui, trust: *Trust) !void {
+    heading(ui, icons.shield_alert, "Verify this device");
+    look.text(ui, "Your account is set up on other devices. Prove that this one is yours, and it reads your encrypted messages and others trust it.", look.classes.secondary, wrap);
+    const asking = trust.is_pending;
+    if (choice(ui, .named("other-device"), icons.smartphone, if (asking) "Asking your other devices…" else "Use another device", "Compare emoji with a device you are signed in on.", asking)) {
+        try trust.verifyThisDevice();
+    }
+    if (choice(ui, .named("use-recovery-key"), icons.key_round, "Use the recovery key", "Type the key or the passphrase you saved when you set up.", asking)) {
+        trust.show(.recovery);
+    }
+    failure(ui, trust);
+    const row = actions(ui);
+    const later = button(ui, .named("later"), "Not now", .tool, false);
+    ui.close(row);
+    if (later) trust.show(.none);
+}
+
+/// The recovery key or the passphrase, which opens secret storage.
+fn recovery(ui: *Ui, trust: *Trust, state: *State) !void {
+    const is_passphrase = state.is_passphrase;
+    heading(ui, icons.key_round, if (is_passphrase) "Enter your passphrase" else "Enter your recovery key");
+    look.text(ui, "It opens the keys that you kept on the server, and this device reads your messages from before.", look.classes.secondary, wrap);
+    {
+        const segments = ui.open(.{ .id = .named("kind"), .direction = .row, .width = .fill, .classes = comptime &.{.named("segments")} });
+        defer ui.close(segments);
+        ui.describe(segments, .{ .role = .tab_list, .name = "What you type" });
+        const key_tab = segment(ui, .named("key"), "Recovery key", !is_passphrase);
+        const phrase_tab = segment(ui, .named("passphrase"), "Passphrase", is_passphrase);
+        if ((key_tab and is_passphrase) or (phrase_tab and !is_passphrase)) {
+            state.forgetSecret();
+            state.is_passphrase = !is_passphrase;
+            state.touch();
+        }
+    }
+    const field = secretField(ui, state, if (is_passphrase) "Passphrase" else "Recovery key", trust.failure == .wrong_key);
+    failure(ui, trust);
+    const row = actions(ui);
+    const back = button(ui, .named("back"), "Back", .tool, trust.is_pending);
+    const is_sent = button(ui, .named("send"), if (trust.is_pending) "Unlocking…" else "Unlock", .droplet, trust.is_pending);
+    ui.close(row);
+    if (back) {
+        const security = trust.security orelse Trust.Security{};
+        trust.show(if (security.has_identity and !security.is_verified) .unverified else .none);
+    }
+    if ((is_sent or field.submitted) and !trust.is_pending) {
+        try trust.recover(state.secret.bytes.items, if (is_passphrase) .passphrase else .recovery_key);
+        state.forgetSecret();
+    }
+}
+
+fn heading(ui: *Ui, icon: zui.icon.Icon, title: []const u8) void {
+    const row = ui.open(.{ .direction = .row, .width = .fill, .align_cross = .center, .gap = 10 });
+    defer ui.close(row);
+    const mark = ui.open(.{ .classes = comptime &.{.named("trust-icon")} });
+    ui.icon(icon, .{ .size = 22 });
+    ui.close(mark);
+    look.text(ui, title, look.classes.page_title, .{ .width = .fill, .wrap = .words });
+}
+
+/// The field of a secret, which hides what it holds.
+fn secretField(ui: *Ui, state: *State, name: []const u8, is_invalid: bool) zui.field.Result {
+    look.text(ui, name, comptime &.{ .named("type-small"), .named("type-strong") }, .{});
+    return ui.textField(.named("secret"), &state.secret.field, .{
+        .text = &state.secret.bytes,
+        .gpa = state.gpa,
+        .placeholder = name,
+        .classes = look.classes.field,
+        .invalid = is_invalid,
+        .is_secret = true,
+    });
+}
+
+/// Why the step's last request failed, read out as an alert.
+pub fn failure(ui: *Ui, trust: *const Trust) void {
+    const why_failed = trust.failure orelse return;
+    const why = ui.open(.{ .id = .named("failure"), .width = .fill, .classes = comptime &.{ .named("type-danger"), .named("type-small") } });
+    ui.write(why_failed.message(), wrap);
+    ui.describe(why, .{ .role = .alert });
+    ui.close(why);
+}
+
+/// Opens the row of a step's buttons, at the card's end, which the caller
+/// closes.
+pub fn actions(ui: *Ui) Ui.Node {
+    return ui.open(.{ .direction = .row, .width = .fill, .align_main = .end, .align_cross = .center, .gap = 8, .padding = .{ .top = 6 } });
+}
+
+pub const Kind = enum {
+    /// The one thing to do.
+    droplet,
+    /// Another way, on paper with an edge.
+    tool,
+    /// A way that ends something.
+    destructive,
+
+    fn classes(kind: Kind) []const Class {
+        return switch (kind) {
+            .droplet => comptime &.{.named("droplet")},
+            .tool => comptime &.{ .named("tool"), .named("edged") },
+            .destructive => comptime &.{ .named("tool"), .named("edged"), .named("destructive") },
+        };
+    }
+};
+
+/// A button of the page, which takes no click and no focus while
+/// `is_disabled`. Returns whether it was clicked.
+pub fn button(ui: *Ui, id: zui.Tape.Id, label: []const u8, kind: Kind, is_disabled: bool) bool {
+    const node = ui.open(.{
+        .id = id,
+        .clickable = !is_disabled,
+        .focusable = !is_disabled,
+        .classes = kind.classes(),
+        .states = if (is_disabled) .initOne(.disabled) else .empty,
+    });
+    ui.write(label, .{});
+    ui.describe(node, .{ .role = .button, .disabled = is_disabled });
+    ui.close(node);
+    return !is_disabled and ui.wasClicked(node);
+}
+
+/// One of the ways a step offers, as a row with its icon, its name and
+/// what it does. Returns whether it was chosen.
+fn choice(ui: *Ui, id: zui.Tape.Id, icon: zui.icon.Icon, name: []const u8, detail: []const u8, is_disabled: bool) bool {
+    const node = ui.open(.{
+        .id = id,
+        .direction = .row,
+        .width = .fill,
+        .align_cross = .center,
+        .gap = 12,
+        .padding = .symmetric(14, 12),
+        .clickable = !is_disabled,
+        .focusable = !is_disabled,
+        .classes = comptime &.{ .named("row"), .named("choice") },
+        .states = if (is_disabled) .initOne(.disabled) else .empty,
+    });
+    defer ui.close(node);
+    ui.icon(icon, .{ .size = 20 });
+    const words = ui.open(.{ .width = .fill, .gap = 2 });
+    look.text(ui, name, look.classes.strong, wrap);
+    look.text(ui, detail, look.classes.caption, wrap);
+    ui.close(words);
+    ui.icon(icons.chevron_right, .{ .size = 16 });
+    ui.describe(node, .{ .role = .button, .name = name, .disabled = is_disabled });
+    return !is_disabled and ui.wasClicked(node);
+}
+
+fn segment(ui: *Ui, id: zui.Tape.Id, label: []const u8, is_on: bool) bool {
+    const node = ui.open(.{
+        .id = id,
+        .clickable = true,
+        .focusable = true,
+        .classes = if (is_on) comptime &.{ .named("segment"), .named("on") } else comptime &.{.named("segment")},
+    });
+    ui.write(label, .{});
+    ui.describe(node, .{ .role = .tab, .name = label, .selected = is_on });
+    ui.close(node);
+    return ui.wasClicked(node);
+}
+
+const std = @import("std");
+const testing = std.testing;
+const Shell = @import("Shell.zig");
+
+/// The trust request the views queued last, which the demo source would
+/// drop at its next turn.
+fn lastRequest(model: *const Model) ?Trust.Request {
+    const queued = model.requests.items;
+    if (queued.len == 0) return null;
+    return switch (queued[queued.len - 1]) {
+        .trust => |request| request,
+        else => null,
+    };
+}
+
+/// Draws what the test changed in the model, as a sync's answer does.
+fn redraw(proof: *Shell.Proof) !void {
+    proof.driver.window.invalidate();
+    try proof.driver.settle();
+}
+
+test "the recovery key shows once, goes to the clipboard, and goes when it is saved" {
+    var proof: Shell.Proof = undefined;
+    try proof.init(testing.allocator);
+    defer proof.deinit();
+    try proof.source.signInNow(&proof.model, proof.now_ms);
+    const words = "EsTj 3yST y93F SLpB jJsz eAXc 2XzA ygD3 w69H fGaN TKBj jXEd";
+    const key = try testing.allocator.create(Trust.RecoveryKey);
+    key.* = .{};
+    @memcpy(key.buffer[0..words.len], words);
+    key.len = words.len;
+    proof.model.trust.showRecoveryKey(key);
+    try proof.open();
+    const w = proof.driver;
+    try w.expectText("Save your recovery key");
+    try w.expectText(words);
+
+    try w.click(.{ .id = .named("copy") });
+    try testing.expectEqualStrings(words, w.takeCopy(.clipboard).?);
+    try w.expectText("Copied");
+    try w.click(.{ .id = .named("saved") });
+    try testing.expectEqual(null, proof.model.trust.recovery_key);
+    try w.expectNoText(words);
+    try w.expectText("No room is open");
+}
+
+test "the password goes to the model, and the field keeps no copy" {
+    var proof: Shell.Proof = undefined;
+    try proof.init(testing.allocator);
+    defer proof.deinit();
+    try proof.source.signInNow(&proof.model, proof.now_ms);
+    proof.model.trust.setStep(.password, null);
+    try proof.open();
+    const w = proof.driver;
+    try w.expectText("Confirm it is you");
+
+    try w.click(.{ .id = .named("secret") });
+    try w.typeText("wonderland");
+    try w.key("enter");
+    try testing.expectEqualStrings("wonderland", lastRequest(&proof.model).?.set_up.password.?);
+    try testing.expectEqualStrings("wonderland", proof.model.trust.secret.?);
+    try testing.expectEqualStrings("", proof.state.secret.bytes.items);
+    try testing.expect(std.mem.allEqual(u8, proof.state.secret.bytes.allocatedSlice(), 0));
+    try w.expectText("Checking…");
+
+    // The server refused it: the model zeroed its copy, and the page asks
+    // again.
+    proof.model.trust.setStep(.password, .refused);
+    try redraw(&proof);
+    try testing.expectEqual(null, proof.model.trust.secret);
+    try w.expectText(Trust.Failure.refused.message());
+    try w.click(.{ .id = .named("later") });
+    try w.expectText("No room is open");
+}
+
+test "a new device offers another device or the recovery key, and the passphrase" {
+    var proof: Shell.Proof = undefined;
+    try proof.init(testing.allocator);
+    defer proof.deinit();
+    try proof.source.signInNow(&proof.model, proof.now_ms);
+    proof.model.trust.setSecurity(.{ .has_identity = true }, &.{});
+    proof.model.trust.setStep(.unverified, null);
+    try proof.open();
+    const w = proof.driver;
+    try w.expectText("Verify this device");
+
+    try w.click(.{ .id = .named("use-recovery-key") });
+    try w.expectText("Enter your recovery key");
+    try w.click(.{ .id = .named("passphrase") });
+    try w.expectText("Enter your passphrase");
+    try w.click(.{ .id = .named("secret") });
+    try w.typeText("  correct horse ");
+    try w.click(.{ .id = .named("send") });
+    const recover = lastRequest(&proof.model).?.recover;
+    try testing.expectEqual(Trust.SecretKind.passphrase, recover.kind);
+    try testing.expectEqualStrings("correct horse", recover.secret);
+    try testing.expect(std.mem.allEqual(u8, proof.state.secret.bytes.allocatedSlice(), 0));
+
+    proof.model.trust.finishRequest(.wrong_key);
+    try redraw(&proof);
+    try w.expectText(Trust.Failure.wrong_key.message());
+    try w.click(.{ .id = .named("back") });
+    try w.click(.{ .id = .named("other-device") });
+    try testing.expectEqual(.verify_this_device, std.meta.activeTag(lastRequest(&proof.model).?));
+    try w.expectText("Asking your other devices…");
+}
+
+const emoji: [7]Trust.Emoji = .{
+    .{ .symbol = "🐶", .description = "Dog" },
+    .{ .symbol = "🔑", .description = "Key" },
+    .{ .symbol = "🎸", .description = "Guitar" },
+    .{ .symbol = "🌵", .description = "Cactus" },
+    .{ .symbol = "🚀", .description = "Rocket" },
+    .{ .symbol = "📕", .description = "Book" },
+    .{ .symbol = "☂️", .description = "Umbrella" },
+};
+
+test "a request from another side shows a banner, and its page compares emoji" {
+    var proof: Shell.Proof = undefined;
+    try proof.init(testing.allocator);
+    defer proof.deinit();
+    try proof.source.signInNow(&proof.model, proof.now_ms);
+    const ines = "@ines:example.org";
+    var flow: Trust.Flow = .{ .id = "$request", .other_user = ines, .room_id = "!ines:example.org", .is_ours = false, .state = .requested };
+    try proof.model.trust.setFlows(&.{flow}, null);
+    try proof.open();
+    const w = proof.driver;
+    try w.expectText("Ines Duarte asks to verify you.");
+
+    try w.click(.{ .id = .named("accept"), .in = .named("verification-request") });
+    try testing.expectEqualStrings("$request", lastRequest(&proof.model).?.accept);
+    try w.expectText("Verify Ines Duarte");
+    try w.expectText("Accepting…");
+
+    flow.state = .comparing;
+    flow.emoji = emoji;
+    try proof.model.trust.setFlows(&.{flow}, null);
+    try redraw(&proof);
+    for (emoji) |e| try w.expectText(e.description);
+    try w.click(.{ .id = .named("match") });
+    try testing.expectEqualStrings("$request", lastRequest(&proof.model).?.confirm);
+    try w.expectText("Confirming…");
+
+    flow.state = .done;
+    try proof.model.trust.setFlows(&.{flow}, null);
+    try redraw(&proof);
+    try w.expectText("Ines Duarte is verified");
+    try w.click(.{ .id = .named("done") });
+    try testing.expectEqualStrings("$request", lastRequest(&proof.model).?.dismiss);
+    try w.expectNoText("Ines Duarte is verified");
+}
+
+test "emoji that differ end the verification, which says why" {
+    var proof: Shell.Proof = undefined;
+    try proof.init(testing.allocator);
+    defer proof.deinit();
+    try proof.source.signInNow(&proof.model, proof.now_ms);
+    var flow: Trust.Flow = .{ .id = "tx", .other_user = proof.model.userId(), .other_device = "PHONE", .is_ours = true, .state = .comparing, .emoji = emoji };
+    try proof.model.trust.setFlows(&.{flow}, "tx");
+    try proof.open();
+    const w = proof.driver;
+    try w.expectText("Verify your device");
+    try w.click(.{ .id = .named("mismatch") });
+    try testing.expectEqualStrings("tx", lastRequest(&proof.model).?.mismatch);
+
+    flow.state = .cancelled;
+    flow.is_cancelled_by_us = true;
+    flow.cancel_reason = "The emoji did not match, so the devices do not trust each other.";
+    try proof.model.trust.setFlows(&.{flow}, null);
+    try redraw(&proof);
+    try w.expectText("Verification cancelled");
+    try w.expectText(flow.cancel_reason.?);
+    try w.click(.{ .id = .named("close") });
+    try w.expectText("No room is open");
+}
+
+test "the security page opens from the account's menu, and members and messages show their trust" {
+    var proof: Shell.Proof = undefined;
+    try proof.init(testing.allocator);
+    defer proof.deinit();
+    try proof.source.signInNow(&proof.model, proof.now_ms);
+    const r = proof.model.roomById("!ines:example.org").?;
+    proof.state.show(r);
+    proof.state.is_members_shown = true;
+    const devices: []const Trust.Device = &.{
+        .{ .id = "THISONE", .trust = .verified, .is_this = true },
+        .{ .id = "PHONE", .trust = .unverified },
+    };
+    proof.model.trust.setSecurity(.{ .has_identity = true, .is_verified = true, .holds_keys = true, .has_backup = true, .is_backing_up = true, .has_storage = true }, devices);
+    try proof.open();
+    const w = proof.driver;
+
+    try w.click(.{ .id = .named("account") });
+    try w.click(.{ .id = .named("security"), .in = .named("account-menu") });
+    try w.expectText("Security");
+    try w.expectText("PHONE");
+    try w.expectText("Not verified");
+    try w.click(.{ .id = .named("new-recovery-key") });
+    try testing.expectEqual(.new_recovery_key, std.meta.activeTag(lastRequest(&proof.model).?));
+    try w.click(.{ .id = .named("close") });
+    try w.expectNoText("PHONE");
+
+    // Ines is not verified: her row offers to verify her.
+    try w.hover(.{ .id = .named("verify") });
+    try w.click(.{ .id = .named("verify") });
+    const asked = lastRequest(&proof.model).?.verify_user;
+    try testing.expectEqualStrings("@ines:example.org", asked.user_id);
+    try testing.expectEqualStrings(r.id, asked.room_id);
+    // The source opens the flow; once she is verified, the tool goes.
+    proof.model.trust.finishRequest(null);
+    try proof.model.trust.setUserTrust("@ines:example.org", .verified);
+    try redraw(&proof);
+    try testing.expectError(error.TargetNotFound, w.find(.{ .id = .named("verify") }));
+
+    // A message from a device that no one verified says so.
+    try w.expectNoText("Unverified device");
+    const newest = r.items.items.len - 1;
+    r.items.items[newest].sender_trust = .unverified;
+    r.touchItem(newest);
+    proof.model.touch();
+    try redraw(&proof);
+    try w.expectText("Unverified device");
+}

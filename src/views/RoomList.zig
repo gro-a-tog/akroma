@@ -155,6 +155,10 @@ fn head(list: *RoomList, ui: *Ui, model: *Model, state: *State) !void {
         defer ui.close(menu);
         ui.describe(menu, .{ .role = .menu, .name = "Account" });
         if (ui.wasDismissed(menu) or ui.takeAction(menu) == zui.input.actions.dismiss) list.is_account_open = false;
+        if (menuItem(ui, .named("security"), icons.shield_check, "Security…", false)) {
+            list.is_account_open = false;
+            state.showSecurity(true);
+        }
         if (menuItem(ui, .named("sign-out"), icons.log_out, "Sign out", true)) {
             list.is_account_open = false;
             try model.signOut();

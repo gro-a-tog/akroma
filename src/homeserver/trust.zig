@@ -399,7 +399,14 @@ fn userTrustOf(w: *Worker, user_id: []const u8) Trust.UserTrust {
 /// encrypted, and null for one that did not.
 pub fn senderTrust(w: *Worker, entry: matrix.room.Timeline.Entry) ?Trust.SenderTrust {
     if (entry.encryption != .decrypted) return null;
-    const device_id = entry.sender_device orelse return .unknown_device;
+    const device_id = entry.sender_device orelse {
+        // matrix-sdk names no device for a message of this device's own
+        // session either, so a message of the account's own that names no
+        // device carries no mark (`.audit/probes/client-trust/
+        // sdk-gaps.md`, entry 4).
+        if (std.mem.eql(u8, entry.sender, w.client.user_id orelse "")) return null;
+        return .unknown_device;
+    };
     const device_trust = w.client.deviceTrust(entry.sender, device_id) catch return .unverified;
     return switch (device_trust) {
         inline else => |t| @field(Trust.SenderTrust, @tagName(t)),
@@ -790,10 +797,11 @@ test "a new device reads the messages from before once the recovery key opens th
 
     try second.model.trust.recover(key, .recovery_key);
     try serveUntil(&.{&second}, &second, readsBefore);
-    // A key from the backup names no device that sent the message.
+    // A key from the backup names no device that sent the message, and
+    // a message of the account's own then carries no mark.
     const vault = second.model.roomById(vault_id).?;
     for (vault.items.items) |item| {
-        if (std.mem.eql(u8, item.body() orelse "", "before the new device")) try testing.expectEqual(Trust.SenderTrust.unknown_device, item.sender_trust.?);
+        if (std.mem.eql(u8, item.body() orelse "", "before the new device")) try testing.expectEqual(null, item.sender_trust);
     }
     try serveUntil(&.{&second}, &second, struct {
         fn f(d: *Device) bool {

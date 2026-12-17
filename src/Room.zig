@@ -150,7 +150,8 @@ pub const Item = struct {
     readers: std.ArrayList([]const u8) = .empty,
     send_state: SendState = .remote,
     /// How far the device that sent it is trusted, for a message that came
-    /// encrypted, and null for one that did not.
+    /// encrypted, and null for one that came in the clear or that the
+    /// account sent from a device matrix-sdk does not name.
     sender_trust: ?Trust.SenderTrust = null,
     /// Whether it was the oldest item the room held when a page of older
     /// ones came in front of it. A message after the page goes on no group

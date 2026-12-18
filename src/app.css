@@ -198,11 +198,16 @@
   background-color: var(--well);
 }
 
+/* A picture has no face of its own, so that its transparent parts show
+   the sheet, as the viewer shows them on its frost. A well stands for it
+   while it comes, or when it cannot be shown. */
 .picture {
   border-radius: 12px;
-  box-shadow: var(--shadow);
-  background-color: var(--well);
   cursor: pointer;
+}
+
+.picture:has(.placeholder) {
+  background-color: var(--well);
 }
 
 .picture:focus-visible {

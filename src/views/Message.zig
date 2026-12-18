@@ -391,10 +391,13 @@ fn reason(why: Room.Content.Unreadable) []const u8 {
 }
 
 /// A picture as large as the message says, 320 points wide at most, and
-/// a placeholder of its size until it came. It is a button, as the play
+/// a placeholder of its size until it came, which alone has a face: a
+/// picture shows what lies behind its transparent parts, as the viewer
+/// shows it. It is a button, as the play
 /// button of a video is: a click, or Enter while it has the focus, shows
 /// it whole, and the focus comes back to it when the viewer closes.
 fn picture(ui: *Ui, props: Props, item: *const Room.Item, image: Room.Content.Image) !void {
+    const placeholder_classes: []const zui.Tape.Class = comptime &.{ .named("type-tertiary"), .named("placeholder") };
     const shown = image.picture;
     const width: f32, const height: f32 = if (shown.width != 0 and shown.height != 0)
         media.fitWidth(shown.width, shown.height, media_width)
@@ -415,8 +418,8 @@ fn picture(ui: *Ui, props: Props, item: *const Room.Item, image: Room.Content.Im
     const box: zui.style.Box = .{ .width = .{ .fixed = width }, .height = .{ .fixed = height }, .radius = .all(12) };
     switch (try pictures.image(ui, props.model.media, shown, pictures.timeline, box, .{ .fit = .cover })) {
         .shown => {},
-        .loading => look.text(ui, "Loading the picture…", look.classes.tertiary, .{}),
-        .failed => look.text(ui, "The picture cannot be shown.", look.classes.tertiary, .{}),
+        .loading => look.text(ui, "Loading the picture…", placeholder_classes, .{}),
+        .failed => look.text(ui, "The picture cannot be shown.", placeholder_classes, .{}),
     }
     ui.describe(frame, .{ .role = .button, .name = image.caption orelse if (image.file) |file| file.name else "Picture" });
     ui.close(frame);

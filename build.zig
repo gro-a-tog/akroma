@@ -4,17 +4,23 @@
 //! them.
 //!
 //! `zig build run` opens the window; `zig build run -- --demo` opens it on
-//! the demo source. `zig build test` tests the model, both sources and the
-//! views: the views through zui's testing harness, which needs no display,
-//! and the homeserver source against matrix-sdk's fake homeserver, over
-//! HTTP on 127.0.0.1. `zig build lint` runs zlinter
-//! with the rules zui keeps, from the package in `lint/`.
+//! the demo source. `-Dstrip` leaves debug information out of the program,
+//! which every optimize mode but `small` keeps unless told. `zig build test`
+//! tests the model, both sources and the views: the views through zui's
+//! testing harness, which needs no display, and the homeserver source
+//! against matrix-sdk's fake homeserver, over HTTP on 127.0.0.1.
+//! `zig build lint` runs zlinter with the rules zui keeps, from the package
+//! in `lint/`.
 
 const std = @import("std");
 
 pub fn build(b: *std.Build) void {
     const target = b.standardTargetOptions(.{});
     const optimize = b.standardOptimizeOption(.{});
+    // The program's root module decides for the whole program, as zui's
+    // `stripPrograms` gives its programs the choice, and null keeps what
+    // the optimize mode gives (`std.Build.Module.CreateOptions.strip`).
+    const strip = b.option(bool, "strip", "Omit debug information from the program");
     // zui plays the videos and sounds that messages carry, through FFmpeg
     // and PipeWire, which only its `video` option builds and links.
     const zui_dependency = b.dependency("zui", .{ .target = target, .optimize = optimize, .video = true });
@@ -46,6 +52,7 @@ pub fn build(b: *std.Build) void {
         .root_source_file = b.path("src/main.zig"),
         .target = target,
         .optimize = optimize,
+        .strip = strip,
         .imports = &.{
             .{ .name = "app", .module = app },
             .{ .name = "zui", .module = zui },

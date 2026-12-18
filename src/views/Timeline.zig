@@ -36,6 +36,9 @@ pub const Props = struct {
     revision: u64,
     reply_to: ?[]const u8,
     editing: ?[]const u8,
+    /// The video that the theater shows over the window, by event id,
+    /// whose message shows that it plays there.
+    watching: ?[]const u8,
     user_id: []const u8,
     now_ms: i64,
     /// The ways this device has to get a key it lacks, which show below
@@ -94,6 +97,7 @@ pub fn render(timeline: *Timeline, ui: *Ui, props: Props) !void {
             .key_offers = if (layout.has_key_offers) props.key_offers else .{},
             .user_id = props.user_id,
             .now_ms = props.now_ms,
+            .is_watched = props.watching != null and std.mem.eql(u8, props.watching.?, item.event_id),
             .mark = if (props.editing != null and std.mem.eql(u8, props.editing.?, item.event_id))
                 .editing
             else if (props.reply_to != null and std.mem.eql(u8, props.reply_to.?, item.event_id))

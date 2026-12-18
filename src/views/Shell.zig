@@ -9,8 +9,9 @@
 //! dispatches them, since every action passes it: moving between rooms,
 //! the members, going back, and the question before leaving a room. Over
 //! it all, in modal dialogs that keep the rooms and the timeline as they
-//! were under them, the viewer shows a picture whole, the security page
-//! the account's keys, and the trust dialog a step that needs the user.
+//! were under them, the viewer shows a picture whole, the theater a video
+//! in fullscreen, the security page the account's keys, and the trust
+//! dialog a step that needs the user.
 
 const Shell = @This();
 
@@ -28,6 +29,7 @@ const RoomList = @import("RoomList.zig");
 const RoomView = @import("RoomView.zig");
 const Members = @import("Members.zig");
 const viewer = @import("viewer.zig");
+const Theater = @import("Theater.zig");
 const TrustPage = @import("TrustPage.zig");
 const security_page = @import("security_page.zig");
 const verification = @import("verification.zig");
@@ -98,6 +100,11 @@ fn dialogs(ui: *Ui, model: *Model, state: *State) !void {
             .revision = if (viewed) |v| v.revision else 0,
         }, box);
     }
+    if (state.watching) |watching| if (watching.is_shown) {
+        var box = slot;
+        box.id = .named("theater");
+        _ = ui.mount(Theater, .{ .model = model, .state = state, .watching = watching }, box);
+    };
     if (state.is_security_shown) {
         var box = slot;
         box.id = .named("security");
@@ -131,6 +138,7 @@ fn panes(ui: *Ui, model: *Model, state: *State, shown: ?*Room) !void {
             .is_members_shown = state.is_members_shown,
             .reply_to = state.reply_to,
             .editing = state.editing,
+            .watching = state.shownVideo(),
             .wants_focus = state.focus == .composer,
             .now_ms = state.now_ms,
             .inviting = model.inviting,
@@ -425,6 +433,63 @@ test "a room shown again stands at its newest message, wherever it was left" {
         try proof.wait(1);
         try proof.expectNewestShown(zig);
     }
+}
+
+test "a video goes over the whole window in fullscreen and back to its message, the same player throughout" {
+    var proof: Proof = undefined;
+    try proof.init(std.testing.allocator);
+    defer proof.deinit();
+    try proof.source.signInNow(&proof.model, proof.now_ms);
+    const r = proof.model.roomById("!ines:example.org").?;
+    _ = try r.append(proof.model.arena(), .{
+        .serial = 0,
+        .event_id = "$film",
+        .sender = "@ines:example.org",
+        .ts = proof.now_ms,
+        .content = .{ .video = .{ .source = .{ .url = "mxc://example.org/film" }, .name = "film.mp4", .width = 1280, .height = 720, .duration_ms = 16_400 } },
+    });
+    proof.state.show(r);
+    try proof.open();
+    const w = proof.driver;
+    const asked = &w.window.core.shell.asked;
+
+    // Before it plays: as large as its bounds let it be, at its own
+    // proportions, with its length in a corner.
+    const poster = (try w.find(.{ .id = .named("poster") })).rect;
+    try std.testing.expectEqual([2]f32{ 480, 270 }, [2]f32{ poster.w, poster.h });
+    try w.expectText("0:16");
+
+    // A player that its message's view handed over, which a made one
+    // stands in for, since the demo has no file to play.
+    const player = try zui.video.Player.createMade(std.testing.allocator, std.testing.io, .{ .width = 1280, .height = 720, .count = 400 });
+    proof.state.watch(.{ .room = r.key, .event_id = "$film", .player = player, .held = null });
+    w.window.invalidate();
+    try proof.wait(16);
+    try std.testing.expectEqual(true, asked.fullscreen);
+    _ = try w.find(.{ .id = .named("fullscreen"), .in = .named("stage") });
+    try w.expectText("Playing in fullscreen");
+
+    // Escape leaves, and the message's view takes the player back and
+    // shows it with its controls.
+    try w.key("escape");
+    try proof.wait(16);
+    try std.testing.expectEqual(false, asked.fullscreen);
+    try std.testing.expectEqual(null, proof.state.watching);
+    try w.expectNoText("Playing in fullscreen");
+    const frame = (try w.find(.{ .id = .named("frame") })).rect;
+    try std.testing.expectEqual([2]f32{ 480, 270 }, [2]f32{ frame.w, frame.h });
+
+    // Its tool hands the same player to the theater again, and the
+    // theater's tool brings it back.
+    try w.click(.{ .id = .named("fullscreen"), .in = .named("frame") });
+    try proof.wait(16);
+    try std.testing.expectEqual(player, proof.state.watching.?.player);
+    try std.testing.expectEqual(true, asked.fullscreen);
+    try w.click(.{ .id = .named("fullscreen"), .in = .named("stage") });
+    try proof.wait(16);
+    try std.testing.expectEqual(false, asked.fullscreen);
+    try std.testing.expectEqual(null, proof.state.watching);
+    _ = try w.find(.{ .id = .named("frame") });
 }
 
 test "a click opens the room's menu, whose last item asks before leaving" {

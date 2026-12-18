@@ -1,6 +1,7 @@
 //! What the views keep between frames that is not the model's: the forms'
 //! text, the room shown, the filter of the room list, the draft and what
-//! it replies to or edits, and whether the members show.
+//! it replies to or edits, whether the members show, and a video that
+//! plays over the whole window.
 //!
 //! The program owns it beside the model and hands both to the root view,
 //! as zui's `examples/composer.zig` hands its `Room`, which holds a draft
@@ -15,6 +16,7 @@ const Allocator = std.mem.Allocator;
 const zui = @import("zui");
 const Model = @import("../Model.zig");
 const Room = Model.Room;
+const playing = @import("playing.zig");
 
 gpa: Allocator,
 revision: u64 = 0,
@@ -60,6 +62,9 @@ draft_room: ?Room.Key = null,
 focus: Focus = .none,
 /// The message whose picture the viewer shows whole, over the window.
 viewing: ?Viewing = null,
+/// The video that the theater shows over the whole window, with the player
+/// that its message's view handed over, until that view takes it back.
+watching: ?Watching = null,
 
 /// A field's text and its caret, as `zui.Ui.textField` takes them.
 pub const Text = struct {
@@ -93,6 +98,26 @@ pub const Viewing = struct {
     event_id: []const u8,
 };
 
+/// A video that its message's view handed to the theater, by its room and
+/// event id, which the model keeps, with its player and the hold on its
+/// bytes. The theater shows it while `is_shown`, and then the view of its
+/// message takes it back (`takeWatching`), whether the view that handed it
+/// over or one mounted for the message since.
+pub const Watching = struct {
+    room: Room.Key,
+    event_id: []const u8,
+    player: *zui.video.Player,
+    held: ?playing.Held,
+    is_shown: bool = true,
+
+    /// Destroys the player and then lets the cache free its bytes, as a
+    /// video's view does as it goes.
+    fn deinit(watching: Watching) void {
+        watching.player.destroy();
+        if (watching.held) |held| held.release();
+    }
+};
+
 pub fn init(gpa: Allocator) Allocator.Error!State {
     var state: State = .{ .gpa = gpa };
     errdefer state.deinit();
@@ -112,6 +137,8 @@ pub fn deinit(state: *State) void {
     state.filter.deinit(state.gpa);
     state.matches.deinit(state.gpa);
     state.draft.deinit(state.gpa);
+    // A video that no view took back. The window that showed it is gone.
+    if (state.watching) |watching| watching.deinit();
     state.* = undefined;
 }
 
@@ -148,6 +175,39 @@ pub fn view(state: *State, r: *const Room, event_id: []const u8) void {
 pub fn closeViewer(state: *State) void {
     state.viewing = null;
     state.touch();
+}
+
+/// Shows the video of `watching` over the whole window. State owns its
+/// player and the hold on its bytes until its message's view takes them
+/// back with `takeWatching`. A video that the theater showed before and
+/// that no view took back goes: no frame draws it any more.
+pub fn watch(state: *State, watching: Watching) void {
+    if (state.watching) |old| old.deinit();
+    state.watching = watching;
+    state.touch();
+}
+
+/// Closes the theater. The view of the video's message takes it back as
+/// it hears that the theater no longer shows it (`shownVideo`).
+pub fn closeTheater(state: *State) void {
+    if (state.watching) |*watching| watching.is_shown = false;
+    state.touch();
+}
+
+/// The event id of the video that the theater shows, or null.
+pub fn shownVideo(state: *const State) ?[]const u8 {
+    const watching = state.watching orelse return null;
+    return if (watching.is_shown) watching.event_id else null;
+}
+
+/// The video of the message `event_id`, which the theater showed and
+/// closed, or null when there is none. The caller owns the player and the
+/// hold on its bytes. Empties `watching`.
+pub fn takeWatching(state: *State, event_id: []const u8) ?Watching {
+    const watching = state.watching orelse return null;
+    if (watching.is_shown or !std.mem.eql(u8, watching.event_id, event_id)) return null;
+    state.watching = null;
+    return watching;
 }
 
 pub fn toggleMembers(state: *State) void {

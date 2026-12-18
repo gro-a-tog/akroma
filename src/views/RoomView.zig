@@ -40,6 +40,8 @@ pub const Props = struct {
     is_members_shown: bool,
     reply_to: ?[]const u8,
     editing: ?[]const u8,
+    /// The video that the theater shows over the window, by event id.
+    watching: ?[]const u8,
     wants_focus: bool,
     now_ms: i64,
     /// The model's form that invites someone, which the view reads.
@@ -70,6 +72,7 @@ pub fn render(view: *RoomView, ui: *Ui, props: Props) !void {
         .revision = r.revision,
         .reply_to = props.reply_to,
         .editing = props.editing,
+        .watching = props.watching,
         .user_id = model.userId(),
         .now_ms = props.now_ms,
         .key_offers = props.key_offers,

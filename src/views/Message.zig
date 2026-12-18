@@ -44,6 +44,8 @@ pub const Props = struct {
     key_offers: KeyOffers,
     user_id: []const u8,
     now_ms: i64,
+    /// Whether its video plays in the theater, over the window.
+    is_watched: bool = false,
     mark: Mark,
 };
 
@@ -301,7 +303,8 @@ fn menu(message: *Message, ui: *Ui, props: Props, item: *const Room.Item, anchor
     if (is_done) message.is_menu_open = false;
 }
 
-/// The widest a picture or a video shows in the timeline.
+/// The widest a picture shows in the timeline. A video has its own bounds
+/// (`Video.bounds`).
 const media_width = 320;
 
 /// What the message holds: text with its links, a picture, a video, a
@@ -324,8 +327,14 @@ fn content(ui: *Ui, props: Props, item: *const Room.Item) !void {
             if (attachment.caption) |caption| writeBody(ui, caption, null, false);
         },
         .video => |attachment| {
-            const size = attachment.shownSize(media_width) orelse .{ media_width, 180 };
-            _ = ui.mount(Video, .{ .attachment = attachment, .media = cache, .size = size }, .{ .id = .named("video") });
+            _ = ui.mount(Video, .{
+                .attachment = attachment,
+                .media = cache,
+                .state = props.state,
+                .room = props.room.key,
+                .event_id = item.event_id,
+                .is_watched = props.is_watched,
+            }, .{ .id = .named("video") });
             if (attachment.caption) |caption| writeBody(ui, caption, null, false);
         },
         .redacted => look.text(ui, "This message was deleted.", comptime &.{ .named("type-tertiary"), .named("deleted") }, .{}),

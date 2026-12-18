@@ -235,9 +235,212 @@
   outline-offset: 3px;
 }
 
-.video {
+/* A video that plays fills a box of its own proportions with rounded
+   corners, and zui's controls float over its foot as a bar of dark frost
+   that shows while the pointer or the keyboard is on the video and while
+   it does not play, and fades out otherwise, as the cinema sheet of zui's
+   examples has them. A click on a part gives it the focus and no ring, so
+   `:has(:focus-visible)` lets the bar fade under a pointer that left. The
+   theater shows the same over the whole window, on black. The tool that
+   goes fullscreen, which zui's controls have no part for, floats beside
+   the bar's end as a square of the same frost, and comes and goes with
+   it: over the bar zui would give the bar the pointer (zui-gaps 23).
+   zui's look of the parts is under this sheet, in the user agent origin,
+   so the rules take back what it pads, fills and borders. Other players,
+   as a sound's, keep that look. */
+.video,
+.theater {
+  background-color: #000000;
+}
+
+.video .video-player,
+.theater .video-player {
+  background-color: #000000;
+}
+
+.video .video-picture,
+.theater .video-picture {
+  width: 100%;
+  height: 100%;
+}
+
+/* The frame, the player's black and the picture each round their own
+   corners: a video rounds by its own radius, as zui draws it
+   (src/video/element.zig), and no ancestor clips it. */
+.video,
+.video .video-player,
+.video .video-picture {
   border-radius: 12px;
+}
+
+.video .video-controls,
+.theater .video-controls {
+  position: absolute;
+  right: 50px;
+  bottom: 8px;
+  left: 8px;
+  width: auto;
+  height: 38px;
+  gap: 6px;
+  padding: 0 5px;
+  border-radius: 10px;
+  background-color: color-mix(in srgb, var(--frost-dark) 82%, transparent);
+  color: var(--frost-dark-ink);
+  font-size: var(--type-caption);
+  opacity: 0;
+  transition: opacity var(--duration-medium) var(--ease-out);
+}
+
+.theater .video-controls {
+  right: 76px;
+  bottom: 24px;
+  left: 24px;
+  height: 46px;
+  padding: 0 8px;
+  border-radius: 14px;
+  font-size: 14px;
+}
+
+.video:hover .video-controls,
+.video:has(:focus-visible) .video-controls,
+.video .video-controls:state(paused),
+.video .video-controls:state(ended),
+.theater:hover .video-controls,
+.theater:has(:focus-visible) .video-controls,
+.theater .video-controls:state(paused),
+.theater .video-controls:state(ended) {
+  opacity: 1;
+}
+
+.video .video-play,
+.video .video-mute,
+.video .video-speed,
+.theater .video-play,
+.theater .video-mute,
+.theater .video-speed {
+  border-radius: 8px;
+  color: inherit;
+}
+
+.video .video-play:hover,
+.video .video-mute:hover,
+.video .video-speed:hover,
+.theater .video-play:hover,
+.theater .video-mute:hover,
+.theater .video-speed:hover {
+  background-color: #ffffff26;
+}
+
+.video .video-play:active,
+.video .video-mute:active,
+.video .video-speed:active,
+.theater .video-play:active,
+.theater .video-mute:active,
+.theater .video-speed:active {
+  background-color: #ffffff3d;
+}
+
+.video .video-play:focus-visible,
+.video .video-mute:focus-visible,
+.video .video-speed:focus-visible,
+.video .slider:focus-visible,
+.theater .video-play:focus-visible,
+.theater .video-mute:focus-visible,
+.theater .video-speed:focus-visible,
+.theater .slider:focus-visible {
+  border-color: var(--focus-ring);
+}
+
+.video .video-mute:disabled,
+.video .video-speed:disabled,
+.theater .video-mute:disabled,
+.theater .video-speed:disabled {
+  color: #ffffff59;
+}
+
+.video .video-time,
+.theater .video-time {
+  color: #ffffffa6;
+}
+
+.video .video-place,
+.theater .video-place {
+  color: var(--frost-dark-ink);
+}
+
+.video .slider-track,
+.theater .slider-track {
+  background-color: #ffffff40;
+}
+
+.video .slider-fill,
+.theater .slider-fill {
+  background-color: var(--frost-dark-ink);
+}
+
+.video .slider-thumb,
+.theater .slider-thumb {
+  border-color: transparent;
+  background-color: var(--frost-dark-ink);
+}
+
+/* The tool beside the end of the bar, which comes and goes with it. */
+.fullscreen-corner {
+  right: 8px;
+  bottom: 8px;
+}
+
+.theater .fullscreen-corner {
+  right: 24px;
+  bottom: 24px;
+}
+
+.video .fullscreen,
+.theater .fullscreen {
+  width: 38px;
+  height: 38px;
+  border-radius: 10px;
+  background-color: color-mix(in srgb, var(--frost-dark) 82%, transparent);
+  color: var(--frost-dark-ink);
+  opacity: 0;
+  transition: opacity var(--duration-medium) var(--ease-out), background-color var(--duration-micro) var(--ease-out);
+}
+
+.theater .fullscreen {
+  width: 46px;
+  height: 46px;
+  border-radius: 14px;
+}
+
+.video .fullscreen:hover,
+.theater .fullscreen:hover {
+  background-color: color-mix(in srgb, var(--frost-dark) 82%, #ffffff40);
+}
+
+.video:hover .fullscreen,
+.video:has(:focus-visible) .fullscreen,
+.video:has(.video-controls:state(paused)) .fullscreen,
+.video:has(.video-controls:state(ended)) .fullscreen,
+.theater:hover .fullscreen,
+.theater:has(:focus-visible) .fullscreen,
+.theater:has(.video-controls:state(paused)) .fullscreen,
+.theater:has(.video-controls:state(ended)) .fullscreen {
+  opacity: 1;
+}
+
+/* A video's length on its poster, at the top corner. zui's controls name
+   the length in their time `.video-length`. */
+.length-badge {
+  padding: 2px 6px;
+  border-radius: 6px;
+  background-color: color-mix(in srgb, var(--frost-dark) 78%, transparent);
+  color: var(--frost-dark-ink);
+}
+
+/* The box of a video that the theater shows. */
+.video.away {
   background-color: var(--frost-dark);
+  color: var(--frost-dark-ink);
 }
 
 /* A file, and a sound that plays: a well with an edge, as a tool on paper

@@ -1,6 +1,6 @@
 //! The times the views show: the clock of a message, the day of a
-//! separator, and the short stamp of the room list, each written into a
-//! buffer the caller owns, as `std.mem.print` writes.
+//! separator, the short stamp of the room list, and the length of a video,
+//! each written into a buffer the caller owns, as `std.mem.print` writes.
 //!
 //! Times are in milliseconds since the epoch, as Matrix's
 //! `origin_server_ts` is, and they show in UTC: neither std nor zui reads
@@ -85,6 +85,15 @@ pub fn isSameDay(a: i64, b: i64) bool {
     return Moment.of(a).day == Moment.of(b).day;
 }
 
+/// How long a video or a sound lasts, as zui's player writes its time:
+/// "0:16", "12:05", and from an hour "1:02:03".
+pub fn length(buffer: []u8, ms: u64) []const u8 {
+    const seconds = ms / std.time.ms_per_s;
+    const minutes = seconds / 60;
+    if (minutes < 60) return std.mem.print(buffer, "{d}:{d:0>2}", .{ minutes, seconds % 60 }) catch "";
+    return std.mem.print(buffer, "{d}:{d:0>2}:{d:0>2}", .{ minutes / 60, minutes % 60, seconds % 60 }) catch "";
+}
+
 const testing = std.testing;
 
 test "the times of a message, a separator and the room list" {
@@ -101,4 +110,11 @@ test "the times of a message, a separator and the room list" {
     try testing.expectEqualStrings("2 Dec", stamp(&buffer, now - (14 * std.time.ms_per_day), now));
     try testing.expect(isSameDay(now, now - std.time.ms_per_hour));
     try testing.expect(!isSameDay(now, now - std.time.ms_per_day));
+}
+
+test length {
+    var buffer: [16]u8 = undefined;
+    try testing.expectEqualStrings("0:16", length(&buffer, 16_400));
+    try testing.expectEqualStrings("12:05", length(&buffer, 725_000));
+    try testing.expectEqualStrings("1:02:03", length(&buffer, 3_723_000));
 }

@@ -168,6 +168,21 @@ test fitWidth {
     try std.testing.expectEqual([2]f32{ 100, 50 }, fitWidth(100, 50, 320));
 }
 
+/// `width` by `height` made as large as fits within `bounds`, its width
+/// and its height, with its proportions, and never larger than it is.
+pub fn fitWithin(width: u32, height: u32, bounds: [2]f32) [2]f32 {
+    const w: f32 = @floatFromInt(width);
+    const h: f32 = @floatFromInt(height);
+    const scale = @min(1, bounds[0] / w, bounds[1] / h);
+    return .{ @round(w * scale), @round(h * scale) };
+}
+
+test fitWithin {
+    try std.testing.expectEqual([2]f32{ 480, 270 }, fitWithin(1920, 1080, .{ 480, 360 }));
+    try std.testing.expectEqual([2]f32{ 203, 360 }, fitWithin(1080, 1920, .{ 480, 360 }));
+    try std.testing.expectEqual([2]f32{ 320, 240 }, fitWithin(320, 240, .{ 480, 360 }));
+}
+
 test {
     _ = Cache;
     _ = Directory;

@@ -296,6 +296,31 @@ pub const Proof = struct {
     fn messageTop(proof: *Proof, serial: u64) !f32 {
         return (try proof.driver.find(.{ .id = .named("message"), .in = .index(serial) })).rect.y;
     }
+
+    /// A message that shows, and where.
+    const Shown = struct { serial: u64, top: f32 };
+
+    /// The highest message of `r`, the room shown, whose top stands inside
+    /// the timeline's list.
+    fn topShown(proof: *Proof, r: *const Room) !Shown {
+        const list = (try proof.driver.find(.{ .id = .named("messages") })).rect;
+        for (r.items.items) |item| {
+            if (item.serial == @backingInt(r.key)) continue;
+            const top = proof.messageTop(item.serial) catch |err| switch (err) {
+                error.TargetNotFound => continue,
+                else => |e| return e,
+            };
+            if (top >= list.y) return .{ .serial = item.serial, .top = top };
+        }
+        return error.TestUnexpectedResult;
+    }
+
+    /// Shows `r`, as a pick in the room list does, and lets one frame pass.
+    fn switchTo(proof: *Proof, r: *Room) !void {
+        proof.state.show(r);
+        proof.driver.window.invalidate();
+        try proof.wait(1);
+    }
 };
 
 test "the demo account signs in, a room is chosen by keyboard, and a message sent shows" {
@@ -415,7 +440,7 @@ test "older messages load above the one at the top, which stays where it was" {
     try std.testing.expectEqual(top, try proof.messageTop(oldest));
 }
 
-test "a room shown again stands at its newest message, wherever it was left" {
+test "a room shown again stands where it was left, and at its end with what came if it was left there" {
     var proof: Proof = undefined;
     try proof.init(std.testing.allocator);
     defer proof.deinit();
@@ -424,23 +449,52 @@ test "a room shown again stands at its newest message, wherever it was left" {
     const ines = proof.model.roomById("!ines:example.org").?;
     proof.state.show(zig);
     try proof.open();
+    const w = proof.driver;
     try proof.wait(16);
+    // A room never shown opens at its newest message.
     try proof.expectNewestShown(zig);
 
-    // Shown again, left at its end and then left scrolled up, it stands at
-    // its end from the first frame.
-    for ([_]f32{ 0, -300 }) |wheel| {
-        if (wheel != 0) try proof.driver.scroll(.{ .id = .named("messages") }, .{ .x = 0, .y = wheel });
-        try proof.wait(16);
-        proof.state.show(ines);
-        proof.driver.window.invalidate();
-        try proof.wait(16);
-        try proof.expectNewestShown(ines);
-        proof.state.show(zig);
-        proof.driver.window.invalidate();
-        try proof.wait(1);
-        try proof.expectNewestShown(zig);
+    // Left scrolled up into its history, it shows the same message at the
+    // same place in the first frame that shows it again.
+    try w.scroll(.{ .id = .named("messages") }, .{ .x = 0, .y = -300 });
+    try proof.wait(500);
+    const left = try proof.topShown(zig);
+    try proof.switchTo(ines);
+    try proof.expectNewestShown(ines);
+    try proof.switchTo(zig);
+    try std.testing.expectEqual(left.top, try proof.messageTop(left.serial));
+
+    // Left while a page of older messages loads, which lands in front of
+    // its rows while no view shows them, it shows the same message too.
+    var turns: u32 = 0;
+    while (!zig.is_paginating) : (turns += 1) {
+        try std.testing.expect(turns < 200);
+        try w.scroll(.{ .id = .named("messages") }, .{ .x = 0, .y = -400 });
+        try proof.wait(200);
     }
+    try proof.wait(200);
+    try std.testing.expect(zig.is_paginating);
+    const loading = try proof.topShown(zig);
+    const front = zig.front;
+    try proof.switchTo(ines);
+    try proof.wait(Proof.Source.delays.page);
+    try std.testing.expect(zig.front > front);
+    try proof.switchTo(zig);
+    try std.testing.expectEqual(loading.top, try proof.messageTop(loading.serial));
+
+    // Left at its end, it comes back at its end, with the answer that came
+    // while it was gone.
+    try proof.switchTo(ines);
+    try proof.wait(16);
+    try w.typeText("Back in a moment");
+    try w.key("enter");
+    try proof.wait(Proof.Source.delays.echo);
+    const sent = ines.items.items.len;
+    try proof.switchTo(zig);
+    try proof.wait(Proof.Source.delays.answer);
+    try std.testing.expectEqual(sent + 1, ines.items.items.len);
+    try proof.switchTo(ines);
+    try proof.expectNewestShown(ines);
 }
 
 test "a picture pasted into the composer asks before it goes, and Ctrl+Shift+V pastes only text" {

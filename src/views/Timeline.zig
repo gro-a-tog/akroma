@@ -1,8 +1,14 @@
 //! The timeline of the room shown: its messages in zui's `measuredList`,
 //! which declares only the rows that show, however long the history.
 //!
-//! The list opens at the newest message each time its room is shown, and
-//! follows new ones while it shows the end. Scrolled near its top, it asks
+//! The list opens at the newest message the first time its room is shown,
+//! and follows new ones while it shows the end. Shown again, it stands
+//! where it was left: zui keeps the place of a list whose view went, under
+//! the list's key, which the room's key in the room view's id makes the
+//! room's own, and finds the message that stood at its top by its row's id,
+//! `.index(item.serial)`, however many older ones came in front meanwhile.
+//! A list left at its end comes back at its end, with what came while it
+//! was gone. Scrolled near its top, it asks
 //! the model for older messages, after a short wait so that a fling past
 //! the top asks once. When they come, the room has put them in front of the
 //! first, and `Room.front` has grown. The list learns of them with
@@ -75,10 +81,6 @@ pub fn render(timeline: *Timeline, ui: *Ui, props: Props) !void {
         .follow = .end,
         .box = .{ .width = .fill, .height = .fill, .padding = .{ .left = 12, .right = 12, .top = 12, .bottom = 12 }, .classes = comptime &.{.named("timeline")} },
     });
-    // A room shown again opens at its newest message. zui keeps the list
-    // of the room's last showing, whose view went, and would take this
-    // view's first offset, the top, as a scroll there (zui-gaps 21).
-    if (is_first) ui.scrollToWith(list.node, .{ .y = std.math.floatMax(f32) }, .{ .behavior = .instant });
     if (added != 0) {
         ui.runNextFrame(.named("front"));
         if (ui.isDue(.named("front"))) {

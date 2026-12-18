@@ -256,26 +256,17 @@ pub fn menuItem(ui: *Ui, id: zui.Tape.Id, icon: ?zui.icon.Icon, label: []const u
 /// timeline says it.
 pub fn preview(buffer: []u8, r: *const Room, user_id: []const u8) []const u8 {
     const newest = r.latest() orelse return "No messages yet";
-    const first_line = if (newest.body()) |body| body[0 .. std.mem.findScalar(u8, body, '\n') orelse body.len] else "";
-    const what: []const u8 = switch (newest.content) {
-        .text, .notice => first_line,
-        .emote => first_line,
-        .image => "sent a picture",
-        .file => "sent a file",
-        .video => "sent a video",
-        .audio => "sent a sound",
-        .membership => |change| {
-            if (!std.mem.eql(u8, change.target orelse newest.sender, user_id))
-                return std.mem.print(buffer, "{s} {s}", .{ r.changedName(newest.sender, change), change.phrase() }) catch change.phrase();
-            return switch (change.change) {
-                .joined => "You joined the room",
-                .left => "You left the room",
-                .invited => "You were invited",
-            };
-        },
-        .redacted => "deleted a message",
-        .unreadable => "sent an encrypted message",
-    };
+    if (newest.content == .membership) {
+        const change = newest.content.membership;
+        if (!std.mem.eql(u8, change.target orelse newest.sender, user_id))
+            return std.mem.print(buffer, "{s} {s}", .{ r.changedName(newest.sender, change), change.phrase() }) catch change.phrase();
+        return switch (change.change) {
+            .joined => "You joined the room",
+            .left => "You left the room",
+            .invited => "You were invited",
+        };
+    }
+    const what = newest.summary();
     const is_own = std.mem.eql(u8, newest.sender, user_id);
     if (r.is_direct and !is_own and !newest.hasFile()) return what;
     const who = if (is_own) "You" else firstName(r.displayName(newest.sender));

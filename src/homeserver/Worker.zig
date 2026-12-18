@@ -77,6 +77,10 @@ direct_arena: std.heap.ArenaAllocator,
 sync_error: ?anyerror = null,
 /// How long the next sync waits before it asks, after one failed.
 backoff_ms: u32 = 0,
+/// Whether a sync of the session came, after which the events of a sync
+/// came while the program listened. The first catches up on what came
+/// before it ran.
+has_synced: bool = false,
 /// Fetches the media the views ask for, with a client of its own, which
 /// the worker hands each session. Null without `Options.media`.
 fetcher: ?*Fetcher = null,
@@ -220,6 +224,9 @@ pub const RoomUpdate = struct {
     is_reset: bool = false,
     /// The new events, oldest first.
     happenings: []const Happening = &.{},
+    /// Whether the events came while the program listened, in a sync after
+    /// the session's first, to a room it was in: what may notify.
+    is_live: bool = false,
 
     pub const State = struct {
         name: []const u8,
@@ -615,6 +622,7 @@ fn restore(w: *Worker, batch: *Batch, store: Store) !void {
 
 /// Answers a sign-in or a restore with the client's session.
 fn addSession(w: *Worker, batch: *Batch) !void {
+    w.has_synced = false;
     const user_id = w.client.user_id.?;
     if (w.fetcher) |f| try f.setSession(.{
         .homeserver = w.client.homeserver.?,
@@ -859,7 +867,12 @@ fn fillSync(w: *Worker, batch: *Batch, changes: *const matrix.Changes) !void {
             .avatar = try pictureOf(batch, own.avatar_url),
         } });
     }
-    for (changes.rooms.items) |change| try batch.add(.{ .room = try w.roomUpdateOf(batch, change) });
+    for (changes.rooms.items) |change| {
+        var update = try w.roomUpdateOf(batch, change);
+        update.is_live = w.has_synced and !(change.what.joined or change.what.invited);
+        try batch.add(.{ .room = update });
+    }
+    w.has_synced = true;
     // Last, since a restore of the key backup makes changes of its own.
     try trust.afterSync(w, batch, changes);
 }

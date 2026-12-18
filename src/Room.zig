@@ -175,6 +175,22 @@ pub const Item = struct {
         };
     }
 
+    /// What the item says in a line, as a preview or a notification
+    /// shows it: the first line of its text, or what it holds.
+    pub fn summary(item: Item) []const u8 {
+        const first_line = if (item.body()) |text| text[0 .. std.mem.findScalar(u8, text, '\n') orelse text.len] else "";
+        return switch (item.content) {
+            .text, .emote, .notice => first_line,
+            .image => "sent a picture",
+            .file => "sent a file",
+            .video => "sent a video",
+            .audio => "sent a sound",
+            .membership => |change| change.phrase(),
+            .redacted => "deleted a message",
+            .unreadable => "sent an encrypted message",
+        };
+    }
+
     /// Whether the item is text the account may edit: no file.
     pub fn isText(item: Item) bool {
         return switch (item.content) {
@@ -330,6 +346,16 @@ pub fn findItem(room: *const Room, event_id: []const u8) ?usize {
         if (std.mem.eql(u8, room.items.items[i].event_id, event_id)) return i;
     }
     return null;
+}
+
+/// The place of the item whose serial is `serial`. Serials grow from the
+/// oldest item to the newest, so a binary search finds it.
+pub fn findSerial(room: *const Room, serial: u64) ?usize {
+    return std.sort.binarySearch(Item, room.items.items, serial, orderSerial);
+}
+
+fn orderSerial(serial: u64, item: Item) std.math.Order {
+    return std.math.order(serial, item.serial);
 }
 
 /// The newest item, or null for an empty timeline.

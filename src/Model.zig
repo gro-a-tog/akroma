@@ -61,6 +61,9 @@ invites: std.ArrayList(*Room) = .empty,
 requests: std.ArrayList(Request) = .empty,
 /// The files the account sends, while they go up or after they failed.
 uploads: std.ArrayList(Upload) = .empty,
+/// The messages that raised their room's unread count as they came,
+/// oldest first, which the program takes to notify of them.
+alerts: std.ArrayList(Alert) = .empty,
 /// The media the views fetch from the server, which the program owns and
 /// a source's fetcher fills. Null where nothing fetches, as in the demo
 /// and the tests of the views.
@@ -71,6 +74,17 @@ trust: Trust = .{},
 revision: u64 = 0,
 next_key: u32 = 0,
 next_transaction: u32 = 0,
+
+/// A message that came while the program listened and raised its room's
+/// unread count, as the server's push rules decide, which the desktop may
+/// show as a notification.
+pub const Alert = struct {
+    room: Room.Key,
+    /// The message's `Room.Item.serial`, which finds it while it is there.
+    serial: u64,
+    /// Whether it raised the count of highlights too, as a mention does.
+    is_highlight: bool,
+};
 
 /// Who is signed in, as matrix-sdk's `Client.setSession` keeps it.
 pub const Session = struct {
@@ -206,6 +220,7 @@ pub fn deinit(model: *Model) void {
     model.invites.deinit(model.gpa);
     model.requests.deinit(model.gpa);
     model.uploads.deinit(model.gpa);
+    model.alerts.deinit(model.gpa);
     model.trust.deinit(model.gpa);
     model.arena_state.deinit();
     model.* = undefined;
@@ -488,6 +503,14 @@ fn queue(model: *Model, request: Request) Allocator.Error!void {
     try model.requests.append(model.gpa, request);
 }
 
+/// The alerts since the last call, oldest first, as `takeRequests` takes
+/// the requests.
+pub fn takeAlerts(model: *Model, buffer: *std.ArrayList(Alert)) Allocator.Error!void {
+    buffer.clearRetainingCapacity();
+    try buffer.appendSlice(model.gpa, model.alerts.items);
+    model.alerts.clearRetainingCapacity();
+}
+
 /// What the views asked since the last call, oldest first, which the
 /// caller handles before its next call. The model keeps the strings they
 /// name, and a sign-in's password until the source answers it.
@@ -582,6 +605,7 @@ pub fn finishSignOut(model: *Model) void {
     model.invites.clearRetainingCapacity();
     model.ids.clearRetainingCapacity();
     model.uploads.clearRetainingCapacity();
+    model.alerts.clearRetainingCapacity();
     model.session = null;
     model.creating = .{};
     model.inviting = .{};

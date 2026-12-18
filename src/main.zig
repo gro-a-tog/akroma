@@ -12,7 +12,12 @@
 //! The homeserver source keeps each account under
 //! `$XDG_DATA_HOME/akroma/` and opens the last one at launch. The loop
 //! hands the desktop what the source asks about its pickle key, and the
-//! source the desktop's answer.
+//! source the desktop's answer. It hands the desktop the notifications of
+//! messages that came while the window was not looked at, and shows the
+//! room of one a person clicked.
+//!
+//! The times the views show are on the clocks of the local zone, which
+//! `Zone.load` finds as the C library does.
 //!
 //! The media the views fetch, avatars, pictures, videos and files, go
 //! through one cache, which the source's fetcher fills. zui keeps the
@@ -45,6 +50,7 @@ const Model = app_module.Model;
 const demo = app_module.demo;
 const homeserver = app_module.homeserver;
 const media = app_module.media;
+const Notifier = app_module.Notifier;
 const State = app_module.views.State;
 const Zone = app_module.views.Zone;
 const Shell = app_module.views.Shell;
@@ -172,6 +178,8 @@ pub fn main(init: std.process.Init) !void {
     defer state.deinit();
     state.now_ms = toMinute(clock.now(io));
     state.zone = &zone;
+    var notifier: Notifier = .init(gpa);
+    defer notifier.deinit();
     var app: zui.App(Native) = try .init(gpa, io, .{ .app_id = "io.github.gro_a_tog.Akroma" });
     defer app.deinit();
     defer log.info("{d} wakeups, {d} events, {d} frames, {d} bodies rendered, {d} bodies in event passes, {d} layouts", .{
@@ -238,6 +246,12 @@ pub fn main(init: std.process.Init) !void {
             defer event.deinit(gpa);
             switch (event) {
                 .secret => |answered| if (source == .homeserver) try source.homeserver.answerSecret(&model, answered),
+                .notification => |acted| if (Notifier.roomOf(&model, acted)) |r| {
+                    state.show(r);
+                    try window.activate(acted.token);
+                    window.invalidate();
+                },
+                .notification_failed => |failed| notifier.fail(failed),
                 else => {},
             }
         }
@@ -246,6 +260,10 @@ pub fn main(init: std.process.Init) !void {
         const after_ms = clock.now(io);
         try source.serve(&model, after_ms);
         if (source == .homeserver) try source.homeserver.askDesktop(&app);
+        // The room shown is the one looked at while the window is active.
+        const shown_state = window.state();
+        const looked_at = if (shown_state.activated and !shown_state.suspended) state.shown else null;
+        try notifier.update(&model, looked_at, &app);
         var is_changed = false;
         if (toMinute(after_ms) != state.now_ms) {
             state.now_ms = toMinute(after_ms);

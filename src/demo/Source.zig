@@ -467,7 +467,7 @@ fn tick(source: *Source, model: *Model, now_ms: i64) Allocator.Error!void {
         0...5 => {
             const is_mention = source.random().uintLessThan(u8, 5) == 0;
             const text = if (is_mention) "@demo, are you around?" else content.phrases.english[source.random().uintLessThan(usize, content.phrases.english.len)];
-            _ = try room.append(model.arena(), .{
+            const index = try room.append(model.arena(), .{
                 .serial = 0,
                 .event_id = try source.newEventId(model),
                 .sender = who,
@@ -476,6 +476,7 @@ fn tick(source: *Source, model: *Model, now_ms: i64) Allocator.Error!void {
             });
             try room.setTyping(model.arena(), &.{});
             room.setUnread(room.notification_count + 1, room.highlight_count + @intFromBool(is_mention));
+            try model.alerts.append(model.gpa, .{ .room = room.key, .serial = room.items.items[index].serial, .is_highlight = is_mention });
             model.sortRooms(room);
         },
         6, 7 => {

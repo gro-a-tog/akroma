@@ -457,6 +457,7 @@ fn applyRoom(model: *Model, update: Worker.RoomUpdate) Allocator.Error!void {
     if (update.inviter) |inviter| r.inviter = try keepMember(model, inviter);
     if (update.allowed) |allowed| r.allowed = allowed;
     if (update.is_reset) r.reset();
+    const first_new = r.items.items.len;
     for (update.happenings) |happening| try applyHappening(model, r, happening, .append);
     if (update.typing) |typing| {
         // The server sends the account's own notice back, and the account
@@ -473,10 +474,32 @@ fn applyRoom(model: *Model, update: Worker.RoomUpdate) Allocator.Error!void {
     if (update.receipts) |receipts| {
         for (receipts) |receipt| try r.setReceipt(arena, try keepUser(model, r, receipt.user_id), receipt.event_id);
     }
-    if (update.unread) |unread| r.setUnread(unread.notifications, unread.highlights);
+    if (update.unread) |unread| {
+        if (update.is_live and unread.notifications > r.notification_count) {
+            if (newestFromOthers(model, r, first_new)) |item| try model.alerts.append(model.gpa, .{
+                .room = r.key,
+                .serial = item.serial,
+                .is_highlight = unread.highlights > r.highlight_count,
+            });
+        }
+        r.setUnread(unread.notifications, unread.highlights);
+    }
     r.touch();
     if (r.membership == .join) model.sortRooms(r);
     model.touch();
+}
+
+/// The newest message from `first` on that someone else sent, which is
+/// what a notification of the room says.
+fn newestFromOthers(model: *const Model, r: *const Room, first: usize) ?*const Room.Item {
+    const own = model.userId();
+    var i = r.items.items.len;
+    while (i > first) {
+        i -= 1;
+        const item = &r.items.items[i];
+        if (item.isMessage() and !std.mem.eql(u8, item.sender, own)) return item;
+    }
+    return null;
 }
 
 /// The model's copy of `m`, whose name is its id when it has no other.

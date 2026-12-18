@@ -178,10 +178,11 @@ pub fn main(init: std.process.Init) !void {
     defer state.deinit();
     state.now_ms = toMinute(clock.now(io));
     state.zone = &zone;
-    var notifier: Notifier = .init(gpa);
-    defer notifier.deinit();
     var app: zui.App(Native) = try .init(gpa, io, .{ .app_id = "io.github.gro_a_tog.Akroma" });
     defer app.deinit();
+    // The cache wakes the loop once a notification's avatar came.
+    var notifier: Notifier = .init(gpa, app.invalidator(.named("notifier")));
+    defer notifier.deinit();
     defer log.info("{d} wakeups, {d} events, {d} frames, {d} bodies rendered, {d} bodies in event passes, {d} layouts", .{
         app.stats.wakeups,
         app.stats.events,
@@ -235,7 +236,8 @@ pub fn main(init: std.process.Init) !void {
     while (app.isRunning()) {
         const now_ms = clock.now(io);
         const next_minute = toMinute(now_ms) + std.time.ms_per_min;
-        const wake_ms = if (source.nextDue(&model)) |due| @min(due, next_minute) else next_minute;
+        var wake_ms = if (source.nextDue(&model)) |due| @min(due, next_minute) else next_minute;
+        if (notifier.nextDue()) |due| wake_ms = @min(wake_ms, due);
         try app.poll(.{ .duration = .{ .raw = .fromMilliseconds(@max(1, wake_ms - now_ms)), .clock = .awake } });
         // The frames ran in the poll, and no body holds bytes of the cache.
         cache.trim();
@@ -263,7 +265,7 @@ pub fn main(init: std.process.Init) !void {
         // The room shown is the one looked at while the window is active.
         const shown_state = window.state();
         const looked_at = if (shown_state.activated and !shown_state.suspended) state.shown else null;
-        try notifier.update(&model, looked_at, &app);
+        try notifier.update(&model, looked_at, &app, after_ms);
         var is_changed = false;
         if (toMinute(after_ms) != state.now_ms) {
             state.now_ms = toMinute(after_ms);

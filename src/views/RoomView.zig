@@ -132,7 +132,7 @@ fn header(view: *RoomView, ui: *Ui, props: Props) !void {
         const title = ui.open(.{ .direction = .row, .align_cross = .center, .gap = 8, .width = .fill });
         look.text(ui, r.name, look.classes.title, .{ .overflow = .ellipsis, .max_lines = 1 });
         if (r.encryption != null) {
-            const mark = ui.open(.{ .id = .named("encrypted"), .direction = .row, .align_cross = .center, .gap = 3, .classes = comptime &.{ .named("chip"), .named("encrypted") } });
+            const mark = ui.open(.{ .id = .named("encrypted"), .cursor = .help, .direction = .row, .align_cross = .center, .gap = 3, .classes = comptime &.{ .named("chip"), .named("encrypted") } });
             ui.icon(icons.lock, .{ .size = 12 });
             ui.write("Encrypted", .{});
             ui.describe(mark, .{ .role = .status, .name = "Encrypted room" });

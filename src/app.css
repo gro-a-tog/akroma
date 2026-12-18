@@ -102,7 +102,7 @@
 }
 
 .chip.encrypted {
-  cursor: default;
+  cursor: help;
   color: var(--success);
 }
 
@@ -133,13 +133,18 @@
   background-color: var(--wash);
 }
 
-/* The message's tool shows while the pointer or the focus is on it. */
+/* The message's tool shows while the pointer is on the message, while
+   the keyboard gave it or the tool the focus, and while its menu is open.
+   A click leaves the focus on the tool without a ring, and the tool then
+   hides once the pointer goes. */
 .message .more {
   opacity: 0;
 }
 
 .message:hover .more,
-.message:focus-within .more {
+.message:focus-visible .more,
+.message:has(:focus-visible) .more,
+.message .more.open {
   opacity: 1;
 }
 
@@ -459,7 +464,7 @@ dialog::backdrop {
 
 .trust-mark {
   color: var(--ink-secondary);
-  cursor: default;
+  cursor: help;
 }
 
 .trust-mark.verified {
@@ -470,14 +475,22 @@ dialog::backdrop {
   color: var(--warning);
 }
 
-/* The tool that asks a member to verify shows while the pointer or the
-   focus is on the member, as a message's tool does. */
+/* The grey shield of a message whose key came from the backup, which
+   shows on every message a new device read from it. */
+.trust-mark.quiet {
+  color: var(--ink-tertiary);
+}
+
+/* The tool that asks a member to verify shows while the pointer is on
+   the member, or while the keyboard gave it or the tool the focus, as a
+   message's tool does. */
 .member .verify {
   opacity: 0;
 }
 
 .member:hover .verify,
-.member:focus-within .verify {
+.member:focus-visible .verify,
+.member:has(:focus-visible) .verify {
   opacity: 1;
 }
 

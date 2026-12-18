@@ -89,7 +89,7 @@ pub const KeyOffers = struct {
 pub const quick_reactions = [_][]const u8{ "👍", "❤️", "😂", "🎉", "😮", "🙏" };
 
 /// The width of the column of avatars.
-const gutter = 44;
+pub const gutter = 44;
 
 /// The width of the gutter at the end of a message, which holds the count
 /// and three avatars of its readers.
@@ -145,6 +145,12 @@ pub fn render(message: *Message, ui: *Ui, props: Props) !void {
         if (!layout.is_continuation) {
             const member = r.member(item.sender);
             try look.avatar(ui, props.model.media, .named("avatar"), r.displayName(item.sender), item.sender, if (member) |m| m.avatar else null, 36);
+        } else if (item.sender_trust == .unknown_device) {
+            // A message that goes on from the one before has no head, so
+            // its mark stands in the gutter, by its first line.
+            const by_line = ui.open(.{ .padding = .{ .top = 4 } });
+            defer ui.close(by_line);
+            unknownMark(ui);
         }
     }
 
@@ -154,6 +160,7 @@ pub fn render(message: *Message, ui: *Ui, props: Props) !void {
         look.text(ui, r.displayName(item.sender), look.senderClasses(item.sender), .{ .overflow = .ellipsis, .max_lines = 1 });
         var buffer: [8]u8 = undefined;
         look.text(ui, time.clock(&buffer, item.ts), look.classes.micro, .{});
+        if (item.sender_trust == .unknown_device) unknownMark(ui);
         ui.close(head);
     }
     if (item.reply_to) |quoted| quote(ui, r, quoted);
@@ -163,7 +170,9 @@ pub fn render(message: *Message, ui: *Ui, props: Props) !void {
         if (item.is_edited) look.text(ui, "(edited)", look.classes.micro, .{});
         if (item.sender_trust) |sender_trust| switch (sender_trust) {
             .unverified => unverifiedMark(ui),
-            .unknown_device => unknownMark(ui),
+            // Beside the time, or in the gutter: a quiet mark on every
+            // message that a new device read from the backup.
+            .unknown_device => {},
             .unknown => goneMark(ui),
             .cross_signed, .verified => {},
         };
@@ -196,7 +205,8 @@ pub fn render(message: *Message, ui: *Ui, props: Props) !void {
         // it floats over the top of the gutter and takes no room.
         const corner = ui.open(.{ .position = .absolute, .inset = &.{ .top = .{ .fixed = -12 }, .right = .{ .fixed = 6 } } });
         defer ui.close(corner);
-        const more = look.tool(ui, .named("more"), icons.ellipsis_vertical, "Message menu", .icon, comptime &.{ .named("tool"), .named("icon"), .named("more") });
+        const more_classes: []const Class = if (message.is_menu_open) comptime &.{ .named("tool"), .named("icon"), .named("more"), .named("open") } else comptime &.{ .named("tool"), .named("icon"), .named("more") };
+        const more = look.tool(ui, .named("more"), icons.ellipsis_vertical, "Message menu", .icon, more_classes);
         if (ui.wasClicked(more)) message.is_menu_open = !message.is_menu_open;
         if (message.is_menu_open) try message.menu(ui, props, item, more, is_own);
     }
@@ -512,7 +522,7 @@ fn readers(ui: *Ui, props: Props, item: *const Room.Item) !void {
 /// The mark of a message whose device its sender has not verified, as
 /// matrix-sdk's trust of the device says when it decrypted it.
 fn unverifiedMark(ui: *Ui) void {
-    const node = ui.open(.{ .id = .named("unverified"), .direction = .row, .align_cross = .center, .gap = 3, .classes = comptime &.{ .named("trust-mark"), .named("warning"), .named("type-micro") } });
+    const node = ui.open(.{ .id = .named("unverified"), .cursor = .help, .direction = .row, .align_cross = .center, .gap = 3, .classes = comptime &.{ .named("trust-mark"), .named("warning"), .named("type-micro") } });
     defer ui.close(node);
     ui.icon(icons.shield_alert, .{ .size = 12 });
     ui.write("Unverified device", .{});
@@ -521,21 +531,23 @@ fn unverifiedMark(ui: *Ui) void {
 }
 
 /// The mark of a message whose key came from the key backup or another
-/// device, which names no device that sent it.
+/// device, which names no device that sent it: a small grey shield whose
+/// tooltip says so, as Element marks such a message, since a device that
+/// signed in anew reads its whole history this way. Each mark takes the
+/// pointer by its shape of help, as a tooltip's element must.
 fn unknownMark(ui: *Ui) void {
-    const node = ui.open(.{ .id = .named("unknown-device"), .direction = .row, .align_cross = .center, .gap = 3, .classes = comptime &.{ .named("trust-mark"), .named("type-micro") } });
+    const node = ui.open(.{ .id = .named("unknown-device"), .cursor = .help, .classes = comptime &.{ .named("trust-mark"), .named("quiet") } });
     defer ui.close(node);
     ui.icon(icons.shield_alert, .{ .size = 12 });
-    ui.write("Sender not confirmed", .{});
-    ui.describe(node, .{ .role = .status, .name = "This device cannot confirm which device sent it" });
-    ui.tooltip(node, "Its key came from your backup or another device, so this device cannot confirm which device sent it", .{});
+    ui.describe(node, .{ .role = .status, .name = "Sender not confirmed: this device cannot confirm which device sent it" });
+    ui.tooltip(node, "Sender not confirmed. Its key came from your backup or another device, so this device cannot confirm which device sent it.", .{});
 }
 
 /// The mark of a message whose sending device is not among its sender's
 /// devices that this device knows: one that signed out since, or one it
 /// never saw.
 fn goneMark(ui: *Ui) void {
-    const node = ui.open(.{ .id = .named("gone-device"), .direction = .row, .align_cross = .center, .gap = 3, .classes = comptime &.{ .named("trust-mark"), .named("warning"), .named("type-micro") } });
+    const node = ui.open(.{ .id = .named("gone-device"), .cursor = .help, .direction = .row, .align_cross = .center, .gap = 3, .classes = comptime &.{ .named("trust-mark"), .named("warning"), .named("type-micro") } });
     defer ui.close(node);
     ui.icon(icons.shield_alert, .{ .size = 12 });
     ui.write("Unknown device", .{});

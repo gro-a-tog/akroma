@@ -4,6 +4,7 @@
 //! are drawn by `pictures.zig`.
 
 const Room = @import("../Room.zig");
+const Trust = @import("../Trust.zig");
 
 /// The one account the demo signs in.
 pub const account = struct {
@@ -55,6 +56,9 @@ pub const Line = struct {
     reactions: []const Reacted = &.{},
     /// Why the device cannot read it, for an encrypted message it cannot.
     unreadable: ?Room.Content.Unreadable = null,
+    /// How far the device that sent it is trusted, for an encrypted
+    /// message, as the homeserver source reads it from matrix-sdk.
+    sender_trust: ?Trust.SenderTrust = null,
 };
 
 pub const Reacted = struct { key: []const u8, who: []const u8 };
@@ -209,10 +213,12 @@ pub const rooms = [_]RoomSpec{
         .members = &.{ 0, 1 },
         .unread = 2,
         .highlights = 2,
+        // The demo account signed in on a new device, which read the
+        // first three from the key backup.
         .lines = &.{
-            .{ .who = 0, .minutes_ago = 400, .text = "Are we still on for Friday?" },
-            .{ .who = 1, .minutes_ago = 6, .text = "Yes! I booked the table for seven." },
-            .{ .who = 1, .minutes_ago = 5, .text = "Bring the sketches if you have them ✏️" },
+            .{ .who = 0, .minutes_ago = 400, .text = "Are we still on for Friday?", .sender_trust = .unknown_device },
+            .{ .who = 1, .minutes_ago = 6, .text = "Yes! I booked the table for seven.", .sender_trust = .unknown_device },
+            .{ .who = 1, .minutes_ago = 5, .text = "Bring the sketches if you have them ✏️", .sender_trust = .unknown_device },
         },
     },
     .{

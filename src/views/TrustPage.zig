@@ -345,6 +345,7 @@ fn segment(ui: *Ui, id: zui.Tape.Id, label: []const u8, is_on: bool) bool {
 const std = @import("std");
 const testing = std.testing;
 const Shell = @import("Shell.zig");
+const Message = @import("Message.zig");
 
 /// The trust request the views queued last, which the demo source would
 /// drop at its next turn.
@@ -575,13 +576,20 @@ test "the security page opens from the account's menu, and members and messages 
     proof.model.touch();
     try redraw(&proof);
     try w.expectText("Unverified device");
-    // A key from the backup names no device that sent the message.
+    // A key from the backup names no device that sent the message, which
+    // a quiet shield says without a line of text.
     r.items.items[newest].sender_trust = .unknown_device;
     r.touchItem(newest);
     proof.model.touch();
     try redraw(&proof);
     try w.expectNoText("Unverified device");
-    try w.expectText("Sender not confirmed");
+    try w.expectNoText("Sender not confirmed");
+    // The newest goes on from Ines's message before, so its shield stands
+    // in the gutter, left of its text, where the one before has its avatar.
+    const serial = r.items.items[newest].serial;
+    const shield = try w.find(.{ .id = .named("unknown-device"), .in = .index(serial) });
+    const box = try w.find(.{ .id = .named("message"), .in = .index(serial) });
+    try testing.expect(shield.rect.x + shield.rect.w <= box.rect.x + Message.gutter);
 }
 
 test "a sign-out that would lose keys says how many, and offers backup first" {

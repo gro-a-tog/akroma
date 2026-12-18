@@ -383,6 +383,7 @@ fn itemOf(source: *Source, model: *Model, line: content.Line, ts: i64) Allocator
         else
             .{ .text = .{ .body = line.text, .language = line.language } },
         .is_edited = line.is_edited,
+        .sender_trust = line.sender_trust,
     };
     for (line.reactions) |reacted| {
         for (item.reactions.items) |*reaction| {

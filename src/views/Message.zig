@@ -113,11 +113,11 @@ pub fn render(message: *Message, ui: *Ui, props: Props) !void {
         look.text(ui, r.name, look.classes.title, .{});
         look.text(ui, "This is the beginning of the room.", look.classes.secondary, .{});
         ui.close(start);
-        daySeparator(ui, item.ts, props.now_ms);
+        daySeparator(ui, item.ts, props.now_ms, props.state.zone);
     }
     // The separator of the next day closes the row, after whatever the
     // rest of the body declares and closes.
-    defer if (layout.day_below) |ts| daySeparator(ui, ts, props.now_ms);
+    defer if (layout.day_below) |ts| daySeparator(ui, ts, props.now_ms, props.state.zone);
 
     if (item.content == .membership) return membershipLine(ui, r, item);
 
@@ -165,7 +165,7 @@ pub fn render(message: *Message, ui: *Ui, props: Props) !void {
         const head = ui.open(.{ .direction = .row, .gap = 8, .align_cross = .end, .width = .fill });
         look.text(ui, r.displayName(item.sender), look.senderClasses(item.sender), .{ .overflow = .ellipsis, .max_lines = 1 });
         var buffer: [8]u8 = undefined;
-        look.text(ui, time.clock(&buffer, item.ts), look.classes.micro, .{});
+        look.text(ui, time.clock(&buffer, item.ts, props.state.zone), look.classes.micro, .{});
         if (item.sender_trust == .unknown_device) unknownMark(ui);
         ui.close(head);
     }
@@ -578,12 +578,12 @@ fn goneMark(ui: *Ui) void {
     ui.tooltip(node, "Encrypted by a deleted or unknown device", .{});
 }
 
-fn daySeparator(ui: *Ui, ts: i64, now_ms: i64) void {
+fn daySeparator(ui: *Ui, ts: i64, now_ms: i64, zone: *const time.Zone) void {
     var buffer: [48]u8 = undefined;
     const separator = ui.open(.{ .direction = .row, .width = .fill, .align_cross = .center, .gap = 10, .padding = .symmetric(0, 8), .classes = comptime &.{.named("day")} });
     defer ui.close(separator);
     ui.close(ui.open(.{ .width = .fill, .height = .{ .fixed = 1 }, .classes = comptime &.{.named("day-line")} }));
-    look.text(ui, time.day(&buffer, ts, now_ms), look.classes.caption, .{});
+    look.text(ui, time.day(&buffer, ts, now_ms, zone), look.classes.caption, .{});
     ui.close(ui.open(.{ .width = .fill, .height = .{ .fixed = 1 }, .classes = comptime &.{.named("day-line")} }));
     ui.describe(separator, .{ .role = .separator });
 }

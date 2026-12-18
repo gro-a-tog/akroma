@@ -46,6 +46,7 @@ const demo = app_module.demo;
 const homeserver = app_module.homeserver;
 const media = app_module.media;
 const State = app_module.views.State;
+const Zone = app_module.views.Zone;
 const Shell = app_module.views.Shell;
 const keys = app_module.views.keys;
 const sheet = app_module.sheet;
@@ -165,9 +166,12 @@ pub fn main(init: std.process.Init) !void {
     if (!options.is_demo) model.media = &cache;
     var sdk_dir_buffer: [std.Io.Dir.max_path_bytes]u8 = undefined;
     const sdk_dir = try std.mem.print(&sdk_dir_buffer, "{s}/sdk", .{media_dir.path});
+    var zone: Zone = .load(gpa, io, init.environ_map);
+    defer zone.deinit();
     var state: State = try .init(gpa);
     defer state.deinit();
     state.now_ms = toMinute(clock.now(io));
+    state.zone = &zone;
     var app: zui.App(Native) = try .init(gpa, io, .{ .app_id = "io.github.gro_a_tog.Akroma" });
     defer app.deinit();
     defer log.info("{d} wakeups, {d} events, {d} frames, {d} bodies rendered, {d} bodies in event passes, {d} layouts", .{

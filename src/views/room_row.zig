@@ -15,6 +15,8 @@ pub const Props = struct {
     revision: u64,
     is_selected: bool,
     now_ms: i64,
+    /// The zone whose clocks the stamp shows.
+    zone: *const time.Zone,
     /// Its place in the list, which Alt with a digit jumps to.
     place: u32,
     /// The account's user id, whose messages the preview calls "You".
@@ -45,7 +47,7 @@ pub fn render(_: *@This(), ui: *Ui, props: Props) !void {
         look.text(ui, r.name, if (is_unread) look.classes.strong else &.{}, .{ .width = .fill, .overflow = .ellipsis, .max_lines = 1 });
         if (r.latest()) |newest| {
             var buffer: [24]u8 = undefined;
-            look.text(ui, time.stamp(&buffer, newest.ts, props.now_ms), look.classes.caption, .{});
+            look.text(ui, time.stamp(&buffer, newest.ts, props.now_ms, props.zone), look.classes.caption, .{});
         }
     }
     const bottom = ui.open(.{ .direction = .row, .width = .fill, .gap = 6, .align_cross = .center });

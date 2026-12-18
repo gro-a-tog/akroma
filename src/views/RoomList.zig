@@ -84,6 +84,7 @@ pub fn render(list: *RoomList, ui: *Ui, props: Props) !void {
             .revision = r.revision,
             .is_selected = state.shown == r.key,
             .now_ms = props.now_ms,
+            .zone = state.zone,
             .place = @intCast(place),
             .user_id = model.userId(),
             .media = model.media,

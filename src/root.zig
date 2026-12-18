@@ -11,6 +11,7 @@ pub const sheet = @import("sheet.zig");
 pub const views = struct {
     pub const Shell = @import("views/Shell.zig");
     pub const State = @import("views/State.zig");
+    pub const Zone = @import("views/Zone.zig");
     pub const keys = @import("views/keys.zig");
 };
 pub const homeserver = struct {
@@ -37,6 +38,7 @@ test {
     _ = @import("homeserver/media_test.zig");
     _ = demo.pictures;
     _ = @import("views/time.zig");
+    _ = views.Zone;
     _ = @import("views/look.zig");
     _ = @import("views/State.zig");
     _ = @import("views/sign_in.zig");

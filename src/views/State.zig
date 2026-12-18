@@ -17,12 +17,16 @@ const zui = @import("zui");
 const Model = @import("../Model.zig");
 const Room = Model.Room;
 const playing = @import("playing.zig");
+const Zone = @import("Zone.zig");
 
 gpa: Allocator,
 revision: u64 = 0,
 /// The wall clock, in milliseconds since the epoch, to the minute, which
 /// the program sets so that the times of today read "Today".
 now_ms: i64 = 0,
+/// The zone whose clocks the times show, which the program loads and
+/// which outlives the state.
+zone: *const Zone = &Zone.utc,
 /// The room shown, or null for none.
 shown: ?Room.Key = null,
 /// Whether the members of the room shown show beside it.

@@ -86,7 +86,7 @@ pub fn render(timeline: *Timeline, ui: *Ui, props: Props) !void {
     for (list.first..list.end) |row| {
         const index = row + added;
         const item = &items[index];
-        const layout = layoutOf(r, index);
+        const layout = layoutOf(r, index, props.state.zone);
         _ = ui.mount(Message, .{
             .model = props.model,
             .state = props.state,
@@ -137,20 +137,20 @@ pub fn render(timeline: *Timeline, ui: *Ui, props: Props) !void {
 /// change: the first of the room shows its day only once no history is
 /// left, and a message that was first when a page came stays a group's
 /// first (`Room.Item.is_page_start`).
-pub fn layoutOf(r: *const Room, index: usize) Message.Layout {
+pub fn layoutOf(r: *const Room, index: usize, zone: *const time.Zone) Message.Layout {
     const items = r.items.items;
     const item = items[index];
     const before = if (index == 0) null else &items[index - 1];
     const after = if (index + 1 == items.len) null else &items[index + 1];
     const is_continuation = if (before) |prior|
-        !item.is_page_start and time.isSameDay(prior.ts, item.ts) and prior.isMessage() and item.isMessage() and
+        !item.is_page_start and time.isSameDay(prior.ts, item.ts, zone) and prior.isMessage() and item.isMessage() and
             item.reply_to == null and std.mem.eql(u8, prior.sender, item.sender) and item.ts - prior.ts < group_ms
     else
         false;
     return .{
         .is_continuation = is_continuation,
         .is_start = index == 0 and !r.has_more,
-        .day_below = if (after) |next| if (time.isSameDay(item.ts, next.ts)) null else next.ts else null,
+        .day_below = if (after) |next| if (time.isSameDay(item.ts, next.ts, zone)) null else next.ts else null,
         .has_key_offers = isAwaitingKey(item) and !(if (after) |next| isAwaitingKey(next.*) else false),
     };
 }
@@ -173,9 +173,9 @@ test "messages of one sender a minute apart group, and a new day does not" {
     _ = try r.append(arena, .{ .serial = 0, .event_id = "$1", .sender = "@ada:example.org", .ts = 10 * day, .content = .{ .text = .{ .body = "one" } } });
     _ = try r.append(arena, .{ .serial = 0, .event_id = "$2", .sender = "@ada:example.org", .ts = (10 * day) + std.time.ms_per_min, .content = .{ .text = .{ .body = "two" } } });
     _ = try r.append(arena, .{ .serial = 0, .event_id = "$3", .sender = "@ada:example.org", .ts = 11 * day, .content = .{ .text = .{ .body = "three" } } });
-    try std.testing.expectEqual(Message.Layout{ .is_continuation = false, .is_start = true, .day_below = null, .has_key_offers = false }, layoutOf(&r, 0));
-    try std.testing.expectEqual(Message.Layout{ .is_continuation = true, .is_start = false, .day_below = 11 * day, .has_key_offers = false }, layoutOf(&r, 1));
-    try std.testing.expectEqual(Message.Layout{ .is_continuation = false, .is_start = false, .day_below = null, .has_key_offers = false }, layoutOf(&r, 2));
+    try std.testing.expectEqual(Message.Layout{ .is_continuation = false, .is_start = true, .day_below = null, .has_key_offers = false }, layoutOf(&r, 0, &time.Zone.utc));
+    try std.testing.expectEqual(Message.Layout{ .is_continuation = true, .is_start = false, .day_below = 11 * day, .has_key_offers = false }, layoutOf(&r, 1, &time.Zone.utc));
+    try std.testing.expectEqual(Message.Layout{ .is_continuation = false, .is_start = false, .day_below = null, .has_key_offers = false }, layoutOf(&r, 2, &time.Zone.utc));
 }
 
 test "the ways to get a key show once, below a run of messages that a key may open" {
@@ -194,7 +194,7 @@ test "the ways to get a key show once, below a run of messages that a key may op
         _ = try r.append(arena, .{ .serial = 0, .event_id = "$e", .sender = "@ada:example.org", .ts = @intCast(i * 1000), .content = content });
     }
     const offers = [_]bool{ false, true, false, true, false };
-    for (offers, 0..) |has_key_offers, i| try std.testing.expectEqual(has_key_offers, layoutOf(&r, i).has_key_offers);
+    for (offers, 0..) |has_key_offers, i| try std.testing.expectEqual(has_key_offers, layoutOf(&r, i, &time.Zone.utc).has_key_offers);
 }
 
 test "a page in front changes no row that was there" {
@@ -204,7 +204,7 @@ test "a page in front changes no row that was there" {
     var r: Room = .{ .key = @fromBackingInt(0), .id = "!a:example.org", .name = "A", .has_more = true };
     const day = std.time.ms_per_day;
     _ = try r.append(arena, .{ .serial = 0, .event_id = "$2", .sender = "@ada:example.org", .ts = 10 * day + 60_000, .content = .{ .text = .{ .body = "two" } } });
-    const was = layoutOf(&r, 0);
+    const was = layoutOf(&r, 0, &time.Zone.utc);
     try r.prepend(arena, &.{.{ .serial = 0, .event_id = "$1", .sender = "@ada:example.org", .ts = 10 * day, .content = .{ .text = .{ .body = "one" } } }});
-    try std.testing.expectEqual(was, layoutOf(&r, 1));
+    try std.testing.expectEqual(was, layoutOf(&r, 1, &time.Zone.utc));
 }

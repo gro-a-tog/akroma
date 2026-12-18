@@ -95,6 +95,10 @@ pub const gutter = 44;
 /// and three avatars of its readers.
 const receipts_width = 64;
 
+/// The width of the lane of the message's tool, as wide as Meniscus draws a
+/// tool that shows only its icon (`.tool.icon`).
+const tool_width = 30;
+
 pub fn render(message: *Message, ui: *Ui, props: Props) !void {
     const r = props.room;
     const item = &r.items.items[props.index];
@@ -193,24 +197,32 @@ pub fn render(message: *Message, ui: *Ui, props: Props) !void {
     ui.close(column);
 
     {
+        // The message's tool, which shows only under the pointer or the
+        // focus, in a lane of its own between the message and its readers,
+        // at the middle of the message's height, so that it never covers
+        // what the message holds or who read it. It floats in the lane, so
+        // that a message of one line is no taller for it.
+        const lane = ui.open(.{ .width = .{ .fixed = tool_width }, .height = .fill, .position = .relative });
+        defer ui.close(lane);
+        const middle = ui.open(.{
+            .position = .absolute,
+            .inset = &.{ .top = .{ .fixed = 0 }, .bottom = .{ .fixed = 0 }, .left = .{ .fixed = 0 }, .right = .{ .fixed = 0 } },
+            .align_main = .center,
+            .align_cross = .center,
+        });
+        defer ui.close(middle);
+        const more_classes: []const Class = if (message.is_menu_open) comptime &.{ .named("tool"), .named("icon"), .named("more"), .named("open") } else comptime &.{ .named("tool"), .named("icon"), .named("more") };
+        const more = look.tool(ui, .named("more"), icons.ellipsis_vertical, "Message menu", .icon, more_classes);
+        if (ui.wasClicked(more)) message.is_menu_open = !message.is_menu_open;
+        if (message.is_menu_open) try message.menu(ui, props, item, more, is_own);
+    }
+    {
         // Who has read up to here, in a row along the foot of a gutter
         // that every message keeps, as Element shows them, so that they
         // never make a message taller.
         const end = ui.open(.{ .direction = .row, .width = .{ .fixed = receipts_width }, .height = .fill, .align_main = .end, .align_cross = .end, .classes = comptime &.{.named("readers")} });
         defer ui.close(end);
         try readers(ui, props, item);
-    }
-    {
-        // The message's tool shows only under the pointer or the focus, so
-        // it floats over the message's top edge and takes no room, as
-        // Element's bar of a message's actions does, left of the readers
-        // so that it never covers them on a message of one line.
-        const corner = ui.open(.{ .position = .absolute, .inset = &.{ .top = .{ .fixed = -14 }, .right = .{ .fixed = receipts_width + 10 } } });
-        defer ui.close(corner);
-        const more_classes: []const Class = if (message.is_menu_open) comptime &.{ .named("tool"), .named("icon"), .named("more"), .named("open") } else comptime &.{ .named("tool"), .named("icon"), .named("more") };
-        const more = look.tool(ui, .named("more"), icons.ellipsis_vertical, "Message menu", .icon, more_classes);
-        if (ui.wasClicked(more)) message.is_menu_open = !message.is_menu_open;
-        if (message.is_menu_open) try message.menu(ui, props, item, more, is_own);
     }
 
     if (ui.answerChosen(.named("delete"))) |answer| switch (answer) {

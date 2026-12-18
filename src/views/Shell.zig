@@ -497,6 +497,36 @@ test "a room shown again stands where it was left, and at its end with what came
     try proof.expectNewestShown(ines);
 }
 
+test "a room left after a scroll that needs no other rows stands where that scroll left it" {
+    var proof: Proof = undefined;
+    try proof.init(std.testing.allocator);
+    defer proof.deinit();
+    try proof.source.signInNow(&proof.model, proof.now_ms);
+    const zig = proof.model.roomById("!zig:example.org").?;
+    const ines = proof.model.roomById("!ines:example.org").?;
+    proof.state.show(zig);
+    try proof.open();
+    const w = proof.driver;
+    try proof.wait(16);
+
+    // A page of older messages comes in front while the room shows, and
+    // then a scroll moves the list within the rows its last render
+    // declared, which runs no body (zui-gaps 25).
+    var turns: u32 = 0;
+    while (zig.front == 0) : (turns += 1) {
+        try std.testing.expect(turns < 200);
+        try w.scroll(.{ .id = .named("messages") }, .{ .x = 0, .y = -400 });
+        try proof.wait(400);
+    }
+    try proof.wait(1000);
+    try w.scroll(.{ .id = .named("messages") }, .{ .x = 0, .y = 300 });
+    try proof.wait(500);
+    const left = try proof.topShown(zig);
+    try proof.switchTo(ines);
+    try proof.switchTo(zig);
+    try std.testing.expectEqual(left.top, try proof.messageTop(left.serial));
+}
+
 test "a picture pasted into the composer asks before it goes, and Ctrl+Shift+V pastes only text" {
     var proof: Proof = undefined;
     try proof.init(std.testing.allocator);

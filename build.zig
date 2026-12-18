@@ -25,7 +25,10 @@ pub fn build(b: *std.Build) void {
     // and PipeWire, which only its `video` option builds and links.
     const zui_dependency = b.dependency("zui", .{ .target = target, .optimize = optimize, .video = true });
     const zui = zui_dependency.module("zui");
-    const meniscus = b.dependency("meniscus", .{}).module("meniscus");
+    // Meniscus takes zui for its own tests, and std lets a package that two
+    // dependents take differ in no option, so Meniscus builds for the same
+    // target and mode as the program, or a `-Dcpu` sets two copies apart.
+    const meniscus = b.dependency("meniscus", .{ .target = target, .optimize = optimize }).module("meniscus");
     const matrix_sdk_dependency = b.dependency("matrix_sdk", .{ .target = target, .optimize = optimize });
 
     // The icons of src/icons, which come from the Meniscus mockup's Lucide

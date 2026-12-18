@@ -65,12 +65,15 @@ pub fn render(timeline: *Timeline, ui: *Ui, props: Props) !void {
 
     const frame = ui.open(.{ .width = .fill, .height = .fill, .position = .relative });
     defer ui.close(frame);
+    // The padding at the foot holds the focus ring of the last message's
+    // tool, which Meniscus draws 5 px out of a tool that a message of one
+    // line is not quite as tall as; the list clips what passes its box.
     const list = ui.measuredList(.named("messages"), .{
         .count = items.len - added,
         .estimate = 64,
         .alignment = .bottom,
         .follow = .end,
-        .box = .{ .width = .fill, .height = .fill, .padding = .{ .left = 12, .right = 12, .top = 12, .bottom = 6 }, .classes = comptime &.{.named("timeline")} },
+        .box = .{ .width = .fill, .height = .fill, .padding = .{ .left = 12, .right = 12, .top = 12, .bottom = 12 }, .classes = comptime &.{.named("timeline")} },
     });
     // A room shown again opens at its newest message. zui keeps the list
     // of the room's last showing, whose view went, and would take this

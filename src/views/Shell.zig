@@ -612,6 +612,13 @@ test "a click on a picture shows it over the whole window, which a click on its 
     try proof.open();
     const w = proof.driver;
 
+    // The picture stands partly above the top of the list at first. The
+    // wheel brings it whole into view, where a click at its middle lands.
+    try w.scroll(.{ .id = .named("messages") }, .{ .x = 0, .y = -200 });
+    try proof.wait(500);
+    const list = (try w.find(.{ .id = .named("messages") })).rect;
+    try std.testing.expect((try w.find(.{ .id = .named("picture") })).rect.y >= list.y);
+
     try w.click(.{ .id = .named("picture") });
     try std.testing.expect(proof.state.viewing != null);
     const window: zui.geometry.Rect = .{ .x = 0, .y = 0, .w = 1120, .h = 740 };

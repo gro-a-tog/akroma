@@ -202,8 +202,10 @@ pub fn render(message: *Message, ui: *Ui, props: Props) !void {
     }
     {
         // The message's tool shows only under the pointer or the focus, so
-        // it floats over the top of the gutter and takes no room.
-        const corner = ui.open(.{ .position = .absolute, .inset = &.{ .top = .{ .fixed = -12 }, .right = .{ .fixed = 6 } } });
+        // it floats over the message's top edge and takes no room, as
+        // Element's bar of a message's actions does, left of the readers
+        // so that it never covers them on a message of one line.
+        const corner = ui.open(.{ .position = .absolute, .inset = &.{ .top = .{ .fixed = -14 }, .right = .{ .fixed = receipts_width + 10 } } });
         defer ui.close(corner);
         const more_classes: []const Class = if (message.is_menu_open) comptime &.{ .named("tool"), .named("icon"), .named("more"), .named("open") } else comptime &.{ .named("tool"), .named("icon"), .named("more") };
         const more = look.tool(ui, .named("more"), icons.ellipsis_vertical, "Message menu", .icon, more_classes);

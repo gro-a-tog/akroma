@@ -66,6 +66,10 @@ draft_room: ?Room.Key = null,
 focus: Focus = .none,
 /// The message whose picture the viewer shows whole, over the window.
 viewing: ?Viewing = null,
+/// A picture pasted into the composer, which a dialog asks about before
+/// it is sent, and how many were pasted, which names each to zui.
+pasted: ?Pasted = null,
+pastes: u32 = 0,
 /// The video that the theater shows over the whole window, with the player
 /// that its message's view handed over, until that view takes it back.
 watching: ?Watching = null,
@@ -94,6 +98,32 @@ pub const Text = struct {
 };
 
 pub const Focus = enum { none, filter, composer };
+
+/// A picture pasted into the composer of `room`, whose bytes the state
+/// owns. Once the person chose to send it, the program takes it with
+/// `takeConfirmedPaste`, writes it to a file, and sends that file as it
+/// sends one the chooser gave, since a body has no `Io`.
+pub const Pasted = struct {
+    room: Room.Key,
+    /// Which format the bytes are in, one of `zui.desktop.pictures`.
+    format: zui.desktop.Content,
+    bytes: []u8,
+    /// Which paste it was, from 0, so that the dialog hands zui each
+    /// picture under a key of its own.
+    serial: u32,
+    is_confirmed: bool = false,
+
+    /// The name the file goes under, which the room reads as the
+    /// message's.
+    pub fn name(pasted: Pasted) []const u8 {
+        return switch (pasted.format) {
+            .jpeg => "Pasted picture.jpg",
+            .webp => "Pasted picture.webp",
+            .gif => "Pasted picture.gif",
+            .png, .text, .files => "Pasted picture.png",
+        };
+    }
+};
 
 /// A message whose picture the viewer shows, by its room and event id,
 /// which the model keeps.
@@ -143,6 +173,7 @@ pub fn deinit(state: *State) void {
     state.draft.deinit(state.gpa);
     // A video that no view took back. The window that showed it is gone.
     if (state.watching) |watching| watching.deinit();
+    state.dropPaste();
     state.* = undefined;
 }
 
@@ -306,6 +337,43 @@ pub fn isFiltering(state: *const State) bool {
     return std.mem.trim(u8, state.filter.bytes.items, " ").len != 0;
 }
 
+/// Keeps a copy of `picture`, pasted into the composer of `room`, for the
+/// dialog that asks whether to send it, in place of one it kept.
+pub fn holdPaste(state: *State, room: Room.Key, picture: zui.desktop.Picture) Allocator.Error!void {
+    const bytes = try state.gpa.dupe(u8, picture.bytes);
+    state.dropPaste();
+    state.pasted = .{ .room = room, .format = picture.format, .bytes = bytes, .serial = state.pastes };
+    state.pastes +%= 1;
+    state.touch();
+}
+
+/// Forgets the pasted picture, as the dialog's Cancel does.
+pub fn dropPaste(state: *State) void {
+    const pasted = state.pasted orelse return;
+    state.gpa.free(pasted.bytes);
+    state.pasted = null;
+    state.touch();
+}
+
+/// Says that the person chose to send the pasted picture. The dialog goes,
+/// and the program takes the picture.
+pub fn confirmPaste(state: *State) void {
+    if (state.pasted) |*pasted| pasted.is_confirmed = true;
+    state.touch();
+}
+
+/// The pasted picture that the person chose to send, which the state no
+/// longer holds, or null.
+///
+/// Caller owns the returned bytes and frees them with the state's
+/// allocator.
+pub fn takeConfirmedPaste(state: *State) ?Pasted {
+    const pasted = state.pasted orelse return null;
+    if (!pasted.is_confirmed) return null;
+    state.pasted = null;
+    return pasted;
+}
+
 const testing = std.testing;
 
 test "the filter keeps the rooms whose names hold it, whatever the case" {
@@ -335,4 +403,26 @@ test "an edit takes the message's text into the draft, and a cancel empties it" 
     try testing.expectEqualStrings("$2", state.reply_to.?);
     state.cancelDraft();
     try testing.expectEqual(null, state.reply_to);
+}
+
+test "a pasted picture waits for the dialog, and goes to the program once confirmed" {
+    var state: State = try .init(testing.allocator);
+    defer state.deinit();
+    const room: Room.Key = @fromBackingInt(3);
+    try state.holdPaste(room, .{ .format = .png, .bytes = "first" });
+    try state.holdPaste(room, .{ .format = .jpeg, .bytes = "second" });
+    try testing.expectEqualStrings("second", state.pasted.?.bytes);
+    try testing.expectEqualStrings("Pasted picture.jpg", state.pasted.?.name());
+    try testing.expectEqual(null, state.takeConfirmedPaste());
+
+    state.confirmPaste();
+    const taken = state.takeConfirmedPaste().?;
+    defer testing.allocator.free(taken.bytes);
+    try testing.expectEqual(room, taken.room);
+    try testing.expectEqual(null, state.pasted);
+
+    // A paste that was cancelled goes with the state's allocator.
+    try state.holdPaste(room, .{ .format = .png, .bytes = "third" });
+    state.dropPaste();
+    try testing.expectEqual(null, state.pasted);
 }

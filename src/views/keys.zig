@@ -22,6 +22,10 @@ pub const actions = struct {
     pub const back: Action = .named("chat.back");
     /// Drops the reply or the edit of the composer.
     pub const cancel_draft: Action = .named("chat.cancel_draft");
+    /// Pastes the clipboard's text into the composer, and never a picture
+    /// or files, as a browser's Ctrl+Shift+V pastes without formatting.
+    /// zui's field binds no such key (zui-gaps 24).
+    pub const paste_text: Action = .named("chat.paste_text");
     /// Opens the menu of the message that has the focus.
     pub const message_menu: Action = .named("chat.message_menu");
     pub const show_keys: Action = .named("chat.show_keys");
@@ -58,6 +62,7 @@ pub const keymap = zui.input.default_keymap ++ zui.field.keymap ++ zui.field.are
     .{ "alt+left", actions.back },
     .{ "ctrl+/", actions.show_keys },
     .{ "escape", actions.cancel_draft, "composer" },
+    .{ "ctrl+shift+v", actions.paste_text, "composer" },
     .{ "shift+f10", actions.message_menu, "message" },
     .{ "enter", actions.message_menu, "message" },
     // A button or a menu inside a message, such as its picture, an offer
@@ -85,6 +90,8 @@ pub const help = [_][2][]const u8{
     .{ "Enter", "Send, or open a message's menu" },
     .{ "Shift+Enter", "New line" },
     .{ "Escape", "Stop replying or editing" },
+    .{ "Ctrl+V", "Paste text, a picture or files" },
+    .{ "Ctrl+Shift+V", "Paste only text" },
     .{ "Tab", "Next control" },
     .{ "Ctrl+/", "These keys" },
 };

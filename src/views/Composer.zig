@@ -11,6 +11,11 @@
 //! The paperclip sends files: the desktop's file chooser picks them, and
 //! each goes as a message of its kind, a picture, a video, a sound or a
 //! file.
+//!
+//! Ctrl+V pastes text, a picture or files, the best that the clipboard
+//! offers in the order of `zui.desktop.paste_order`. Files go as the
+//! chooser's do. A picture waits in the state for the dialog that asks
+//! whether to send it (`PasteDialog.zig`). Ctrl+Shift+V pastes only text.
 
 const Composer = @This();
 
@@ -49,7 +54,11 @@ pub fn render(composer: *Composer, ui: *Ui, props: Props) !void {
         .classes = comptime &.{.named("composer")},
     });
     defer ui.close(box);
-    if (ui.takeAction(box) == keys.actions.cancel_draft) state.cancelDraft();
+    const action = ui.takeAction(box);
+    if (action == keys.actions.cancel_draft) state.cancelDraft();
+    // The field has the focus, so the text the paste brings goes in as
+    // any paste does.
+    if (action == keys.actions.paste_text) ui.requestPasteOf(.clipboard, .initOne(.text));
 
     if (props.editing != null) {
         banner(ui, state, "Editing your message", null, r);
@@ -68,7 +77,14 @@ pub fn render(composer: *Composer, ui: *Ui, props: Props) !void {
         .classes = look.classes.field,
         .name = "Message",
         .rows = .{ .least = 1, .most = 6 },
+        .pastes = pastes,
     });
+    // A picture asks before it goes; files go as the chooser's do.
+    if (result.picture) |picture| try state.holdPaste(r.key, picture);
+    if (result.files) |paths| {
+        var each = paths.iterator();
+        while (each.next()) |path| try props.model.sendFile(r, path);
+    }
     if (props.wants_focus) ui.runNextFrame(.named("focus"));
     if (ui.isDue(.named("focus"))) {
         ui.focus(result.node);
@@ -91,6 +107,11 @@ pub fn render(composer: *Composer, ui: *Ui, props: Props) !void {
         try props.model.setTyping(r, is_typing);
     }
 }
+
+/// What a paste into the draft may bring: text, a picture, as a screenshot
+/// or a browser's copied picture is, or files, as a file manager copies
+/// them.
+const pastes: zui.desktop.Contents = .initMany(&.{ .text, .png, .jpeg, .webp, .gif, .files });
 
 /// The button that sends files, and the files the chooser gave.
 fn attach(ui: *Ui, props: Props) !void {

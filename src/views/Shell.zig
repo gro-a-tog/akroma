@@ -10,8 +10,9 @@
 //! the members, going back, and the question before leaving a room. Over
 //! it all, in modal dialogs that keep the rooms and the timeline as they
 //! were under them, the viewer shows a picture whole, the theater a video
-//! in fullscreen, the security page the account's keys, and the trust
-//! dialog a step that needs the user.
+//! in fullscreen, a dialog a pasted picture before it goes, the security
+//! page the account's keys, and the trust dialog a step that needs the
+//! user.
 
 const Shell = @This();
 
@@ -30,6 +31,7 @@ const RoomView = @import("RoomView.zig");
 const Members = @import("Members.zig");
 const viewer = @import("viewer.zig");
 const Theater = @import("Theater.zig");
+const PasteDialog = @import("PasteDialog.zig");
 const TrustPage = @import("TrustPage.zig");
 const security_page = @import("security_page.zig");
 const verification = @import("verification.zig");
@@ -104,6 +106,12 @@ fn dialogs(ui: *Ui, model: *Model, state: *State) !void {
         var box = slot;
         box.id = .named("theater");
         _ = ui.mount(Theater, .{ .model = model, .state = state, .watching = watching }, box);
+    };
+    if (state.pasted) |pasted| if (!pasted.is_confirmed) {
+        var box = slot;
+        box.id = .named("paste");
+        const name = if (model.room(pasted.room)) |r| r.name else "the room";
+        _ = ui.mount(PasteDialog, .{ .state = state, .pasted = pasted, .room_name = name }, box);
     };
     if (state.is_security_shown) {
         var box = slot;
@@ -433,6 +441,48 @@ test "a room shown again stands at its newest message, wherever it was left" {
         try proof.wait(1);
         try proof.expectNewestShown(zig);
     }
+}
+
+test "a picture pasted into the composer asks before it goes, and Ctrl+Shift+V pastes only text" {
+    var proof: Proof = undefined;
+    try proof.init(std.testing.allocator);
+    defer proof.deinit();
+    try proof.source.signInNow(&proof.model, proof.now_ms);
+    const r = proof.model.roomById("!ines:example.org").?;
+    proof.state.show(r);
+    try proof.open();
+    const w = proof.driver;
+    try proof.wait(16);
+    const png = try zui.image.encodePng(std.testing.allocator, 1, 1, &.{ 200, 40, 40, 255 });
+    defer std.testing.allocator.free(png);
+
+    // Ctrl+V takes a picture, which waits for the dialog. Escape drops it.
+    try w.key("ctrl+v");
+    try w.act(&.{.{ .paste = .{ .selection = .clipboard, .text = png, .content = .png } }});
+    try std.testing.expectEqualSlices(u8, png, proof.state.pasted.?.bytes);
+    try w.expectText("Send a picture");
+    try w.expectText("To Ines Duarte");
+    try w.key("escape");
+    try std.testing.expectEqual(null, proof.state.pasted);
+
+    // Send has the focus, so Enter sends, and the program takes it.
+    try w.key("ctrl+v");
+    try w.act(&.{.{ .paste = .{ .selection = .clipboard, .text = png, .content = .png } }});
+    try proof.wait(16);
+    try w.key("enter");
+    const taken = proof.state.takeConfirmedPaste().?;
+    defer std.testing.allocator.free(taken.bytes);
+    try std.testing.expectEqual(r.key, taken.room);
+    try std.testing.expectEqualStrings("Pasted picture.png", taken.name());
+    try proof.wait(16);
+
+    // Ctrl+Shift+V takes no picture, and takes text into the draft.
+    try w.key("ctrl+shift+v");
+    try w.act(&.{.{ .paste = .{ .selection = .clipboard, .text = png, .content = .png } }});
+    try std.testing.expectEqual(null, proof.state.pasted);
+    try w.key("ctrl+shift+v");
+    try w.paste(.clipboard, "plain words");
+    try std.testing.expectEqualStrings("plain words", proof.state.draft.bytes.items);
 }
 
 test "a video goes over the whole window in fullscreen and back to its message, the same player throughout" {

@@ -602,7 +602,8 @@ dialog::backdrop {
    (§7) and as the question dialog above is: glass in the top layer has
    nothing under it to blur. Meniscus has no emoji tile, mark or banner of
    a request, so they are written here from its tokens. */
-.trust-card {
+.trust-card,
+.paste-card {
   /* Meniscus's well is a pale face on glass, which on paper does not
      show; a choice, a status and an emoji sit on the card as the question
      dialog's answers do. */
@@ -613,8 +614,16 @@ dialog::backdrop {
   box-shadow: var(--glass-shadow);
 }
 
-.trust-icon {
+.trust-icon,
+.paste-icon {
   color: var(--accent-ink);
+}
+
+/* A pasted picture before it goes, whole within a well, so that a
+   transparent one shows where it ends. */
+.paste-preview {
+  background-color: var(--paper-well);
+  border-radius: var(--radius-button);
 }
 
 .trust-icon.verified {

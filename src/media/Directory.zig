@@ -90,6 +90,19 @@ fn deleteLeftBehind(io: Io, parent: Io.Dir) !void {
 }
 
 /// Deletes the directory and what is in it, and lets go of the lock.
+/// Writes `bytes` to a file named `name` in the `index`th directory of
+/// `pasted` here, and returns its path, which `buffer` holds. A pasted
+/// picture goes to the server from such a file, which lasts until
+/// `cleanup`, so that it can be sent again after a failure. Each file has
+/// a directory of its own, so that its name is the one the room reads.
+pub fn write(directory: *const Directory, io: Io, index: u32, name: []const u8, bytes: []const u8, buffer: []u8) ![]const u8 {
+    const path = try std.mem.print(buffer, "{s}/pasted/{d}/{s}", .{ directory.path, index, name });
+    const cwd = Io.Dir.cwd();
+    try cwd.createDirPath(io, Io.Dir.path.dirname(path).?);
+    try cwd.writeFile(io, .{ .sub_path = path, .data = bytes });
+    return path;
+}
+
 pub fn cleanup(directory: *Directory, io: Io) void {
     Io.Dir.cwd().deleteTree(io, directory.path) catch |err| log.warn("cannot delete {s}: {t}", .{ directory.path, err });
     if (directory.lock) |lock| lock.close(io);
@@ -141,4 +154,25 @@ test "without a runtime directory the directory is a new one in /tmp" {
     var directory: Directory = try .create(testing.io, &environ, &buffer);
     defer directory.cleanup(testing.io);
     try testing.expect(std.mem.startsWith(u8, directory.path, "/tmp/" ++ parent_name ++ "-"));
+}
+
+test "a pasted picture is written to a directory of its own, under its name" {
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var environ: std.process.Environ.Map = .init(testing.allocator);
+    defer environ.deinit();
+    try environ.put("XDG_RUNTIME_DIR", ".zig-cache/tmp/" ++ tmp.sub_path);
+    var directory_buffer: [Io.Dir.max_path_bytes]u8 = undefined;
+    var directory: Directory = try .create(testing.io, &environ, &directory_buffer);
+    defer directory.cleanup(testing.io);
+
+    var buffer: [Io.Dir.max_path_bytes]u8 = undefined;
+    const first = try directory.write(testing.io, 0, "Pasted picture.png", "png", &buffer);
+    try testing.expect(std.mem.endsWith(u8, first, "/pasted/0/Pasted picture.png"));
+    var second_buffer: [Io.Dir.max_path_bytes]u8 = undefined;
+    const second = try directory.write(testing.io, 1, "Pasted picture.png", "another", &second_buffer);
+    const read = try Io.Dir.cwd().readFileAlloc(testing.io, first, testing.allocator, .limited(64));
+    defer testing.allocator.free(read);
+    try testing.expectEqualStrings("png", read);
+    try testing.expect(!std.mem.eql(u8, first, second));
 }

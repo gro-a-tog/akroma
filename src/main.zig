@@ -14,7 +14,9 @@
 //! hands the desktop what the source asks about its pickle key, and the
 //! source the desktop's answer. It hands the desktop the notifications of
 //! messages that came while the window was not looked at, and shows the
-//! room of one a person clicked.
+//! room of one a person clicked. A picture pasted into the composer, once
+//! the person chose to send it, goes to a file of the runtime directory,
+//! and from there as any file the account sends.
 //!
 //! The times the views show are on the clocks of the local zone, which
 //! `Zone.load` finds as the C library does.
@@ -258,6 +260,10 @@ pub fn main(init: std.process.Init) !void {
             }
         }
         if (app.windows.items.len == 0) break;
+        if (state.takeConfirmedPaste()) |pasted| {
+            defer gpa.free(pasted.bytes);
+            try sendPasted(io, &media_dir, &model, pasted);
+        }
 
         const after_ms = clock.now(io);
         try source.serve(&model, after_ms);
@@ -277,6 +283,19 @@ pub fn main(init: std.process.Init) !void {
         }
         if (is_changed) window.invalidate();
     }
+}
+
+/// Writes the picture that the person pasted and chose to send to a file
+/// of the runtime directory, and sends the file as the composer sends one
+/// the chooser gave, since a view has no `Io` to write it.
+fn sendPasted(io: std.Io, media_dir: *const media.Directory, model: *Model, pasted: State.Pasted) !void {
+    const r = model.room(pasted.room) orelse return;
+    var buffer: [std.Io.Dir.max_path_bytes]u8 = undefined;
+    const path = media_dir.write(io, pasted.serial, pasted.name(), pasted.bytes, &buffer) catch |err| {
+        log.warn("a pasted picture was not sent, since its file could not be written: {t}", .{err});
+        return;
+    };
+    try model.sendFile(r, path);
 }
 
 /// The start of the minute that `ms` falls in, so that the times the views

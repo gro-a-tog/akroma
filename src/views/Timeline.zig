@@ -1,13 +1,13 @@
 //! The timeline of the room shown: its messages in zui's `measuredList`,
 //! which declares only the rows that show, however long the history.
 //!
-//! The list stands at the newest message and follows new ones while it
-//! shows the end. Scrolled near its top, it asks the model for older
-//! messages, after a short wait so that a fling past the top asks once.
-//! When they come, the room has put them in front of the first, and
-//! `Room.front` has grown. The list learns of them with `replaceRows`,
-//! which keeps the top of the row at the top in place, and `layoutOf`
-//! changes no row that was there, so nothing jumps. zui takes
+//! The list opens at the newest message each time its room is shown, and
+//! follows new ones while it shows the end. Scrolled near its top, it asks
+//! the model for older messages, after a short wait so that a fling past
+//! the top asks once. When they come, the room has put them in front of the
+//! first, and `Room.front` has grown. The list learns of them with
+//! `replaceRows`, which keeps the top of the row at the top in place, and
+//! `layoutOf` changes no row that was there, so nothing jumps. zui takes
 //! that word only in an event pass, so the render that first sees them
 //! shows the rows the list knows, with their indices shifted past the new
 //! ones, and asks for the next frame, whose event pass tells the list.
@@ -52,7 +52,8 @@ const group_ms = 5 * std.time.ms_per_min;
 
 pub fn render(timeline: *Timeline, ui: *Ui, props: Props) !void {
     const r = props.room;
-    if (!timeline.has_rendered) {
+    const is_first = !timeline.has_rendered;
+    if (is_first) {
         timeline.told_front = r.front;
         timeline.has_rendered = true;
     }
@@ -68,6 +69,10 @@ pub fn render(timeline: *Timeline, ui: *Ui, props: Props) !void {
         .follow = .end,
         .box = .{ .width = .fill, .height = .fill, .padding = .{ .left = 12, .right = 12, .top = 12, .bottom = 6 }, .classes = comptime &.{.named("timeline")} },
     });
+    // A room shown again opens at its newest message. zui keeps the list
+    // of the room's last showing, whose view went, and would take this
+    // view's first offset, the top, as a scroll there (zui-gaps 21).
+    if (is_first) ui.scrollToWith(list.node, .{ .y = std.math.floatMax(f32) }, .{ .behavior = .instant });
     if (added != 0) {
         ui.runNextFrame(.named("front"));
         if (ui.isDue(.named("front"))) {

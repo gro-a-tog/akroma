@@ -262,6 +262,18 @@ pub const Proof = struct {
         try proof.driver.settle();
     }
 
+    /// Fails unless the newest message of `r`, the room shown, stands whole
+    /// in the timeline's list.
+    fn expectNewestShown(proof: *Proof, r: *const Room) !void {
+        const newest = for (0..r.items.items.len) |back| {
+            const item = r.items.items[r.items.items.len - 1 - back];
+            if (item.serial != @backingInt(r.key)) break item.serial;
+        } else unreachable;
+        const list = (try proof.driver.find(.{ .id = .named("messages") })).rect;
+        const row = (try proof.driver.find(.{ .id = .named("message"), .in = .index(newest) })).rect;
+        try std.testing.expect(row.y >= list.y and row.y + row.h <= list.y + list.h);
+    }
+
     /// Where the message `serial` of the room shown is in the window. The
     /// message's slot has the id `.index(serial)`, and so has the room
     /// view's when the room's key is that number, so the two must differ.
@@ -385,6 +397,34 @@ test "older messages load above the one at the top, which stays where it was" {
     try std.testing.expect(r.front > front);
     try w.expectNoText("Loading older messages…");
     try std.testing.expectEqual(top, try proof.messageTop(oldest));
+}
+
+test "a room shown again stands at its newest message, wherever it was left" {
+    var proof: Proof = undefined;
+    try proof.init(std.testing.allocator);
+    defer proof.deinit();
+    try proof.source.signInNow(&proof.model, proof.now_ms);
+    const zig = proof.model.roomById("!zig:example.org").?;
+    const ines = proof.model.roomById("!ines:example.org").?;
+    proof.state.show(zig);
+    try proof.open();
+    try proof.wait(16);
+    try proof.expectNewestShown(zig);
+
+    // Shown again, left at its end and then left scrolled up, it stands at
+    // its end from the first frame.
+    for ([_]f32{ 0, -300 }) |wheel| {
+        if (wheel != 0) try proof.driver.scroll(.{ .id = .named("messages") }, .{ .x = 0, .y = wheel });
+        try proof.wait(16);
+        proof.state.show(ines);
+        proof.driver.window.invalidate();
+        try proof.wait(16);
+        try proof.expectNewestShown(ines);
+        proof.state.show(zig);
+        proof.driver.window.invalidate();
+        try proof.wait(1);
+        try proof.expectNewestShown(zig);
+    }
 }
 
 test "a click opens the room's menu, whose last item asks before leaving" {

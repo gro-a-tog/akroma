@@ -527,7 +527,19 @@ test "a room left after a scroll that needs no other rows stands where that scro
     try std.testing.expectEqual(left.top, try proof.messageTop(left.serial));
 }
 
-test "a picture pasted into the composer asks before it goes, and Ctrl+Shift+V pastes text" {
+/// Answers the paste that the window last asked for, as a platform whose
+/// clipboard holds `offered` answers it: with the kind of what the paste
+/// accepts that its order takes, by `zui.desktop.bestContent`, or with
+/// empty text where it takes none, as `pasteFromClipboard` of zui's
+/// src/field.zig answers one.
+fn pasteFromClipboard(w: *zui.testing.Harness.Driver, offered: zui.desktop.Contents, picture: []const u8, words: []const u8) !void {
+    const asked = &w.window.core.text_input;
+    const content = zui.desktop.bestContent(asked.accepted.get(.clipboard), offered, asked.orders.get(.clipboard)) orelse
+        return w.act(&.{.{ .paste = .{ .selection = .clipboard, .text = "" } }});
+    try w.act(&.{.{ .paste = .{ .selection = .clipboard, .text = if (content == .text) words else picture, .content = content } }});
+}
+
+test "a picture pasted into the composer asks before it goes, and Ctrl+Shift+V pastes text where the clipboard has it" {
     var proof: Proof = undefined;
     try proof.init(std.testing.allocator);
     defer proof.deinit();
@@ -560,10 +572,18 @@ test "a picture pasted into the composer asks before it goes, and Ctrl+Shift+V p
     try std.testing.expectEqualStrings("Pasted picture.png", taken.name());
     try proof.wait(16);
 
-    // Ctrl+Shift+V, zui's paste without formatting, takes text into the
-    // draft.
+    // Ctrl+Shift+V takes a picture copied with no text, as Ctrl+V does.
     try w.key("ctrl+shift+v");
-    try w.paste(.clipboard, "plain words");
+    try pasteFromClipboard(w, .initOne(.png), png, "");
+    try std.testing.expectEqualSlices(u8, png, proof.state.pasted.?.bytes);
+    try w.key("escape");
+    try std.testing.expectEqual(null, proof.state.pasted);
+
+    // Where the clipboard has text beside a picture, it takes the text
+    // alone into the draft.
+    try w.key("ctrl+shift+v");
+    try pasteFromClipboard(w, .init(.{ .png = true, .text = true }), png, "plain words");
+    try std.testing.expectEqual(null, proof.state.pasted);
     try std.testing.expectEqualStrings("plain words", proof.state.draft.bytes.items);
 }
 

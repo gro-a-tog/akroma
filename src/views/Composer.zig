@@ -15,8 +15,9 @@
 //! Ctrl+V pastes text, a picture or files, the best that the clipboard
 //! offers in the order of `zui.desktop.paste_order`. Files go as the
 //! chooser's do. A picture waits in the state for the dialog that asks
-//! whether to send it (`PasteDialog.zig`). Ctrl+Shift+V pastes text
-//! without its formatting, as zui's fields do.
+//! whether to send it (`PasteDialog.zig`). Ctrl+Shift+V pastes the
+//! clipboard's text alone where it has text, and else what Ctrl+V would,
+//! as zui's fields do.
 
 const Composer = @This();
 

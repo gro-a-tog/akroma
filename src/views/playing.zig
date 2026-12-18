@@ -3,9 +3,11 @@
 //! while it comes, and the player opened once it came.
 //!
 //! The player reads the file's bytes from memory (`Player.openBytes`),
-//! which the cache keeps (`media.Cache.Want.play`), so the clear bytes of
-//! an encrypted file go to no file. A file on this machine, which the
-//! account is sending, plays from its path.
+//! so the clear bytes of an encrypted file go to no file. A file on this
+//! machine, which the account is sending, plays from its path. The cache
+//! keeps the bytes while the view holds them (`hold`), from the user's ask
+//! on, and the view lets go once it destroyed its player (`Held.release`),
+//! which `Player.destroy` allows as it returns.
 //!
 //! A namespace of functions, as std/fs/path.zig is.
 
@@ -31,6 +33,27 @@ pub fn request(attachment: media.Attachment) Cache.Request {
     return .{ .source = attachment.source, .want = .play, .size = attachment.size };
 }
 
+/// The file of a view that the user asked to play, which the cache keeps
+/// until `release`.
+pub const Held = struct {
+    cache: *Cache,
+    entry: *Cache.Entry,
+
+    /// Lets the cache free the bytes, once the view destroyed the player
+    /// that read them.
+    pub fn release(held: Held) void {
+        held.cache.release(held.entry);
+    }
+};
+
+/// Asks the cache for the file of `attachment`, as the user asked to play
+/// it, and keeps it until the view calls `Held.release`. Null when the
+/// cache can take no such request, which `progress` shows as failed.
+pub fn hold(ui: *Ui, cache: *Cache, attachment: media.Attachment) !?Held {
+    const entry = try cache.hold(request(attachment), ui.invalidator()) orelse return null;
+    return .{ .cache = cache, .entry = entry };
+}
+
 /// What came of asking to play.
 pub const Opened = union(enum) {
     /// The file has not come, or failed, which `progress` shows.
@@ -41,9 +64,9 @@ pub const Opened = union(enum) {
     player: *Player,
 };
 
-/// Asks the cache for the file of `attachment`, and once it came opens a
-/// player of it and plays it. While it has not come, the body runs again
-/// when it comes.
+/// Reads what came of the file of `attachment`, which the view holds, and
+/// once it came opens a player of it and plays it. While it has not come,
+/// the body runs again when it comes.
 pub fn open(ui: *Ui, cache: *Cache, attachment: media.Attachment) !Opened {
     if (!comptime zui.video.has_files) return .broken;
     const lookup = try cache.get(request(attachment), ui.invalidator());

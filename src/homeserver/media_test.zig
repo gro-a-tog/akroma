@@ -303,8 +303,12 @@ test "a picture in the encrypted vault goes up encrypted, and one from bob comes
     const small = try h.fetch(.{ .source = image.picture.source.?, .want = .{ .thumbnail = .{ .width = 640, .height = 480 } } });
     try testing.expectEqualSlices(u8, picture, small.bytes);
     try testing.expectEqual(count, h.cache.entries.count());
-    // A player reads the same clear bytes, in memory.
-    const played = try h.fetch(.{ .source = image.file.?.source, .want = .play });
+    // A player reads the same clear bytes, in memory, which the cache
+    // keeps while its view holds them.
+    const play: Cache.Request = .{ .source = image.file.?.source, .want = .play };
+    const held = (try h.cache.hold(play, null)).?;
+    defer h.cache.release(held);
+    const played = try h.fetch(play);
     try testing.expectEqual(Cache.State.ready, played.state);
     try testing.expectEqualSlices(u8, picture, played.bytes);
     try testing.expectEqualStrings("", played.path);

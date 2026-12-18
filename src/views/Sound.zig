@@ -7,7 +7,7 @@
 //! A sound with a cover, as a song may have, shows the cover small in the
 //! button's place. A playing sound runs no body, as a playing video does
 //! not (`Video`). The player lives as long as the view, which destroys it
-//! in `deinit`.
+//! in `deinit` and then lets the cache free the bytes.
 //!
 //! Its shape follows `Video`, a view that keeps its player.
 
@@ -26,6 +26,8 @@ const playing = @import("playing.zig");
 player: ?*Player = null,
 /// Whether the user asked it to play, which fetches the file.
 is_wanted: bool = false,
+/// The file, which the cache keeps from the user's ask until the view goes.
+held: ?playing.Held = null,
 /// Whether the file came but did not open.
 is_broken: bool = false,
 
@@ -40,6 +42,9 @@ const width = 300;
 
 pub fn render(sound: *Sound, ui: *Ui, props: Props) !void {
     const attachment = props.attachment;
+    if (sound.is_wanted and sound.held == null) if (props.media) |cache| {
+        sound.held = try playing.hold(ui, cache, attachment);
+    };
     if (sound.player == null and sound.is_wanted and !sound.is_broken) if (props.media) |cache| switch (try playing.open(ui, cache, attachment)) {
         .waiting => {},
         .broken => sound.is_broken = true,
@@ -61,7 +66,9 @@ pub fn render(sound: *Sound, ui: *Ui, props: Props) !void {
 }
 
 pub fn deinit(sound: *Sound, _: std.Io) void {
+    // The bytes the player read may go once `destroy` returned.
     if (sound.player) |player| player.destroy();
+    if (sound.held) |held| held.release();
     sound.* = undefined;
 }
 
@@ -89,32 +96,38 @@ fn describeState(sound: *const Sound, ui: *Ui, props: Props) !void {
 
 const testing = std.testing;
 
-test "a sound asks the cache for its bytes to play, and offers to try again when they do not come" {
+test "a sound asks the cache for its bytes to play, offers to try again when they do not come, and lets go of them as it goes" {
     const gpa = testing.allocator;
     var cache: Cache = .init(gpa, testing.io, .{});
     defer cache.deinit();
-    // The cache wakes the view through the window's queue, which the
-    // test stands in for by invalidating the window itself.
-    var wake: zui.input.Wake = .init(ignore);
-    var harness: zui.testing.Harness = .init(gpa, testing.io, .{});
-    defer harness.deinit();
-    const attachment: media.Attachment = .{ .source = .{ .url = "mxc://example.org/talk" }, .name = "talk.opus", .size = 2048 };
-    const w = try harness.openWindow(Sound, .{ .attachment = attachment, .media = &cache }, .{ .wake = &wake });
-    try w.expectText("talk.opus");
-    try w.expectText("2.0kB");
+    {
+        // The cache wakes the view through the window's queue, which the
+        // test stands in for by invalidating the window itself.
+        var wake: zui.input.Wake = .init(ignore);
+        var harness: zui.testing.Harness = .init(gpa, testing.io, .{});
+        defer harness.deinit();
+        const attachment: media.Attachment = .{ .source = .{ .url = "mxc://example.org/talk" }, .name = "talk.opus", .size = 2048 };
+        const w = try harness.openWindow(Sound, .{ .attachment = attachment, .media = &cache }, .{ .wake = &wake });
+        try w.expectText("talk.opus");
+        try w.expectText("2.0kB");
 
-    try w.click(.{ .id = .named("play") });
-    // Until the fetcher says how much came, a mark that it comes.
-    try w.expectText("…");
-    const entry = (try cache.next()).?;
-    try testing.expectEqual(Cache.Want.play, std.meta.activeTag(entry.request.want));
-    try testing.expectEqualStrings("mxc://example.org/talk", entry.request.source.url);
-    cache.finish(entry, .failed);
-    w.window.invalidate();
-    try w.settle();
-    try w.click(.{ .id = .named("again") });
-    try testing.expectEqual(entry, (try cache.next()).?);
-    cache.finish(entry, .failed);
+        try w.click(.{ .id = .named("play") });
+        // Until the fetcher says how much came, a mark that it comes.
+        try w.expectText("…");
+        const entry = (try cache.next()).?;
+        try testing.expectEqual(Cache.Want.play, std.meta.activeTag(entry.request.want));
+        try testing.expectEqualStrings("mxc://example.org/talk", entry.request.source.url);
+        try testing.expectEqual(1, entry.holds);
+        cache.finish(entry, .failed);
+        w.window.invalidate();
+        try w.settle();
+        try w.click(.{ .id = .named("again") });
+        try testing.expectEqual(entry, (try cache.next()).?);
+        cache.finish(entry, .failed);
+        try testing.expectEqual(1, cache.entries.count());
+    }
+    // The view went with its window, and the cache forgot the file.
+    try testing.expectEqual(0, cache.entries.count());
 }
 
 fn ignore(_: *zui.input.Wake, _: std.Io) void {}

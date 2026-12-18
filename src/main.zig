@@ -18,10 +18,10 @@
 //! through one cache, which the source's fetcher fills. zui keeps the
 //! pictures that the window draws and those that fit `picture_budget`, and
 //! the cache keeps the bytes of pictures within its own budget, which the
-//! loop trims between frames. Videos and sounds go to disk to play,
-//! in a directory of the runtime directory that the program deletes when
-//! it ends. When the program ends it logs how many frames it drew and how
-//! many bodies it ran, the cost of what it showed.
+//! loop trims between frames. Videos and sounds play from memory, and
+//! the cache keeps their bytes while a view plays them. When the program
+//! ends it logs how many frames it drew and how many bodies it ran, the
+//! cost of what it showed.
 //!
 //! Options:
 //!
@@ -255,10 +255,8 @@ pub fn main(init: std.process.Init) !void {
     }
 }
 
-/// Makes the directory the media to play go in: one of its own in the
-/// runtime directory, which only the user reads, named at random so that
-/// two runs never share it, or in the system's temporary directory where
-/// the session has no runtime directory.
+/// The start of the minute that `ms` falls in, so that the times the views
+/// show change once a minute and not each frame.
 fn toMinute(ms: i64) i64 {
     return ms - @mod(ms, std.time.ms_per_min);
 }

@@ -6,7 +6,8 @@
 //! (`playing`), so the clear bytes of an encrypted video go to no file. A
 //! playing video runs no body: zui shows each picture when its time comes,
 //! and its controls are a view of their own. The player lives as long as
-//! this view, which destroys it in `deinit`, as `Ui.video` asks.
+//! this view, which destroys it in `deinit`, as `Ui.video` asks, and then
+//! lets the cache free the bytes.
 
 const Video = @This();
 
@@ -25,6 +26,8 @@ const playing = @import("playing.zig");
 player: ?*Player = null,
 /// Whether the user asked it to play, which fetches the file.
 is_wanted: bool = false,
+/// The file, which the cache keeps from the user's ask until the view goes.
+held: ?playing.Held = null,
 /// Whether the file came but did not open.
 is_broken: bool = false,
 
@@ -36,6 +39,9 @@ pub const Props = struct {
 };
 
 pub fn render(video: *Video, ui: *Ui, props: Props) !void {
+    if (video.is_wanted and video.held == null) if (props.media) |cache| {
+        video.held = try playing.hold(ui, cache, props.attachment);
+    };
     if (video.player == null and video.is_wanted and !video.is_broken) if (props.media) |cache| switch (try playing.open(ui, cache, props.attachment)) {
         .waiting => {},
         .broken => video.is_broken = true,
@@ -49,7 +55,9 @@ pub fn render(video: *Video, ui: *Ui, props: Props) !void {
 }
 
 pub fn deinit(video: *Video, _: std.Io) void {
+    // The bytes the player read may go once `destroy` returned.
     if (video.player) |player| player.destroy();
+    if (video.held) |held| held.release();
     video.* = undefined;
 }
 

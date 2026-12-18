@@ -527,7 +527,7 @@ test "a room left after a scroll that needs no other rows stands where that scro
     try std.testing.expectEqual(left.top, try proof.messageTop(left.serial));
 }
 
-test "a picture pasted into the composer asks before it goes, and Ctrl+Shift+V pastes only text" {
+test "a picture pasted into the composer asks before it goes, and Ctrl+Shift+V pastes text" {
     var proof: Proof = undefined;
     try proof.init(std.testing.allocator);
     defer proof.deinit();
@@ -560,10 +560,8 @@ test "a picture pasted into the composer asks before it goes, and Ctrl+Shift+V p
     try std.testing.expectEqualStrings("Pasted picture.png", taken.name());
     try proof.wait(16);
 
-    // Ctrl+Shift+V takes no picture, and takes text into the draft.
-    try w.key("ctrl+shift+v");
-    try w.act(&.{.{ .paste = .{ .selection = .clipboard, .text = png, .content = .png } }});
-    try std.testing.expectEqual(null, proof.state.pasted);
+    // Ctrl+Shift+V, zui's paste without formatting, takes text into the
+    // draft.
     try w.key("ctrl+shift+v");
     try w.paste(.clipboard, "plain words");
     try std.testing.expectEqualStrings("plain words", proof.state.draft.bytes.items);

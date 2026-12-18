@@ -15,7 +15,8 @@
 //! Ctrl+V pastes text, a picture or files, the best that the clipboard
 //! offers in the order of `zui.desktop.paste_order`. Files go as the
 //! chooser's do. A picture waits in the state for the dialog that asks
-//! whether to send it (`PasteDialog.zig`). Ctrl+Shift+V pastes only text.
+//! whether to send it (`PasteDialog.zig`). Ctrl+Shift+V pastes text
+//! without its formatting, as zui's fields do.
 
 const Composer = @This();
 
@@ -54,11 +55,7 @@ pub fn render(composer: *Composer, ui: *Ui, props: Props) !void {
         .classes = comptime &.{.named("composer")},
     });
     defer ui.close(box);
-    const action = ui.takeAction(box);
-    if (action == keys.actions.cancel_draft) state.cancelDraft();
-    // The field has the focus, so the text the paste brings goes in as
-    // any paste does.
-    if (action == keys.actions.paste_text) ui.requestPasteOf(.clipboard, .initOne(.text));
+    if (ui.takeAction(box) == keys.actions.cancel_draft) state.cancelDraft();
 
     if (props.editing != null) {
         banner(ui, state, "Editing your message", null, r);

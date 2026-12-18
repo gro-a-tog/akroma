@@ -87,6 +87,7 @@ pub const help = [_][2][]const u8{
     .{ "Escape", "Stop replying or editing" },
     .{ "Ctrl+V", "Paste text, a picture or files" },
     .{ "Ctrl+Shift+V", "Paste without formatting" },
+    .{ "F", "A video over the whole window, or back" },
     .{ "Tab", "Next control" },
     .{ "Ctrl+/", "These keys" },
 };

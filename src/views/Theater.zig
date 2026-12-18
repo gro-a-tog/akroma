@@ -1,8 +1,8 @@
 //! The theater: a video over the whole window, with the window in
-//! fullscreen, as the fullscreen tool of its message asks. The picture
-//! keeps its proportions on black, and the controls float over its foot,
-//! with a tool at their end that leaves. Escape leaves too, and so does a
-//! compositor that takes the window out of fullscreen.
+//! fullscreen, as the fullscreen part of its message's controls asks. The
+//! picture keeps its proportions on black, and the controls float over its
+//! foot, with the same part at their end, which leaves. F and Escape leave
+//! too, and so does a compositor that takes the window out of fullscreen.
 //!
 //! It shows the player that the message's view handed to the state
 //! (`State.watch`), so the video plays on where it was, and the view takes
@@ -16,11 +16,9 @@
 const Theater = @This();
 
 const zui = @import("zui");
-const icons = @import("icons");
 const Ui = zui.Ui;
 const Model = @import("../Model.zig");
 const State = @import("State.zig");
-const Video = @import("Video.zig");
 const playing = @import("playing.zig");
 
 /// Whether the theater asked the window to go fullscreen, which it does
@@ -61,7 +59,7 @@ pub fn render(theater: *Theater, ui: *Ui, props: Props) !void {
     defer ui.close(dialog.node);
     if (dialog.was_cancelled) return close(ui, state);
     ui.videoPlayer(props.watching.player, .{ .width = .fill, .height = .fill }, .{ .parts = &playing.parts });
-    if (Video.fullscreenTool(ui, icons.minimize, "Leave fullscreen (Escape)")) return close(ui, state);
+    if (ui.actionData(zui.video.controls.Fullscreen)) |pressed| if (pressed.player == props.watching.player) return close(ui, state);
 }
 
 /// The video's name, as its message gives it.

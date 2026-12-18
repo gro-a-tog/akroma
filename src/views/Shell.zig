@@ -598,7 +598,7 @@ test "a video goes over the whole window in fullscreen and back to its message, 
     w.window.invalidate();
     try proof.wait(16);
     try std.testing.expectEqual(true, asked.fullscreen);
-    _ = try w.find(.{ .id = .named("fullscreen"), .in = .named("stage") });
+    _ = try w.find(.{ .id = zui.video.controls.ids.fullscreen, .in = .named("stage") });
     try w.expectText("Playing in fullscreen");
 
     // Escape leaves, and the message's view takes the player back and
@@ -611,17 +611,29 @@ test "a video goes over the whole window in fullscreen and back to its message, 
     const frame = (try w.find(.{ .id = .named("frame") })).rect;
     try std.testing.expectEqual([2]f32{ 480, 270 }, [2]f32{ frame.w, frame.h });
 
-    // Its tool hands the same player to the theater again, and the
-    // theater's tool brings it back.
-    try w.click(.{ .id = .named("fullscreen"), .in = .named("frame") });
+    // The fullscreen part of its controls hands the same player to the
+    // theater again, and the theater's brings it back.
+    try w.click(.{ .id = zui.video.controls.ids.fullscreen, .in = .named("frame") });
     try proof.wait(16);
     try std.testing.expectEqual(player, proof.state.watching.?.player);
     try std.testing.expectEqual(true, asked.fullscreen);
-    try w.click(.{ .id = .named("fullscreen"), .in = .named("stage") });
+    try w.click(.{ .id = zui.video.controls.ids.fullscreen, .in = .named("stage") });
     try proof.wait(16);
     try std.testing.expectEqual(false, asked.fullscreen);
     try std.testing.expectEqual(null, proof.state.watching);
     _ = try w.find(.{ .id = .named("frame") });
+
+    // F does the same from a part that has the focus, and from the theater,
+    // whose player takes the focus as it opens.
+    try w.click(.{ .id = zui.video.controls.ids.play, .in = .named("frame") });
+    try w.key("f");
+    try proof.wait(16);
+    try std.testing.expectEqual(player, proof.state.watching.?.player);
+    try std.testing.expectEqual(true, asked.fullscreen);
+    try w.key("f");
+    try proof.wait(16);
+    try std.testing.expectEqual(false, asked.fullscreen);
+    try std.testing.expectEqual(null, proof.state.watching);
 }
 
 test "a click opens the room's menu, whose last item asks before leaving" {

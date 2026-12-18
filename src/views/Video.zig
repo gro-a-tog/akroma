@@ -2,8 +2,8 @@
 //! thumbnail, or a dark box, with its length in a corner and a button that
 //! plays it; then, once the file came, zui's player, whose controls float
 //! over the foot of the picture while the pointer or the keyboard is on it
-//! or it does not play, with a button that shows it over the whole window,
-//! in the theater.
+//! or it does not play. Their last part, or F, shows it over the whole
+//! window, in the theater.
 //!
 //! The player reads the file from memory, where the media cache keeps it
 //! (`playing`), so the clear bytes of an encrypted video go to no file. A
@@ -102,8 +102,8 @@ fn shownSize(video: *Video, attachment: media.Attachment) [2]f32 {
     return .{ bounds[0], @round(bounds[0] * 9 / 16) };
 }
 
-/// The player with its controls, and the button that takes it to the
-/// theater, which floats at the end of the controls' bar.
+/// The player with its controls, whose fullscreen part takes it to the
+/// theater.
 fn shown(video: *Video, ui: *Ui, props: Props, player: *Player) !void {
     const size = video.shownSize(props.attachment);
     const frame = ui.open(.{
@@ -115,22 +115,11 @@ fn shown(video: *Video, ui: *Ui, props: Props, player: *Player) !void {
     });
     defer ui.close(frame);
     ui.videoPlayer(player, .{ .width = .fill, .height = .fill }, .{ .parts = &playing.parts });
-    if (fullscreenTool(ui, icons.maximize, "Fullscreen")) {
+    if (ui.actionData(zui.video.controls.Fullscreen)) |pressed| if (pressed.player == player) {
         props.state.watch(.{ .room = props.room, .event_id = props.event_id, .player = player, .held = video.held });
         video.player = null;
         video.held = null;
-    }
-}
-
-/// The tool beside the end of a player's bar that shows it over the window
-/// or brings it back, which zui's controls have no part for (zui-gaps 22).
-/// Whether it was clicked.
-pub fn fullscreenTool(ui: *Ui, icon: zui.icon.Icon, name: []const u8) bool {
-    // The sheet places it at the bar's end (`.fullscreen-corner`).
-    const corner = ui.open(.{ .position = .absolute, .classes = comptime &.{.named("fullscreen-corner")} });
-    defer ui.close(corner);
-    const tool = look.tool(ui, .named("fullscreen"), icon, name, .icon, comptime &.{ .named("tool"), .named("icon"), .named("fullscreen") });
-    return ui.wasClicked(tool);
+    };
 }
 
 /// The box of a video that the theater shows, which says so.

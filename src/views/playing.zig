@@ -25,8 +25,10 @@ const app_id = "io.github.gro_a_tog.Akroma";
 
 /// The parts of a message's controls: all but the volume, which the
 /// system's mixer sets and the controls' arrow keys still change, so that
-/// the seek bar has the room of a narrow message.
-pub const parts = [_]zui.video.controls.Part{ .play, .seek, .time, .mute, .speed };
+/// the seek bar has the room of a narrow message, and last the part that
+/// shows the video over the whole window, in the theater, or brings it
+/// back.
+pub const parts = [_]zui.video.controls.Part{ .play, .seek, .time, .mute, .speed, .fullscreen };
 
 /// What a player of `attachment` asks the cache for.
 pub fn request(attachment: media.Attachment) Cache.Request {

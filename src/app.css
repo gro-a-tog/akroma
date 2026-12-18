@@ -246,13 +246,10 @@
    it does not play, and fades out otherwise, as the cinema sheet of zui's
    examples has them. A click on a part gives it the focus and no ring, so
    `:has(:focus-visible)` lets the bar fade under a pointer that left. The
-   theater shows the same over the whole window, on black. The tool that
-   goes fullscreen, which zui's controls have no part for, floats beside
-   the bar's end as a square of the same frost, and comes and goes with
-   it: over the bar zui would give the bar the pointer (zui-gaps 23).
-   zui's look of the parts is under this sheet, in the user agent origin,
-   so the rules take back what it pads, fills and borders. Other players,
-   as a sound's, keep that look. */
+   theater shows the same over the whole window, on black, and the bar's
+   last part goes there and back. zui's look of the parts is under this
+   sheet, in the user agent origin, so the rules take back what it pads,
+   fills and borders. Other players, as a sound's, keep that look. */
 .video,
 .theater {
   background-color: #000000;
@@ -261,6 +258,14 @@
 .video .video-player,
 .theater .video-player {
   background-color: #000000;
+}
+
+/* In the theater the player is a stacking context of its own, so that
+   zui's view of the player keeps its bar: one it hands to the dialog
+   around it takes no pointer there (zui-gaps.md, entry 26). */
+.theater .video-player {
+  position: relative;
+  z-index: 0;
 }
 
 .video .video-picture,
@@ -281,7 +286,7 @@
 .video .video-controls,
 .theater .video-controls {
   position: absolute;
-  right: 50px;
+  right: 8px;
   bottom: 8px;
   left: 8px;
   width: auto;
@@ -297,7 +302,7 @@
 }
 
 .theater .video-controls {
-  right: 76px;
+  right: 24px;
   bottom: 24px;
   left: 24px;
   height: 46px;
@@ -320,9 +325,11 @@
 .video .video-play,
 .video .video-mute,
 .video .video-speed,
+.video .video-fullscreen,
 .theater .video-play,
 .theater .video-mute,
-.theater .video-speed {
+.theater .video-speed,
+.theater .video-fullscreen {
   border-radius: 8px;
   color: inherit;
 }
@@ -330,28 +337,34 @@
 .video .video-play:hover,
 .video .video-mute:hover,
 .video .video-speed:hover,
+.video .video-fullscreen:hover,
 .theater .video-play:hover,
 .theater .video-mute:hover,
-.theater .video-speed:hover {
+.theater .video-speed:hover,
+.theater .video-fullscreen:hover {
   background-color: #ffffff26;
 }
 
 .video .video-play:active,
 .video .video-mute:active,
 .video .video-speed:active,
+.video .video-fullscreen:active,
 .theater .video-play:active,
 .theater .video-mute:active,
-.theater .video-speed:active {
+.theater .video-speed:active,
+.theater .video-fullscreen:active {
   background-color: #ffffff3d;
 }
 
 .video .video-play:focus-visible,
 .video .video-mute:focus-visible,
 .video .video-speed:focus-visible,
+.video .video-fullscreen:focus-visible,
 .video .slider:focus-visible,
 .theater .video-play:focus-visible,
 .theater .video-mute:focus-visible,
 .theater .video-speed:focus-visible,
+.theater .video-fullscreen:focus-visible,
 .theater .slider:focus-visible {
   border-color: var(--focus-ring);
 }
@@ -387,50 +400,6 @@
 .theater .slider-thumb {
   border-color: transparent;
   background-color: var(--frost-dark-ink);
-}
-
-/* The tool beside the end of the bar, which comes and goes with it. */
-.fullscreen-corner {
-  right: 8px;
-  bottom: 8px;
-}
-
-.theater .fullscreen-corner {
-  right: 24px;
-  bottom: 24px;
-}
-
-.video .fullscreen,
-.theater .fullscreen {
-  width: 38px;
-  height: 38px;
-  border-radius: 10px;
-  background-color: color-mix(in srgb, var(--frost-dark) 82%, transparent);
-  color: var(--frost-dark-ink);
-  opacity: 0;
-  transition: opacity var(--duration-medium) var(--ease-out), background-color var(--duration-micro) var(--ease-out);
-}
-
-.theater .fullscreen {
-  width: 46px;
-  height: 46px;
-  border-radius: 14px;
-}
-
-.video .fullscreen:hover,
-.theater .fullscreen:hover {
-  background-color: color-mix(in srgb, var(--frost-dark) 82%, #ffffff40);
-}
-
-.video:hover .fullscreen,
-.video:has(:focus-visible) .fullscreen,
-.video:has(.video-controls:state(paused)) .fullscreen,
-.video:has(.video-controls:state(ended)) .fullscreen,
-.theater:hover .fullscreen,
-.theater:has(:focus-visible) .fullscreen,
-.theater:has(.video-controls:state(paused)) .fullscreen,
-.theater:has(.video-controls:state(ended)) .fullscreen {
-  opacity: 1;
 }
 
 /* A video's length on its poster, at the top corner. zui's controls name

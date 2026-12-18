@@ -260,14 +260,6 @@
   background-color: #000000;
 }
 
-/* In the theater the player is a stacking context of its own, so that
-   zui's view of the player keeps its bar: one it hands to the dialog
-   around it takes no pointer there (zui-gaps.md, entry 26). */
-.theater .video-player {
-  position: relative;
-  z-index: 0;
-}
-
 .video .video-picture,
 .theater .video-picture {
   width: 100%;

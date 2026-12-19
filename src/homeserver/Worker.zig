@@ -30,6 +30,7 @@ const Io = std.Io;
 const matrix = @import("matrix");
 const zui = @import("zui");
 const Model = @import("../Model.zig");
+const Formatted = Model.Formatted;
 const Room = Model.Room;
 const media = @import("../media.zig");
 const media_content = @import("media_content.zig");
@@ -246,7 +247,7 @@ pub const RoomUpdate = struct {
 /// An event of a timeline, read: a message to show, or a change to one.
 pub const Happening = union(enum) {
     message: Room.Item,
-    edit: struct { event_id: []const u8, body: []const u8 },
+    edit: struct { event_id: []const u8, body: []const u8, formatted: ?Formatted = null },
     reaction: Annotation,
     /// A redaction took a reaction back.
     unreaction: Annotation,
@@ -471,9 +472,9 @@ fn runJob(w: *Worker, batch: *Batch, job: Job) !void {
     switch (job.request) {
         .sign_in => |form| try w.signIn(batch, form.homeserver, form.user, form.password, job.store),
         .sign_out => try w.signOut(batch),
-        .send => |send| try w.sendMessage(batch, job.room_id, send.transaction_id, send.body, send.reply_to),
+        .send => |send| try w.sendMessage(batch, job.room_id, send.transaction_id, send.body, send.formatted_body, send.reply_to),
         .send_file => |send| try w.sendFile(batch, job.room_id, send.transaction_id, send.path),
-        .edit => |edit| try w.sendEdit(job.room_id, edit.event_id, edit.body),
+        .edit => |edit| try w.sendEdit(job.room_id, edit.event_id, edit.body, edit.formatted_body),
         .react => |reaction| try w.react(job.room_id, reaction.event_id, reaction.key, reaction.is_on),
         .redact => |redact| {
             if (!isEventId(redact.event_id)) return;
@@ -723,11 +724,25 @@ fn freeReaction(w: *Worker, event_id: []const u8, reaction: Reaction) void {
     gpa.free(reaction.sender);
 }
 
-fn sendMessage(w: *Worker, batch: *Batch, room_id: []const u8, transaction_id: []const u8, body: []const u8, reply_to: ?[]const u8) !void {
+/// The `format` of a `formatted_body` in HTML.
+const html_format = "org.matrix.custom.html";
+
+fn sendMessage(w: *Worker, batch: *Batch, room_id: []const u8, transaction_id: []const u8, body: []const u8, formatted_body: ?[]const u8, reply_to: ?[]const u8) !void {
     const Reply = struct { @"m.in_reply_to": struct { event_id: []const u8 } };
-    const Message = struct { msgtype: []const u8 = "m.text", body: []const u8, @"m.relates_to": ?Reply = null };
+    const Message = struct {
+        msgtype: []const u8 = "m.text",
+        body: []const u8,
+        format: ?[]const u8 = null,
+        formatted_body: ?[]const u8 = null,
+        @"m.relates_to": ?Reply = null,
+    };
     const reply: ?Reply = if (reply_to) |id| if (isEventId(id)) .{ .@"m.in_reply_to" = .{ .event_id = id } } else null else null;
-    const content = try std.json.Stringify.valueAlloc(batch.arena(), Message{ .body = body, .@"m.relates_to" = reply }, .{ .emit_null_optional_fields = false });
+    const content = try std.json.Stringify.valueAlloc(batch.arena(), Message{
+        .body = body,
+        .format = if (formatted_body != null) html_format else null,
+        .formatted_body = formatted_body,
+        .@"m.relates_to" = reply,
+    }, .{ .emit_null_optional_fields = false });
     const event_id = w.client.sendEvent(try w.room(room_id), "m.room.message", content, .{}) catch |err| {
         log.warn("could not send to {s}: {t}", .{ room_id, err });
         return batch.add(.{ .send_failed = .{ .room_id = try batch.dupe(room_id), .transaction_id = try batch.dupe(transaction_id) } });
@@ -774,12 +789,20 @@ fn sendFile(w: *Worker, batch: *Batch, room_id: []const u8, transaction_id: []co
     } });
 }
 
-fn sendEdit(w: *Worker, room_id: []const u8, event_id: []const u8, body: []const u8) !void {
+fn sendEdit(w: *Worker, room_id: []const u8, event_id: []const u8, body: []const u8, formatted_body: ?[]const u8) !void {
     if (!isEventId(event_id)) return;
+    const Text = struct {
+        msgtype: []const u8 = "m.text",
+        body: []const u8,
+        format: ?[]const u8 = null,
+        formatted_body: ?[]const u8 = null,
+    };
     const Edit = struct {
         msgtype: []const u8 = "m.text",
         body: []const u8,
-        @"m.new_content": struct { msgtype: []const u8 = "m.text", body: []const u8 },
+        format: ?[]const u8 = null,
+        formatted_body: ?[]const u8 = null,
+        @"m.new_content": Text,
         @"m.relates_to": struct { rel_type: []const u8 = "m.replace", event_id: []const u8 },
     };
     var arena_state: std.heap.ArenaAllocator = .init(w.gpa);
@@ -787,11 +810,14 @@ fn sendEdit(w: *Worker, room_id: []const u8, event_id: []const u8, body: []const
     const arena = arena_state.allocator();
     // The body for a client that knows no edits, marked as one.
     const fallback = try std.mem.concat(arena, u8, &.{ "* ", body });
+    const format: ?[]const u8 = if (formatted_body != null) html_format else null;
     const content = try std.json.Stringify.valueAlloc(arena, Edit{
         .body = fallback,
-        .@"m.new_content" = .{ .body = body },
+        .format = format,
+        .formatted_body = if (formatted_body) |html| try std.mem.concat(arena, u8, &.{ "* ", html }) else null,
+        .@"m.new_content" = .{ .body = body, .format = format, .formatted_body = formatted_body },
         .@"m.relates_to" = .{ .event_id = event_id },
-    }, .{});
+    }, .{ .emit_null_optional_fields = false });
     _ = try w.client.sendEvent(try w.room(room_id), "m.room.message", content, .{});
 }
 
@@ -1029,8 +1055,23 @@ fn otherAvatar(w: *const Worker, r: *const matrix.Room) ?[]const u8 {
 const MessageContent = struct {
     msgtype: ?[]const u8 = null,
     body: ?[]const u8 = null,
-    @"m.new_content": ?struct { body: ?[]const u8 = null } = null,
+    format: ?[]const u8 = null,
+    formatted_body: ?[]const u8 = null,
+    @"m.new_content": ?struct {
+        body: ?[]const u8 = null,
+        format: ?[]const u8 = null,
+        formatted_body: ?[]const u8 = null,
+    } = null,
 };
+
+/// How a message's `formatted_body` formats it, read in `allocator`, or
+/// null where it has none in HTML, or none that shows anything.
+fn formattedOf(allocator: Allocator, format: ?[]const u8, formatted_body: ?[]const u8) Allocator.Error!?Formatted {
+    const html = formatted_body orelse return null;
+    if (!std.mem.eql(u8, format orelse return null, html_format)) return null;
+    const tree = try Formatted.html.parse(allocator, html);
+    return if (tree.nodes.len == 0) null else tree;
+}
 
 /// The fields of a whole event that the app reads beside its content.
 const EventFields = struct {
@@ -1140,14 +1181,26 @@ pub fn happeningOf(w: *Worker, batch: *Batch, room_id: []const u8, entry: matrix
     const body = content.body orelse return null;
     switch (entry.relation.kind) {
         .replace => {
-            const new_body = if (content.@"m.new_content") |new| new.body orelse body else body;
-            return .{ .edit = .{ .event_id = try batch.dupe(entry.relation.event_id), .body = new_body } };
+            const new = content.@"m.new_content" orelse return .{ .edit = .{ .event_id = try batch.dupe(entry.relation.event_id), .body = body } };
+            return .{ .edit = .{
+                .event_id = try batch.dupe(entry.relation.event_id),
+                .body = new.body orelse body,
+                .formatted = try formattedOf(batch.arena(), new.format, new.formatted_body),
+            } };
         },
         .reply => {
             item.reply_to = try batch.dupe(entry.relation.event_id);
-            item.content = .{ .text = .{ .body = stripReplyFallback(body) } };
+            // The HTML reader drops the quote of the reply's fallback, in
+            // its `mx-reply`.
+            item.content = .{ .text = .{
+                .body = stripReplyFallback(body),
+                .formatted = try formattedOf(batch.arena(), content.format, content.formatted_body),
+            } };
         },
-        .none, .annotation, .thread, .other => item.content = .{ .text = .{ .body = body } },
+        .none, .annotation, .thread, .other => item.content = .{ .text = .{
+            .body = body,
+            .formatted = try formattedOf(batch.arena(), content.format, content.formatted_body),
+        } },
     }
     const msgtype = content.msgtype orelse "m.text";
     if (try media_content.read(batch.arena(), msgtype, entry.content)) |file| {
@@ -1196,6 +1249,69 @@ test "a deleted encrypted message shows as deleted, not as one this device canno
     try timeline.append(gpa, .{ .raw = "{}", .id = "$gone", .type = "m.room.encrypted", .sender = "@bob:x", .is_redacted = true }, .{}, .{ .chunk = 1 }, .{ .encryption = .failed, .failure = .unsupported_algorithm });
     const happening = (try w.happeningOf(batch, "!a:x", timeline.get(0))).?;
     try std.testing.expect(happening.message.content == .redacted);
+}
+
+test "a message's formatted body reads as a tree, without a reply's fallback, and an edit carries its own" {
+    const gpa = std.testing.allocator;
+    const w = try Worker.create(gpa, std.testing.io, .{});
+    defer w.destroy();
+    const batch = try Batch.create(gpa);
+    defer batch.destroy(gpa);
+    var timeline: matrix.room.Timeline = .empty;
+    defer timeline.deinit(gpa);
+    const Kind = Formatted.Kind;
+    try timeline.append(gpa, .{
+        .raw = "{}",
+        .id = "$code",
+        .type = "m.room.message",
+        .sender = "@bob:x",
+        .content =
+        \\{"msgtype":"m.text","body":"`zig build`","format":"org.matrix.custom.html","formatted_body":"<code>zig build</code>"}
+        ,
+    }, .{}, .{ .chunk = 1, .index = 0 }, .{});
+    try timeline.append(gpa, .{
+        .raw = "{}",
+        .id = "$reply",
+        .type = "m.room.message",
+        .sender = "@bob:x",
+        .content =
+        \\{"msgtype":"m.text","body":"> <@a:x> hi\n\n**yes**","format":"org.matrix.custom.html","formatted_body":"<mx-reply><blockquote>hi</blockquote></mx-reply><strong>yes</strong>"}
+        ,
+    }, .{ .kind = .reply, .event_id = "$code" }, .{ .chunk = 1, .index = 1 }, .{});
+    try timeline.append(gpa, .{
+        .raw = "{}",
+        .id = "$edit",
+        .type = "m.room.message",
+        .sender = "@bob:x",
+        .content =
+        \\{"msgtype":"m.text","body":"* _no_","m.new_content":{"msgtype":"m.text","body":"_no_","format":"org.matrix.custom.html","formatted_body":"<em>no</em>"}}
+        ,
+    }, .{ .kind = .replace, .event_id = "$reply" }, .{ .chunk = 1, .index = 2 }, .{});
+    try timeline.append(gpa, .{
+        .raw = "{}",
+        .id = "$plain",
+        .type = "m.room.message",
+        .sender = "@bob:x",
+        .content =
+        \\{"msgtype":"m.text","body":"<b>as text</b>","format":"text/markdown","formatted_body":"<b>as text</b>"}
+        ,
+    }, .{}, .{ .chunk = 1, .index = 3 }, .{});
+
+    const code = (try w.happeningOf(batch, "!a:x", timeline.get(0))).?.message.content.text.formatted.?;
+    try std.testing.expectEqual(Kind.code, code.nodes[0].kind);
+    try std.testing.expectEqualStrings("zig build", code.nodes[1].text);
+
+    const reply = (try w.happeningOf(batch, "!a:x", timeline.get(1))).?.message.content.text;
+    try std.testing.expectEqualStrings("**yes**", reply.body);
+    try std.testing.expectEqual(2, reply.formatted.?.nodes.len);
+    try std.testing.expectEqual(Kind.bold, reply.formatted.?.nodes[0].kind);
+
+    const edit = (try w.happeningOf(batch, "!a:x", timeline.get(2))).?.edit;
+    try std.testing.expectEqualStrings("_no_", edit.body);
+    try std.testing.expectEqual(Kind.italic, edit.formatted.?.nodes[0].kind);
+
+    // Only HTML formats a message.
+    try std.testing.expectEqual(null, (try w.happeningOf(batch, "!a:x", timeline.get(3))).?.message.content.text.formatted);
 }
 
 test "a message this device cannot read says why" {

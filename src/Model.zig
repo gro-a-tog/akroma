@@ -23,6 +23,7 @@ const Model = @This();
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 pub const Room = @import("Room.zig");
+pub const Formatted = @import("Formatted.zig");
 // The model's field `media` holds the cache, so the parts of the media
 // namespace come by their own names.
 const Attachment = @import("media.zig").Attachment;
@@ -176,13 +177,15 @@ pub const Request = union(enum) {
     /// answers, so the source reads it before then and keeps no copy.
     sign_in: struct { homeserver: []const u8, user: []const u8, password: []const u8 },
     sign_out,
-    /// `Client.sendText`, with the transaction id of the local echo.
-    send: struct { room: Room.Key, transaction_id: []const u8, body: []const u8, reply_to: ?[]const u8 },
+    /// `Client.sendText`, with the transaction id of the local echo, and
+    /// the HTML of its `formatted_body`, or null for text that sends its
+    /// body alone.
+    send: struct { room: Room.Key, transaction_id: []const u8, body: []const u8, formatted_body: ?[]const u8 = null, reply_to: ?[]const u8 },
     /// `Client.sendMedia` of the file at `path`, with the transaction id of
     /// the local echo.
     send_file: struct { room: Room.Key, transaction_id: []const u8, path: []const u8 },
     /// `Client.sendEvent` of an `m.replace`.
-    edit: struct { room: Room.Key, event_id: []const u8, body: []const u8 },
+    edit: struct { room: Room.Key, event_id: []const u8, body: []const u8, formatted_body: ?[]const u8 = null },
     /// `Client.react`, or the redaction of the reaction when `is_on` is
     /// false.
     react: struct { room: Room.Key, event_id: []const u8, key: []const u8, is_on: bool },
@@ -284,23 +287,47 @@ pub fn requestSignIn(model: *Model, homeserver: []const u8, user: []const u8, pa
 }
 
 /// Sends `body` to `r`, quoting the message with `reply_to`, and shows it
-/// at once as being sent, as matrix-sdk's timeline holds a local echo.
+/// at once as being sent, as matrix-sdk's timeline holds a local echo. Its
+/// Markdown sends as the HTML of a `formatted_body`, as Element sends it,
+/// and the echo shows it so.
 pub fn sendText(model: *Model, r: *Room, body: []const u8, reply_to: ?[]const u8) Allocator.Error!void {
     const trimmed = std.mem.trim(u8, body, " \n");
     if (trimmed.len == 0) return;
     const transaction_id = try model.nextTransaction();
     const kept = try model.keep(trimmed);
+    const formatted = try model.readMarkdown(kept);
     _ = try r.append(model.arena(), .{
         .serial = 0,
         .event_id = transaction_id,
         .sender = model.userId(),
         .ts = r.latest_ts + 1,
-        .content = .{ .text = .{ .body = kept } },
+        .content = .{ .text = .{ .body = kept, .formatted = formatted } },
         .reply_to = reply_to,
         .send_state = .sending,
     });
     model.sortRooms(r);
-    try model.queue(.{ .send = .{ .room = r.key, .transaction_id = transaction_id, .body = kept, .reply_to = reply_to } });
+    try model.queue(.{ .send = .{
+        .room = r.key,
+        .transaction_id = transaction_id,
+        .body = kept,
+        .formatted_body = try model.htmlOf(formatted),
+        .reply_to = reply_to,
+    } });
+}
+
+/// How the Markdown of `body` formats it, kept in the model, or null for
+/// text with no formatting. The reading's own memory goes when it ends.
+fn readMarkdown(model: *Model, body: []const u8) Allocator.Error!?Formatted {
+    var scratch: std.heap.ArenaAllocator = .init(model.gpa);
+    defer scratch.deinit();
+    const tree = try Formatted.markdown.parse(scratch.allocator(), body) orelse return null;
+    return try tree.clone(model.arena());
+}
+
+/// The HTML that sends `formatted`, kept in the model, or null for none.
+fn htmlOf(model: *Model, formatted: ?Formatted) Allocator.Error!?[]const u8 {
+    const tree = formatted orelse return null;
+    return try model.arena().print("{f}", .{tree});
 }
 
 fn nextTransaction(model: *Model) Allocator.Error![]const u8 {
@@ -360,7 +387,17 @@ pub fn retrySend(model: *Model, r: *Room, index: usize) Allocator.Error!void {
         sending.sent = 0;
         try model.queue(.{ .send_file = .{ .room = r.key, .transaction_id = sending.transaction_id, .path = sending.path } });
     } else if (item.isText()) {
-        try model.queue(.{ .send = .{ .room = r.key, .transaction_id = item.event_id, .body = item.body().?, .reply_to = item.reply_to } });
+        const formatted = switch (item.content) {
+            .text, .emote, .notice => |text| text.formatted,
+            else => unreachable,
+        };
+        try model.queue(.{ .send = .{
+            .room = r.key,
+            .transaction_id = item.event_id,
+            .body = item.body().?,
+            .formatted_body = try model.htmlOf(formatted),
+            .reply_to = item.reply_to,
+        } });
     } else return;
     item.send_state = .sending;
     r.touchItem(index);
@@ -373,9 +410,15 @@ pub fn editText(model: *Model, r: *Room, index: usize, body: []const u8) Allocat
     const trimmed = std.mem.trim(u8, body, " \n");
     if (trimmed.len == 0) return;
     const kept = try model.keep(trimmed);
-    r.edit(index, kept);
+    const formatted = try model.readMarkdown(kept);
+    r.edit(index, kept, formatted);
     model.touch();
-    try model.queue(.{ .edit = .{ .room = r.key, .event_id = r.items.items[index].event_id, .body = kept } });
+    try model.queue(.{ .edit = .{
+        .room = r.key,
+        .event_id = r.items.items[index].event_id,
+        .body = kept,
+        .formatted_body = try model.htmlOf(formatted),
+    } });
 }
 
 /// Gives the user's reaction `key` to the message at `index` of `r`, or
@@ -748,6 +791,30 @@ pub fn failSent(model: *Model, r: *Room, transaction_id: []const u8) void {
 }
 
 const testing = std.testing;
+
+test "Markdown sends as HTML beside its body, shows formatted at once, and text with none sends its body alone" {
+    var model: Model = .init(testing.allocator);
+    defer model.deinit();
+    model.finishSignIn(.{ .homeserver = "https://example.org", .user_id = "@me:example.org", .device_id = "D", .display_name = "Me" });
+    const r = try model.addRoom(.{ .id = "!a:example.org", .name = "A" });
+    try model.sendText(r, "run `zig build` **now**", null);
+    try model.sendText(r, "plain words", null);
+    const formatted = r.items.items[0].content.text.formatted.?;
+    try testing.expectEqual(Formatted.Kind.code, formatted.nodes[1].kind);
+    try testing.expectEqual(null, r.items.items[1].content.text.formatted);
+    var requests: std.ArrayList(Request) = .empty;
+    defer requests.deinit(testing.allocator);
+    try model.takeRequests(&requests);
+    try testing.expectEqual(2, requests.items.len);
+    try testing.expectEqualStrings("run `zig build` **now**", requests.items[0].send.body);
+    try testing.expectEqualStrings("run <code>zig build</code> <strong>now</strong>", requests.items[0].send.formatted_body.?);
+    try testing.expectEqual(null, requests.items[1].send.formatted_body);
+    // An edit sends its own.
+    try model.editText(r, 1, "*plain* words");
+    try model.takeRequests(&requests);
+    try testing.expectEqualStrings("<em>plain</em> words", requests.items[requests.items.len - 1].edit.formatted_body.?);
+    try testing.expectEqual(Formatted.Kind.italic, r.items.items[1].content.text.formatted.?.nodes[0].kind);
+}
 
 test "a message sent shows at once and asks the source to send it" {
     var model: Model = .init(testing.allocator);

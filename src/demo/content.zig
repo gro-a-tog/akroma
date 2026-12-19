@@ -46,6 +46,9 @@ pub const Line = struct {
     who: u8,
     minutes_ago: u32,
     text: []const u8 = "",
+    /// The HTML of its `formatted_body`, as Element writes the Markdown
+    /// of `text`, or null for text that shows as it is.
+    html: ?[]const u8 = null,
     /// A BCP 47 tag for the forms of Han.
     language: ?[]const u8 = null,
     /// A picture, by its place in the source's landscapes.
@@ -255,7 +258,36 @@ pub const rooms = [_]RoomSpec{
         },
     },
     .{ .id = "!audio:example.org", .name = "Linux Audio", .topic = "PipeWire, JACK and friends", .members = &.{ 0, 5, 9, 11 }, .lines = &.{.{ .who = 9, .minutes_ago = 900, .text = "The new quantum setting fixed my crackles." }} },
-    .{ .id = "!wayland:example.org", .name = "Wayland dev", .members = &.{ 0, 1, 5, 9 }, .unread = 12, .lines = &.{.{ .who = 5, .minutes_ago = 40, .text = "Background effects landed in the staging protocols." }} },
+    .{
+        .id = "!wayland:example.org",
+        .name = "Wayland dev",
+        .members = &.{ 0, 1, 5, 9 },
+        .unread = 12,
+        // Messages formatted as Element sends them: the Markdown as the
+        // body, and its HTML.
+        .lines = &.{
+            .{ .who = 9, .minutes_ago = 58, .text = "How do I see which globals a compositor offers?" },
+            .{
+                .who = 5,
+                .minutes_ago = 55,
+                .text = "Run this:\n```sh\nwayland-info | grep interface\nWAYLAND_DEBUG=1 ./client 2>&1 | grep -c bind\n```\nand look for `wp_linux_drm_syncobj_manager_v1`.",
+                .html = "<p>Run this:</p>\n<pre><code class=\"language-sh\">wayland-info | grep interface\nWAYLAND_DEBUG=1 ./client 2&gt;&amp;1 | grep -c bind\n</code></pre>\n<p>and look for <code>wp_linux_drm_syncobj_manager_v1</code>.</p>\n",
+            },
+            .{
+                .who = 1,
+                .minutes_ago = 50,
+                .text = "> a buffer with no acquire point is a protocol error\n\nSo the first frames have to come from the GPU.",
+                .html = "<blockquote>\n<p>a buffer with no acquire point is a protocol error</p>\n</blockquote>\n<p>So the first frames have to come from the GPU.</p>\n",
+            },
+            .{
+                .who = 9,
+                .minutes_ago = 45,
+                .text = "### What changed\n1. **Explicit sync** by default\n2. _Fractional scale_ on every output\n3. ~~The old blur~~ Background effects\n\nNotes on [the Wayland site](https://wayland.freedesktop.org/), and the release date is next week.",
+                .html = "<h3>What changed</h3>\n<ol>\n<li><strong>Explicit sync</strong> by default</li>\n<li><em>Fractional scale</em> on every output</li>\n<li><del>The old blur</del> Background effects</li>\n</ol>\n<p>Notes on <a href=\"https://wayland.freedesktop.org/\">the Wayland site</a>, and the release date is <span data-mx-spoiler>next week</span>.</p>\n",
+            },
+            .{ .who = 5, .minutes_ago = 40, .text = "Background effects landed in the staging protocols." },
+        },
+    },
     .{ .id = "!fonts:example.org", .name = "Fonts & Type", .topic = "Shaping, hinting, and the forms of Han", .members = &.{ 0, 2, 3, 6 }, .lines = &.{.{ .who = 6, .minutes_ago = 3000, .text = "直 looks different in Japanese and in Chinese, and both are right.", .language = "ja" }} },
     .{ .id = "!coffee:example.org", .name = "Coffee", .members = &.{ 0, 1, 7, 10 }, .lines = &.{.{ .who = 10, .minutes_ago = 120, .text = "Who finished the beans and left the bag? ☕" }} },
     .{ .id = "!hiking:example.org", .name = "Hiking", .members = &.{ 0, 4, 8 }, .avatar = 2, .lines = &.{.{ .who = 4, .minutes_ago = 4000, .text = "Ridge walk on Sunday, weather permitting.", .picture = 2 }} },

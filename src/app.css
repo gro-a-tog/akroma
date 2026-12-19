@@ -205,6 +205,82 @@
   background-color: var(--well);
 }
 
+/* Formatted messages: what the HTML of a formatted_body names, as
+   views/formatting.zig writes it. Code sits in a well of the ink over the
+   paper, as the dialogs' well is mixed, in Meniscus's code type. */
+.formatted {
+  --code-well: color-mix(in srgb, var(--ink) 8%, var(--paper));
+}
+
+.bold {
+  font-weight: 700;
+}
+
+.italic {
+  font-style: italic;
+}
+
+.underline {
+  text-decoration: underline;
+}
+
+.strike {
+  text-decoration: line-through;
+}
+
+.superscript {
+  vertical-align: super;
+  font-size: var(--type-micro);
+}
+
+.subscript {
+  vertical-align: sub;
+  font-size: var(--type-micro);
+}
+
+.code {
+  background-color: var(--code-well);
+  border-radius: 4px;
+  padding: 0 4px;
+}
+
+.code-block {
+  background-color: var(--code-well);
+  border-radius: var(--radius-button);
+}
+
+.formatted-quote {
+  border-left: 3px solid var(--line);
+  color: var(--ink-secondary);
+}
+
+.formatted-rule {
+  background-color: var(--line);
+}
+
+.list-marker {
+  color: var(--ink-secondary);
+}
+
+.heading-1 { font-size: 20px; font-weight: 700; }
+.heading-2 { font-size: 18px; font-weight: 700; }
+.heading-3 { font-size: var(--type-title); font-weight: 700; }
+.heading-4,
+.heading-5,
+.heading-6 { font-size: var(--type-body); font-weight: 700; }
+
+/* A spoiler is a bar of the ink until the pointer is on it. */
+.spoiler {
+  color: transparent;
+  background-color: var(--ink-tertiary);
+  border-radius: 4px;
+}
+
+.spoiler:hover {
+  color: inherit;
+  background-color: var(--code-well);
+}
+
 /* A picture has no face of its own, so that its transparent parts show
    the sheet, as the viewer shows them on its frost. A well stands for it
    while it comes, or when it cannot be shown. */

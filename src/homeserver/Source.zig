@@ -559,7 +559,8 @@ fn applyHappening(model: *Model, r: *Room, happening: Worker.Happening, comptime
         .edit => |edit| {
             const index = r.findItem(edit.event_id) orelse return;
             if (r.items.items[index].body()) |body| if (std.mem.eql(u8, body, edit.body)) return;
-            r.edit(index, try model.keep(edit.body));
+            const formatted = if (edit.formatted) |tree| try tree.clone(model.arena()) else null;
+            r.edit(index, try model.keep(edit.body), formatted);
         },
         .reaction => |reaction| {
             const index = r.findItem(reaction.event_id) orelse return;
@@ -609,7 +610,10 @@ pub fn keepItem(model: *Model, r: *const Room, item: Room.Item) Allocator.Error!
 fn keepContent(model: *Model, r: *const Room, content: Room.Content) Allocator.Error!Room.Content {
     var kept = content;
     switch (kept) {
-        .text, .emote, .notice => |*text| text.body = try model.keep(text.body),
+        .text, .emote, .notice => |*text| {
+            text.body = try model.keep(text.body);
+            if (text.formatted) |tree| text.formatted = try tree.clone(model.arena());
+        },
         .image => |*image| {
             if (image.caption) |caption| image.caption = try model.keep(caption);
             image.picture = (try keepPicture(model, null, image.picture)).?;

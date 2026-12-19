@@ -25,6 +25,7 @@ const time = @import("time.zig");
 const RoomList = @import("RoomList.zig");
 const media = @import("../media.zig");
 const FileCard = @import("FileCard.zig");
+const formatting = @import("formatting.zig");
 const Sound = @import("Sound.zig");
 const Video = @import("Video.zig");
 const pictures = @import("pictures.zig");
@@ -307,13 +308,20 @@ fn menu(message: *Message, ui: *Ui, props: Props, item: *const Room.Item, anchor
 /// (`Video.bounds`).
 const media_width = 320;
 
-/// What the message holds: text with its links, a picture, a video, a
-/// sound or another file, or a note that it was deleted.
+/// What the message holds: text with its links, formatted as the sender
+/// formatted it, a picture, a video, a sound or another file, or a note
+/// that it was deleted.
 fn content(ui: *Ui, props: Props, item: *const Room.Item) !void {
     const cache = props.model.media;
     switch (item.content) {
-        .text, .notice => |text| writeBody(ui, text.body, text.language, false),
-        .emote => |text| writeBody(ui, text.body, text.language, true),
+        .text, .notice => |text| if (text.formatted) |tree|
+            formatting.write(ui, tree, false)
+        else
+            writeBody(ui, text.body, text.language, false),
+        .emote => |text| if (text.formatted) |tree|
+            formatting.write(ui, tree, true)
+        else
+            writeBody(ui, text.body, text.language, true),
         .image => |image| {
             try picture(ui, props, item, image);
             if (image.caption) |caption| writeBody(ui, caption, null, false);
@@ -496,11 +504,37 @@ fn quote(ui: *Ui, r: *const Room, event_id: []const u8) void {
     };
     const quoted = r.items.items[index];
     look.text(ui, r.displayName(quoted.sender), look.senderClasses(quoted.sender), .{ .overflow = .ellipsis, .max_lines = 1 });
-    const body = quoted.body() orelse switch (quoted.content) {
+    // A formatted message shows its text with no Markdown, as far as two
+    // lines of it can reach.
+    var buffer: [512]u8 = undefined;
+    var plain: std.Io.Writer = .fixed(&buffer);
+    const body = switch (quoted.content) {
+        .text, .emote, .notice => |text| if (text.formatted) |tree| written: {
+            tree.writePlain(&plain) catch {};
+            break :written wholeCharacters(plain.buffered());
+        } else text.body,
         .redacted => "This message was deleted.",
-        else => "",
+        else => quoted.body() orelse "",
     };
     look.text(ui, body, look.classes.secondary, .{ .overflow = .ellipsis, .max_lines = 2, .wrap = .words, .width = .fill });
+}
+
+/// `bytes` less a character that a full buffer cut short at its end.
+fn wholeCharacters(bytes: []const u8) []const u8 {
+    var start = bytes.len;
+    while (start > 0 and start > bytes.len -| 4) {
+        start -= 1;
+        const length = std.unicode.utf8ByteSequenceLength(bytes[start]) catch continue;
+        return if (start + length <= bytes.len) bytes else bytes[0..start];
+    }
+    return bytes;
+}
+
+test wholeCharacters {
+    try std.testing.expectEqualStrings("ab", wholeCharacters("ab"));
+    try std.testing.expectEqualStrings("a😀", wholeCharacters("a😀"));
+    try std.testing.expectEqualStrings("a", wholeCharacters("a\xf0\x9f\x98"));
+    try std.testing.expectEqualStrings("aé", wholeCharacters("aé"));
 }
 
 /// The reactions under the message: each key and how many gave it, lit

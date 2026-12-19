@@ -5,6 +5,7 @@
 
 pub const Model = @import("Model.zig");
 pub const Room = @import("Room.zig");
+pub const Formatted = @import("Formatted.zig");
 pub const media = @import("media.zig");
 pub const Notifier = @import("Notifier.zig");
 pub const Trust = @import("Trust.zig");
@@ -28,6 +29,9 @@ pub const demo = struct {
 test {
     _ = Model;
     _ = Room;
+    _ = Formatted;
+    _ = Formatted.html;
+    _ = Formatted.markdown;
     _ = media;
     _ = Notifier;
     _ = Trust;

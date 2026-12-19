@@ -21,6 +21,7 @@ const std = @import("std");
 const Allocator = std.mem.Allocator;
 const media = @import("media.zig");
 const Trust = @import("Trust.zig");
+const Formatted = @import("Formatted.zig");
 
 /// Names a room for as long as the program runs, so that a view or an
 /// action can name it while rooms come and go and the list reorders.
@@ -272,7 +273,12 @@ pub const Content = union(enum) {
     };
 
     pub const Text = struct {
+        /// The text as a client that knows no formatting shows it, which
+        /// for a message the user wrote is its Markdown.
         body: []const u8,
+        /// How it is formatted, from the message's `formatted_body`, or
+        /// null for text that shows as its body.
+        formatted: ?Formatted = null,
         /// A BCP 47 tag of the text's language, for the forms of Han, or
         /// null for none. Matrix events carry none, so only the demo gives
         /// one, and zui guesses the rest.
@@ -462,11 +468,15 @@ pub fn hasReaction(room: *const Room, index: usize, key: []const u8, sender: []c
     return false;
 }
 
-/// Replaces the body of the item at `index`, as an `m.replace` does.
-pub fn edit(room: *Room, index: usize, body: []const u8) void {
+/// Replaces the body of the item at `index`, and how a text is formatted,
+/// as an `m.replace` does.
+pub fn edit(room: *Room, index: usize, body: []const u8, formatted: ?Formatted) void {
     const item = &room.items.items[index];
     switch (item.content) {
-        .text, .emote, .notice => |*text| text.body = body,
+        .text, .emote, .notice => |*text| {
+            text.body = body;
+            text.formatted = formatted;
+        },
         .image => |*image| image.caption = body,
         .file, .video, .audio => |*attachment| attachment.caption = body,
         .membership, .redacted, .unreadable => return,

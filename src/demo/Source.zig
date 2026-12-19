@@ -23,6 +23,7 @@ const Source = @This();
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 const Model = @import("../Model.zig");
+const Formatted = Model.Formatted;
 const Room = Model.Room;
 const content = @import("content.zig");
 const pictures = @import("pictures.zig");
@@ -381,7 +382,11 @@ fn itemOf(source: *Source, model: *Model, line: content.Line, ts: i64) Allocator
         else if (line.picture) |at|
             .{ .image = .{ .caption = if (line.text.len != 0) line.text else null, .picture = source.landscapes[at] } }
         else
-            .{ .text = .{ .body = line.text, .language = line.language } },
+            .{ .text = .{
+                .body = line.text,
+                .formatted = if (line.html) |html| try Formatted.html.parse(model.arena(), html) else null,
+                .language = line.language,
+            } },
         .is_edited = line.is_edited,
         .sender_trust = line.sender_trust,
     };

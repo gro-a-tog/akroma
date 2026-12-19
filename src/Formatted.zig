@@ -1,0 +1,396 @@
+//! A message's formatting: blocks of paragraphs, headings, code, quotes,
+//! lists and tables, and in them runs of text with their styles and links,
+//! as the `formatted_body` of an `m.room.message` gives them in the HTML
+//! the specification allows (`org.matrix.custom.html`).
+//!
+//! `html.parse` reads the HTML of a message that came, keeping only what
+//! the specification allows, and `markdown.parse` reads the Markdown the
+//! user writes. `format` writes the HTML that a message sends, so a
+//! message the user sends shows as the tree it sends.
+//!
+//! The nodes lie in one list in the order they open, each with the index
+//! past its last descendant, as zui's tape lays out its elements, so that
+//! a view walks a node's children by skipping from each to its `end`. No
+//! node lies deeper than `max_depth`, so a walk that recurses is bounded,
+//! whatever a sender nests.
+
+const Formatted = @This();
+
+const std = @import("std");
+const assert = std.lang.assert;
+const Allocator = std.mem.Allocator;
+const Writer = std.Io.Writer;
+
+pub const html = @import("Formatted/html.zig");
+pub const markdown = @import("Formatted/markdown.zig");
+
+nodes: []const Node,
+
+/// The most nodes that nest. A node opened deeper is not kept, and what it
+/// holds goes to the node around it.
+pub const max_depth = 32;
+
+pub const Node = struct {
+    kind: Kind,
+    /// The index past the node's last descendant: its children run from the
+    /// index after it to here.
+    end: u32,
+    /// The text of a `text`, the address of a `link`, or the language of a
+    /// `code_block`, which is empty when the sender named none.
+    text: []const u8 = "",
+    /// The level of a `heading`, from 1 to 6, or the number of the first
+    /// item of an `ordered_list`.
+    number: u32 = 0,
+};
+
+pub const Kind = enum(u8) {
+    paragraph,
+    heading,
+    /// Preformatted text, which keeps its spaces and lines. It holds one
+    /// `text`.
+    code_block,
+    quote,
+    list,
+    ordered_list,
+    list_item,
+    rule,
+    /// A block that only holds others, such as a `div`.
+    division,
+    table,
+    row,
+    cell,
+    header_cell,
+
+    text,
+    line_break,
+    bold,
+    italic,
+    underline,
+    strike,
+    /// Code in a line, which holds one `text`.
+    code,
+    link,
+    superscript,
+    subscript,
+    /// Text hidden until the reader asks for it (`data-mx-spoiler`).
+    spoiler,
+    /// A run that only holds others, such as a `span` or a `font`.
+    span,
+
+    /// Whether a node of the kind lays out as a block, where the others
+    /// lay out in a line of text.
+    pub fn isBlock(kind: Kind) bool {
+        return @backingInt(kind) <= @backingInt(Kind.header_cell);
+    }
+};
+
+/// The nodes that are children of the node at `parent`, or of none for
+/// null: those at the top of the tree.
+pub fn children(formatted: Formatted, parent: ?u32) Children {
+    const nodes = formatted.nodes;
+    if (parent) |at| return .{ .nodes = nodes, .index = at + 1, .end = nodes[at].end };
+    return .{ .nodes = nodes, .index = 0, .end = @intCast(nodes.len) };
+}
+
+/// Iterates over the children of a node, by index, as
+/// `std.mem.SplitIterator` iterates over the parts of a slice.
+pub const Children = struct {
+    nodes: []const Node,
+    index: u32,
+    end: u32,
+
+    pub fn next(it: *Children) ?u32 {
+        if (it.index >= it.end) return null;
+        const at = it.index;
+        it.index = it.nodes[at].end;
+        return at;
+    }
+};
+
+/// A copy whose nodes and texts `allocator` holds, as `media.Attachment`
+/// clones.
+pub fn clone(formatted: Formatted, allocator: Allocator) Allocator.Error!Formatted {
+    const nodes = try allocator.dupe(Node, formatted.nodes);
+    for (nodes) |*node| {
+        if (node.text.len != 0) node.text = try allocator.dupe(u8, node.text);
+    }
+    return .{ .nodes = nodes };
+}
+
+/// Writes the HTML of the tree, as a `formatted_body` sends it, in the
+/// tags `html.parse` reads back as the same tree.
+pub fn format(formatted: Formatted, w: *Writer) Writer.Error!void {
+    const nodes = formatted.nodes;
+    var open: [max_depth]u32 = undefined;
+    var depth: usize = 0;
+    for (nodes, 0..) |node, i| {
+        while (depth > 0 and nodes[open[depth - 1]].end <= i) {
+            depth -= 1;
+            try writeClose(w, nodes[open[depth]]);
+        }
+        try writeOpen(w, node);
+        if (node.end > i + 1) {
+            assert(depth < max_depth);
+            open[depth] = @intCast(i);
+            depth += 1;
+        } else try writeClose(w, node);
+    }
+    while (depth > 0) {
+        depth -= 1;
+        try writeClose(w, nodes[open[depth]]);
+    }
+}
+
+fn writeOpen(w: *Writer, node: Node) Writer.Error!void {
+    switch (node.kind) {
+        .text => try writeEscaped(w, node.text),
+        .heading => try w.print("<h{d}>", .{node.number}),
+        .code_block => if (node.text.len != 0) {
+            try w.writeAll("<pre><code class=\"language-");
+            try writeEscaped(w, node.text);
+            try w.writeAll("\">");
+        } else try w.writeAll("<pre><code>"),
+        .ordered_list => if (node.number != 1) try w.print("<ol start=\"{d}\">", .{node.number}) else try w.writeAll("<ol>"),
+        .link => {
+            try w.writeAll("<a href=\"");
+            try writeEscaped(w, node.text);
+            try w.writeAll("\">");
+        },
+        .spoiler => try w.writeAll("<span data-mx-spoiler>"),
+        else => try w.print("<{s}>", .{tagOf(node.kind)}),
+    }
+}
+
+fn writeClose(w: *Writer, node: Node) Writer.Error!void {
+    switch (node.kind) {
+        .text => {},
+        .rule, .line_break => {},
+        .heading => try w.print("</h{d}>", .{node.number}),
+        .code_block => try w.writeAll("</code></pre>"),
+        .link => try w.writeAll("</a>"),
+        .spoiler => try w.writeAll("</span>"),
+        else => try w.print("</{s}>", .{tagOf(node.kind)}),
+    }
+}
+
+/// The tag that writes a node of `kind`, for a kind that writes one with
+/// no attributes.
+fn tagOf(kind: Kind) []const u8 {
+    return switch (kind) {
+        .paragraph => "p",
+        .quote => "blockquote",
+        .list => "ul",
+        .ordered_list => "ol",
+        .list_item => "li",
+        .rule => "hr /",
+        .division => "div",
+        .table => "table",
+        .row => "tr",
+        .cell => "td",
+        .header_cell => "th",
+        .line_break => "br /",
+        .bold => "strong",
+        .italic => "em",
+        .underline => "u",
+        .strike => "del",
+        .code => "code",
+        .superscript => "sup",
+        .subscript => "sub",
+        .span => "span",
+        .heading, .code_block, .text, .link, .spoiler => unreachable,
+    };
+}
+
+/// Writes the tree's text with no formatting, each block on a line of
+/// its own, as a quote of the message shows it. A writer of a fixed buffer
+/// that fills ends it with `error.WriteFailed`, and keeps what fit.
+pub fn writePlain(formatted: Formatted, w: *Writer) Writer.Error!void {
+    var is_line_start = true;
+    for (formatted.nodes) |node| {
+        if (node.kind.isBlock() and !is_line_start) {
+            try w.writeByte('\n');
+            is_line_start = true;
+        }
+        switch (node.kind) {
+            .text => if (node.text.len != 0) {
+                try w.writeAll(node.text);
+                is_line_start = node.text[node.text.len - 1] == '\n';
+            },
+            .line_break => {
+                try w.writeByte('\n');
+                is_line_start = true;
+            },
+            else => {},
+        }
+    }
+}
+
+/// Writes `text` with the characters that HTML reads as markup written as
+/// references.
+pub fn writeEscaped(w: *Writer, text: []const u8) Writer.Error!void {
+    var start: usize = 0;
+    for (text, 0..) |c, i| {
+        const reference = switch (c) {
+            '&' => "&amp;",
+            '<' => "&lt;",
+            '>' => "&gt;",
+            '"' => "&quot;",
+            '\'' => "&#39;",
+            else => continue,
+        };
+        try w.writeAll(text[start..i]);
+        try w.writeAll(reference);
+        start = i + 1;
+    }
+    try w.writeAll(text[start..]);
+}
+
+/// Builds a tree in the order it reads: `open` a node, add what it holds,
+/// and `close` it, as zui's `Ui.open` and `Ui.close` lay out a tape.
+pub const Builder = struct {
+    allocator: Allocator,
+    nodes: std.ArrayList(Node) = .empty,
+    /// The open nodes by index, outermost first.
+    stack: [max_depth]u32 = undefined,
+    depth: u8 = 0,
+
+    pub fn init(allocator: Allocator) Builder {
+        return .{ .allocator = allocator };
+    }
+
+    /// Opens a node of `kind`, or keeps none and returns false where it
+    /// would lie deeper than `max_depth`, so that what follows goes to the
+    /// node around it.
+    pub fn open(b: *Builder, kind: Kind, text: []const u8, number: u32) Allocator.Error!bool {
+        if (b.depth == max_depth) return false;
+        const at: u32 = @intCast(b.nodes.items.len);
+        try b.nodes.append(b.allocator, .{ .kind = kind, .end = at + 1, .text = text, .number = number });
+        b.stack[b.depth] = at;
+        b.depth += 1;
+        return true;
+    }
+
+    /// Closes the innermost open node.
+    pub fn close(b: *Builder) void {
+        assert(b.depth > 0);
+        b.depth -= 1;
+        b.nodes.items[b.stack[b.depth]].end = @intCast(b.nodes.items.len);
+    }
+
+    /// Adds a node that holds nothing: a text, a line break or a rule.
+    pub fn leaf(b: *Builder, kind: Kind, text: []const u8) Allocator.Error!void {
+        const at: u32 = @intCast(b.nodes.items.len);
+        try b.nodes.append(b.allocator, .{ .kind = kind, .end = at + 1, .text = text });
+    }
+
+    /// The kind of the innermost open node, or null at the top.
+    pub fn innermost(b: *const Builder) ?Kind {
+        if (b.depth == 0) return null;
+        return b.nodes.items[b.stack[b.depth - 1]].kind;
+    }
+
+    /// Takes away the paragraph that is the only child of the innermost
+    /// open node, or of the top when none is open, and keeps what it holds
+    /// in its place, as a list item that holds one paragraph shows its text
+    /// alone.
+    pub fn unwrapParagraph(b: *Builder) void {
+        const first: u32 = if (b.depth == 0) 0 else b.stack[b.depth - 1] + 1;
+        const nodes = b.nodes.items;
+        if (first >= nodes.len or nodes[first].kind != .paragraph or nodes[first].end != nodes.len) return;
+        _ = b.nodes.orderedRemove(first);
+        for (b.nodes.items[first..]) |*node| node.end -= 1;
+    }
+
+    /// Takes away every paragraph that is a child of the innermost open
+    /// node, and keeps what each holds in its place, as the items of a
+    /// tight list show their text with no paragraph.
+    pub fn unwrapParagraphs(b: *Builder) void {
+        var at: u32 = if (b.depth == 0) 0 else b.stack[b.depth - 1] + 1;
+        while (at < b.nodes.items.len) {
+            const node = b.nodes.items[at];
+            if (node.kind != .paragraph) {
+                at = node.end;
+                continue;
+            }
+            _ = b.nodes.orderedRemove(at);
+            for (b.nodes.items[at..]) |*after| after.end -= 1;
+            // What it held now lies from `at` to its end, one sooner.
+            at = node.end - 1;
+        }
+    }
+
+    /// Closes every open node and returns the tree, whose nodes the
+    /// allocator holds.
+    pub fn finish(b: *Builder) Allocator.Error!Formatted {
+        while (b.depth > 0) b.close();
+        return .{ .nodes = try b.nodes.toOwnedSlice(b.allocator) };
+    }
+};
+
+const testing = std.testing;
+
+test "a tree writes the HTML that reads back as it" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const source = "<p>Run <code>zig build</code> &amp; <strong>then</strong>:</p><pre><code class=\"language-sh\">ls -l\n</code></pre><ol start=\"3\"><li>three</li><li><a href=\"https://ziglang.org/\">four</a></li></ol><hr /><p>a<br />b <span data-mx-spoiler>hid</span></p>";
+    const tree = try html.parse(arena, source);
+    var written: Writer.Allocating = .init(arena);
+    try tree.format(&written.writer);
+    try testing.expectEqualStrings(
+        "<p>Run <code>zig build</code> &amp; <strong>then</strong>:</p><pre><code class=\"language-sh\">ls -l</code></pre><ol start=\"3\"><li>three</li><li><a href=\"https://ziglang.org/\">four</a></li></ol><hr /><p>a<br />b <span data-mx-spoiler>hid</span></p>",
+        written.written(),
+    );
+    const again = try html.parse(arena, written.written());
+    try testing.expectEqual(tree.nodes.len, again.nodes.len);
+    for (tree.nodes, again.nodes) |a, b| {
+        try testing.expectEqual(a.kind, b.kind);
+        try testing.expectEqual(a.end, b.end);
+        try testing.expectEqualStrings(a.text, b.text);
+    }
+}
+
+test writePlain {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const tree = try html.parse(arena_state.allocator(), "<p>Try <strong>this</strong>:</p><pre><code>ls\n-l</code></pre><ul><li>one</li><li>two<br>three</li></ul>");
+    var buffer: [64]u8 = undefined;
+    var w: Writer = .fixed(&buffer);
+    try tree.writePlain(&w);
+    try testing.expectEqualStrings("Try this:\nls\n-l\none\ntwo\nthree", w.buffered());
+}
+
+test "a builder keeps nothing deeper than max_depth" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    var b: Builder = .init(arena_state.allocator());
+    var kept: usize = 0;
+    for (0..max_depth + 5) |_| {
+        if (try b.open(.bold, "", 0)) kept += 1;
+    }
+    try b.leaf(.text, "deep");
+    const tree = try b.finish();
+    try testing.expectEqual(max_depth, kept);
+    try testing.expectEqual(max_depth + 1, tree.nodes.len);
+    try testing.expectEqual(tree.nodes.len, tree.nodes[0].end);
+}
+
+test "a lone paragraph unwraps to what it holds" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    var b: Builder = .init(arena_state.allocator());
+    _ = try b.open(.list_item, "", 0);
+    _ = try b.open(.paragraph, "", 0);
+    try b.leaf(.text, "one");
+    _ = try b.open(.bold, "", 0);
+    try b.leaf(.text, "two");
+    b.close();
+    b.close();
+    b.unwrapParagraph();
+    b.close();
+    const tree = try b.finish();
+    try testing.expectEqual(4, tree.nodes.len);
+    try testing.expectEqual(Kind.text, tree.nodes[1].kind);
+    try testing.expectEqual(4, tree.nodes[0].end);
+    try testing.expectEqual(4, tree.nodes[2].end);
+}

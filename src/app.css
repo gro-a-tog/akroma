@@ -13,13 +13,6 @@
 .shell {
   border-radius: 0;
   color: var(--ink);
-  /* The glass of the window lies on the app's own wallpaper, whose blobs
-     are soft already and need no blur (Meniscus 2.1), and a client sees
-     nothing of the desktop behind it to blur. zui blurs a backdrop again
-     across the whole element on every frame that changes anything inside
-     it, which on the window's glass cost a hover 3 ms of the GPU where it
-     costs 0.06 ms without (zui-gaps.md, entry 29). */
-  backdrop-filter: none;
 }
 
 .sidebar {

@@ -2,21 +2,11 @@
 //! account, so that the app runs and is proven with no real server and no
 //! credentials.
 //!
-//! It plays the part matrix-sdk's `Client` will play. It takes what the
-//! views asked from the model's queue, answers after a delay as a server
-//! would, and writes the answers into the model through the model's own
-//! calls, as `Client.sync` writes a sync's changes. It signs in the demo
-//! account and refuses a wrong password, pages back a room's history on
-//! request after a delay, echoes a sent message and has another member
-//! answer it, and, while it is lively, adds messages, reactions and typing
-//! to the rooms over time, so that unread counts move.
-//!
-//! Time is the caller's: `serve` takes the time now and `nextDue` says when
-//! it next has something to do, so that a test moves the clock by hand as
-//! zui's testing harness moves a window's. Its schedule is a list it keeps
-//! sorted by due time, as `std.PriorityQueue` keeps one, and its choices
-//! come from `std.Random.DefaultPrng` with a fixed seed, so two runs do the
-//! same.
+//! It takes what the views asked from the model's queue and answers after a
+//! delay, as a server would. While it is lively, it adds messages, reactions
+//! and typing over time. Time is the caller's: `serve` takes the time now
+//! and `nextDue` says when it next has something to do. Its choices come
+//! from a PRNG with a fixed seed, so that two runs do the same.
 
 const Source = @This();
 
@@ -404,8 +394,8 @@ fn itemOf(source: *Source, model: *Model, line: content.Line, ts: i64) Allocator
     return item;
 }
 
-/// Puts a page of older messages in front of the room's first, as
-/// `Client.paginateBack` answers, and says whether more are left.
+/// Puts a page of older messages in front of the room's first, and says
+/// whether more are left.
 fn pageBack(source: *Source, model: *Model, key: Room.Key) Allocator.Error!void {
     const room = model.room(key) orelse return;
     defer {
@@ -521,7 +511,6 @@ test "a sign-in answers after its delay, and fills the rooms" {
     try testing.expectEqual(content.rooms.len, model.rooms.items.len);
     try testing.expectEqual(2, model.invites.items.len);
     try testing.expect(model.joined.items.len >= 24);
-    // The list shows the newest activity first.
     for (model.joined.items[1..], model.joined.items[0 .. model.joined.items.len - 1]) |r, before| try testing.expect(r.latest_ts <= before.latest_ts);
 }
 

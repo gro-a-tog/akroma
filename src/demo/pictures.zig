@@ -1,8 +1,6 @@
-//! The demo's pictures, drawn when the source starts and taken from
-//! nowhere else: landscapes of a sky, a sun and hills, and abstract
-//! patterns for avatars. Each is a binary PPM (netpbm `P6`), which zui's
-//! image decoder reads, as `std.Io.Writer` writes any file: a header, then
-//! the pixels, three bytes each, row by row from the top.
+//! The demo's pictures, drawn when the source starts: landscapes of a sky, a
+//! sun and hills, and abstract patterns for avatars. Each is a binary PPM
+//! (netpbm `P6`), which zui's image decoder reads.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;

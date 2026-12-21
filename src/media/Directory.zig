@@ -1,24 +1,13 @@
 //! The directory of matrix-sdk's media cache for as long as the client
 //! runs, where an encrypted file waits as ciphertext for the check of its
-//! hash (`Client.downloadEncrypted`). It lies in the user's runtime
-//! directory, `$XDG_RUNTIME_DIR`, which is in memory and the user's alone.
-//! Each client that runs makes a directory of its own, of mode 0700, in
-//! `$XDG_RUNTIME_DIR/akroma`, and deletes it in `cleanup`. A client that ended without deleting its
-//! directory, as one that crashed did, left it behind, and the next client
-//! that starts while no other runs deletes it.
+//! hash. Each client makes its own, of mode 0700, in
+//! `$XDG_RUNTIME_DIR/akroma`, which is in memory and the user's alone,
+//! and deletes it in `cleanup`. Without `$XDG_RUNTIME_DIR` it is a new
+//! directory in `/tmp`, which may lie on a disk.
 //!
-//! The clients that run hold a shared lock on `akroma/lock`. One that
-//! starts takes the lock exclusive if it can, which it can only while no
-//! other client runs, deletes what was left behind, and turns its lock
-//! shared with `File.downgradeLock`, as std/Build/Cache.zig locks a
-//! manifest. One that starts while another runs leaves what was left
-//! behind to a later one.
-//!
-//! Without `$XDG_RUNTIME_DIR` the directory is a new one in `/tmp`, which
-//! may lie on a disk.
-//!
-//! Modelled on std.testing's `TmpDir`, a directory that exists until its
-//! `cleanup`.
+//! Running clients hold a shared lock on `akroma/lock`. A client that
+//! takes it exclusive at start, which it can only while no other runs,
+//! deletes what ended clients left behind and then turns its lock shared.
 
 const Directory = @This();
 
@@ -89,12 +78,11 @@ fn deleteLeftBehind(io: Io, parent: Io.Dir) !void {
     }
 }
 
-/// Deletes the directory and what is in it, and lets go of the lock.
 /// Writes `bytes` to a file named `name` in the `index`th directory of
-/// `pasted` here, and returns its path, which `buffer` holds. A pasted
-/// picture goes to the server from such a file, which lasts until
-/// `cleanup`, so that it can be sent again after a failure. Each file has
-/// a directory of its own, so that its name is the one the room reads.
+/// `pasted` here, and returns its path, which `buffer` holds. The file
+/// lasts until `cleanup`, so that a pasted picture can be sent again after
+/// a failure. Each file has a directory of its own, so that its name is the
+/// one the room reads.
 pub fn write(directory: *const Directory, io: Io, index: u32, name: []const u8, bytes: []const u8, buffer: []u8) ![]const u8 {
     const path = try std.mem.print(buffer, "{s}/pasted/{d}/{s}", .{ directory.path, index, name });
     const cwd = Io.Dir.cwd();
@@ -103,6 +91,7 @@ pub fn write(directory: *const Directory, io: Io, index: u32, name: []const u8, 
     return path;
 }
 
+/// Deletes the directory and what is in it, and lets go of the lock.
 pub fn cleanup(directory: *Directory, io: Io) void {
     Io.Dir.cwd().deleteTree(io, directory.path) catch |err| log.warn("cannot delete {s}: {t}", .{ directory.path, err });
     if (directory.lock) |lock| lock.close(io);

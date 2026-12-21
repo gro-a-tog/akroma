@@ -1,42 +1,12 @@
 //! The files of the media repository that the views asked for, which a
-//! fetcher fills from a task of its own: the thumbnails of avatars and
-//! pictures, pictures whole for the viewer, videos and sounds in memory for
-//! a player, and files saved where the user chose.
+//! fetcher fills from a task of its own: thumbnails, pictures whole, the
+//! bytes of videos and sounds for a player, and files saved where the user
+//! chose.
 //!
-//! A view asks in its body with `get`, and names its own `Invalidator`, so
-//! that its body runs again once the file came and no other body does. It
-//! asks while it renders, which is when it learns that a picture shows, as
-//! `zui.Ui.image` starts a decode in a render. A request that is new goes
-//! into the queue that the fetcher takes from with `next`, newest first, so
-//! that what shows now comes before what a fling scrolled past.
-//!
-//! A picture's bytes stay until a body hands them to zui under their key
-//! (`zui.image.Source.keyed`), which copies them, and says so with `hand`.
-//! After the frame `trim` lets them go, and the entry is `handed`: a body
-//! names the key alone, and zui shows the picture while it holds it. Once
-//! zui let it go, as it does with a picture no view draws when its budget
-//! is spent, `retry` fetches the bytes anew, which matrix-sdk serves from
-//! its cache on disk.
-//!
-//! The bytes of a picture that no body handed over, as one whose view
-//! scrolled away before it came, stay while the views asked for them
-//! lately. Once they take more than `Options.budget`, `trim` forgets those
-//! asked for longest ago, and a view that asks again has them fetched anew.
-//! Their order is an intrusive `std.DoublyLinkedList`, as
-//! std/DoublyLinkedList.zig embeds its node in the element, so that an
-//! asked picture moves to the end in constant time.
-//!
-//! The bytes of a video or a sound that a player reads stay while a view
-//! holds them, from the user's ask to play until the view destroyed its
-//! player (`hold`, `release`), as zui's `video.Player` keeps a picture that
-//! a frame holds. Two views of one file share its bytes, and the last to
-//! let go frees them.
-//!
-//! The views and the fetcher lock `mutex`. The fetcher waits on `queued` as
-//! the decoding task of zui's `video.Player` waits for room, with an
-//! `Io.Condition` beside the mutex (std/Io.zig). The map follows
-//! std/hash_map.zig, and an entry is allocated on its own, so that the
-//! fetcher holds it while the map grows.
+//! The fetcher takes requests newest first, so that what shows now comes
+//! before what a fling scrolled past. The views and the fetcher lock
+//! `mutex`. An entry is allocated on its own, so that the fetcher holds it
+//! while the map grows.
 
 const Cache = @This();
 
@@ -100,13 +70,10 @@ pub const Want = union(enum) {
     /// The whole file in memory, as the viewer shows a picture.
     whole,
     /// The whole file in memory, which a player of a video or a sound
-    /// reads and seeks in (`zui.video.Player.openBytes`), so that the
-    /// clear bytes of an encrypted file go to no file. A file on this
-    /// machine is not read: it plays from its path, `Lookup.path`.
-    ///
-    /// A view asks with `hold`, and the bytes stay past `Options.budget`
-    /// until the last view that holds them lets go with `release`, which
-    /// it does once it destroyed its player.
+    /// reads and seeks in, so that the clear bytes of an encrypted file go
+    /// to no file. A file on this machine plays from its path,
+    /// `Lookup.path`. A view asks with `hold`, and the bytes stay until the
+    /// last view that holds them calls `release`.
     play,
     /// The whole file written to this path, which the user chose.
     save: []const u8,

@@ -1,13 +1,9 @@
 //! The type of a file the user sends, from its first bytes and then from its
-//! name, as WHATWG's MIME Sniffing standard matches a resource's first bytes
-//! against the signatures of its "image type pattern matching algorithm"
-//! and "audio or video type pattern matching algorithm". It knows the types
-//! a Matrix client shows: the pictures zui decodes, the videos and sounds
-//! that Element and Fractal send, and a few documents. Any other file is
+//! name, by the signatures of WHATWG MIME Sniffing's "image type pattern
+//! matching algorithm" and "audio or video type pattern matching algorithm".
+//! It knows the pictures zui decodes, the videos and sounds that Element and
+//! Fractal send, and a few documents. Any other file is
 //! `application/octet-stream` and goes as a file.
-//!
-//! Its tables follow std/http.zig's `Method`, an enum with what a reader
-//! needs of each value.
 
 const std = @import("std");
 

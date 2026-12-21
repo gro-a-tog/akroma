@@ -1,13 +1,7 @@
 //! Reads the Markdown a user writes into a `Formatted` tree, as Element
-//! reads a message with CommonMark before it sends it: fenced code,
-//! headings, quotes, lists, rules and paragraphs, and in a line code,
-//! emphasis, strong emphasis, strikethrough (from GitHub's Markdown),
-//! links, autolinks and backslash escapes. A line break in a paragraph
-//! breaks the line, as Element sends it, where CommonMark joins the lines,
-//! and HTML is text, which the message sends as text.
-//!
-//! `parse` returns null for a message with no formatting, text in
-//! paragraphs alone, which sends its body alone.
+//! reads a message with CommonMark before it sends it, with GitHub's
+//! strikethrough. A line break in a paragraph breaks the line, as Element
+//! sends it, where CommonMark joins the lines. HTML is text.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;

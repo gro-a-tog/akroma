@@ -1,14 +1,9 @@
-//! The files that messages carry, pictures, videos, sounds and others, and
-//! the avatars of rooms and people: where each is on the server, what its
-//! message says of it, and the cache of what the views fetched.
+//! The files that messages carry and the avatars of rooms and people: where
+//! each is on the server, what its message says of it, and the cache of
+//! what the views fetched.
 //!
-//! A message names its file by an `mxc://` URI, or in an encrypted room by
-//! an encrypted file, whose key the message carries and the server never
-//! sees (the specification's "Sending encrypted attachments"). A `Source`
-//! keeps either as the model keeps strings, and the fetcher reads it again
-//! when a view asks for the file.
-//!
-//! A namespace of its parts, as std/http.zig is of HTTP's.
+//! In an encrypted room a message names an encrypted file and carries its
+//! key ("Sending encrypted attachments" in the specification).
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
@@ -78,8 +73,7 @@ pub const Attachment = struct {
         return fitWidth(width, height, max_width);
     }
 
-    /// A copy whose strings live in `allocator`, as the model keeps what
-    /// a sync gave.
+    /// A copy whose strings live in `allocator`.
     pub fn clone(attachment: Attachment, allocator: Allocator) Allocator.Error!Attachment {
         var copy = attachment;
         copy.source = try attachment.source.clone(allocator);
@@ -121,9 +115,8 @@ pub const Thumbnail = struct {
 };
 
 /// A hasher for `std.Io.Reader.Hashed` and `std.Io.Writer.Hashed` that
-/// counts the bytes that pass and tells `context` how many have, with
-/// `context.progress(count)`, so that an upload or a download shows how far
-/// it went.
+/// counts the bytes that pass and reports the count to
+/// `context.progress(count)`, so that a transfer can show its progress.
 pub fn Counter(comptime Context: type) type {
     return struct {
         count: u64 = 0,

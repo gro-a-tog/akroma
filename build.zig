@@ -1,39 +1,29 @@
-//! Builds akroma, the Matrix client, from `src/main.zig`, with zui
-//! and its native backend from `../zui`, the Meniscus sheets from
-//! `../meniscus` and matrix-sdk from `../matrix-sdk`, as any program takes
-//! them.
+//! Builds the Matrix client from `src/main.zig`, with zui, the Meniscus
+//! sheets and matrix-sdk taken from sibling directories.
 //!
-//! `zig build run` opens the window; `zig build run -- --demo` opens it on
-//! the demo source. `-Dstrip` leaves debug information out of the program,
-//! which every optimize mode but `small` keeps unless told. `zig build test`
-//! tests the model, both sources and the views: the views through zui's
-//! testing harness, which needs no display, and the homeserver source
-//! against matrix-sdk's fake homeserver, over HTTP on 127.0.0.1.
-//! `zig build lint` runs zlinter with the rules zui keeps, from the package
-//! in `lint/`.
+//! `zig build run -- --demo` runs on the demo source. `-Dstrip` omits debug
+//! information. `zig build test` needs no display, and tests the homeserver
+//! source against matrix-sdk's fake homeserver over HTTP on 127.0.0.1.
+//! `zig build lint` runs zlinter from `lint/`.
 
 const std = @import("std");
 
 pub fn build(b: *std.Build) void {
     const target = b.standardTargetOptions(.{});
     const optimize = b.standardOptimizeOption(.{});
-    // The program's root module decides for the whole program, as zui's
-    // `stripPrograms` gives its programs the choice, and null keeps what
-    // the optimize mode gives (`std.Build.Module.CreateOptions.strip`).
+    // Null keeps what the optimize mode gives.
     const strip = b.option(bool, "strip", "Omit debug information from the program");
-    // zui plays the videos and sounds that messages carry, through FFmpeg
-    // and PipeWire, which only its `video` option builds and links.
+    // Only zui's `video` option builds FFmpeg and PipeWire, which play the
+    // videos and sounds that messages carry.
     const zui_dependency = b.dependency("zui", .{ .target = target, .optimize = optimize, .video = true });
     const zui = zui_dependency.module("zui");
     const meniscus = b.dependency("meniscus", .{}).module("meniscus");
     const matrix_sdk_dependency = b.dependency("matrix_sdk", .{ .target = target, .optimize = optimize });
 
-    // The icons of src/icons, which come from the Meniscus mockup's Lucide
-    // set, turned into a module of `zui.icon.Icon` values.
+    // The Lucide icons of src/icons, as a module of `zui.icon.Icon` values.
     const icons: @import("zui").Icons = .init(b, zui_dependency, "src/icons");
 
-    // The app with no window system, which the tests take whole and the
-    // program opens a window of.
+    // The app without a window system, shared by the tests and the program.
     const app = b.createModule(.{
         .root_source_file = b.path("src/root.zig"),
         .target = target,
@@ -71,15 +61,13 @@ pub fn build(b: *std.Build) void {
         .root_module = app,
         .filters = b.option([]const []const u8, "test-filter", "Skip tests that do not match any filter") orelse &.{},
     });
-    // The run is never taken from the cache, as zui's build/tests.zig
-    // runs its tests, so that every `zig build test` prints its count.
+    // Never cached, so that every `zig build test` prints its count.
     const run_tests = b.addRunArtifact(tests);
     run_tests.has_side_effects = true;
     b.step("test", "Test the model, the sources and the views").dependOn(&run_tests.step);
 
-    // The linter is a package of its own, in lint/, run as a child build,
-    // as zui runs its own, so that a linter that lags Zig master fails
-    // `zig build lint` and nothing else.
+    // A child build, so that a linter that lags Zig master fails only
+    // `zig build lint`.
     const lint = b.addSystemCommand(&.{ "sh", "-c", "exec \"$0\" build lint --error-style minimal -- \"$@\" 1>&2", b.graph.zig_exe });
     lint.setCwd(b.path("lint"));
     lint.addPassthruArgs();

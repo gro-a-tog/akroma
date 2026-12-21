@@ -1,18 +1,11 @@
 //! Reads the HTML of a message's `formatted_body` into a `Formatted` tree,
 //! keeping only the tags that the specification allows a message
-//! (Client-Server API, `m.room.message`, "the following HTML tags"): an
-//! unknown tag is dropped and its text kept, and the reply fallback
-//! (`mx-reply`) and what cannot show (`script`, `style`) are dropped whole.
-//! A link keeps an address of a scheme the specification allows, and any
-//! other shows as its text.
+//! (Client-Server API, `m.room.message`). An unknown tag is dropped and its
+//! text kept; `mx-reply`, `script` and `style` are dropped whole. A link to
+//! a scheme the specification does not allow shows as its text.
 //!
-//! White space collapses as CSS collapses it outside `pre`: each run to one
-//! space, and none at the start or the end of a line. A `pre` keeps its
-//! text as it is, less the line break that opens it and the one that ends
-//! it.
-//!
-//! The reader passes over the source once by index, as `std.zig.Tokenizer`
-//! does, and the tags it meets open and close the tree's nodes.
+//! White space collapses as CSS collapses it outside `pre`. A `pre` keeps its
+//! text, less the line breaks that open and end it.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
@@ -278,9 +271,9 @@ const Reader = struct {
                 try r.b.leaf(.rule, "");
             },
             .image => if (!tag.is_end) {
-                // The specification lets an image show only from the
-                // media repository. It shows as the words that stand for
-                // it, as a custom emoji's name.
+                // The specification lets an image show only from the media
+                // repository, so it shows as its words, as a custom emoji's
+                // name does.
                 const words = tag.attribute("alt") orelse tag.attribute("title") orelse return;
                 try r.text(words);
             },

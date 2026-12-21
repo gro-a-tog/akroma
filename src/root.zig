@@ -1,7 +1,5 @@
-//! akroma with no window system: the model, the sources that fill it
-//! (a homeserver through matrix-sdk, or the demo), and the views that show
-//! it. `main.zig` opens a window of them with zui's native backend, and the
-//! tests drive them through zui's testing harness.
+//! akroma without a window system: the model, the sources that fill
+//! it, and the views that show it.
 
 pub const Model = @import("Model.zig");
 pub const Room = @import("Room.zig");

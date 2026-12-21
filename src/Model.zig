@@ -1,22 +1,13 @@
 //! The app's state, which every view reads: the session, the rooms with
-//! their members and timelines, and what the views asked of the source
-//! that fills it.
+//! their members and timelines, and what the views asked of the source.
 //!
-//! Views read the model and never a source. A view changes the model only
-//! through the calls under "What the views ask", in an event pass, and
-//! each such call does at once what a client shows at once (a message
-//! sent shows as it is sent, a reaction shows as it is given) and queues a
-//! `Request` for the source. A source drains the queue with
-//! `takeRequests` and writes what the server answers through the calls
-//! under "What the source writes", as matrix-sdk's `Client.sync` writes a
-//! sync's changes (`src/Client.zig` and `src/sync.zig` there). No runtime
-//! interface stands between the two: the source calls the model directly.
-//!
-//! The model owns every string and picture it keeps in one arena, as
-//! zui's `examples/composer.zig` keeps its messages, and frees them when
-//! it goes. A room's `revision` and the model's move with each change, so
-//! that a view hands them to the views under it and they run only when
-//! what they read changed.
+//! A view changes the model only through the calls under "What the views
+//! ask", which show the change at once and queue a `Request` for the source.
+//! The source drains the queue with `takeRequests` and writes the server's
+//! answers through the calls under "What the source writes". The model owns
+//! every string and picture it keeps, in one arena. The model's `revision`
+//! and each room's move with every change, so that a view runs only when
+//! what it reads changed.
 
 const Model = @This();
 
@@ -50,8 +41,7 @@ created: ?Room.Key = null,
 /// Every room the user is in or is invited to, in the order they came.
 /// The model owns each.
 rooms: std.ArrayList(*Room) = .empty,
-/// The same rooms by id, so that a source finds the room a sync names
-/// without a search through every room.
+/// The same rooms by id.
 ids: std.hash_map.String(*Room) = .empty,
 /// The joined rooms, the newest activity first, which the room list
 /// shows. `sortRooms` keeps the order.
@@ -77,8 +67,7 @@ next_key: u32 = 0,
 next_transaction: u32 = 0,
 
 /// A message that came while the program listened and raised its room's
-/// unread count, as the server's push rules decide, which the desktop may
-/// show as a notification.
+/// unread count, by the server's push rules.
 pub const Alert = struct {
     room: Room.Key,
     /// The message's `Room.Item.serial`, which finds it while it is there.
@@ -87,7 +76,7 @@ pub const Alert = struct {
     is_highlight: bool,
 };
 
-/// Who is signed in, as matrix-sdk's `Client.setSession` keeps it.
+/// Who is signed in.
 pub const Session = struct {
     homeserver: []const u8,
     user_id: []const u8,
@@ -141,8 +130,7 @@ pub const SignIn = struct {
     };
 };
 
-/// The state of a small form that asks the source for one thing at a
-/// time, as `SignIn` is the sign-in form's.
+/// The state of a small form that asks the source for one thing at a time.
 pub const Form = struct {
     is_pending: bool = false,
     failure: ?Failure = null,
@@ -287,9 +275,8 @@ pub fn requestSignIn(model: *Model, homeserver: []const u8, user: []const u8, pa
 }
 
 /// Sends `body` to `r`, quoting the message with `reply_to`, and shows it
-/// at once as being sent, as matrix-sdk's timeline holds a local echo. Its
-/// Markdown sends as the HTML of a `formatted_body`, as Element sends it,
-/// and the echo shows it so.
+/// at once as being sent. Its Markdown sends as the HTML of a
+/// `formatted_body`, and the echo shows it so.
 pub fn sendText(model: *Model, r: *Room, body: []const u8, reply_to: ?[]const u8) Allocator.Error!void {
     const trimmed = std.mem.trim(u8, body, " \n");
     if (trimmed.len == 0) return;
@@ -546,8 +533,7 @@ fn queue(model: *Model, request: Request) Allocator.Error!void {
     try model.requests.append(model.gpa, request);
 }
 
-/// The alerts since the last call, oldest first, as `takeRequests` takes
-/// the requests.
+/// The alerts since the last call, oldest first.
 pub fn takeAlerts(model: *Model, buffer: *std.ArrayList(Alert)) Allocator.Error!void {
     buffer.clearRetainingCapacity();
     try buffer.appendSlice(model.gpa, model.alerts.items);
@@ -565,8 +551,8 @@ pub fn takeRequests(model: *Model, buffer: *std.ArrayList(Request)) Allocator.Er
 
 // What the source writes.
 
-/// Signs the user in, as `Client.login` does once the server agrees, and
-/// zeroes the password the request named.
+/// Signs the user in once the server agrees, and zeroes the password the
+/// request named.
 pub fn finishSignIn(model: *Model, session: Session) void {
     model.forgetPassword();
     model.session = session;
@@ -576,7 +562,7 @@ pub fn finishSignIn(model: *Model, session: Session) void {
     model.touch();
 }
 
-/// Opens the account of the last run, as the source starts to.
+/// Says that the source opens the account of the last run.
 pub fn beginRestore(model: *Model) void {
     model.sign_in.is_restoring = true;
     model.touch();
@@ -782,7 +768,7 @@ pub fn setSentContent(model: *Model, r: *Room, transaction_id: []const u8, conte
 }
 
 /// Says that the message that `r` sends as `transaction_id` could not be
-/// sent, as matrix-sdk's timeline marks it `failed`.
+/// sent.
 pub fn failSent(model: *Model, r: *Room, transaction_id: []const u8) void {
     const index = r.findItem(transaction_id) orelse return;
     r.items.items[index].send_state = .failed;
@@ -809,7 +795,6 @@ test "Markdown sends as HTML beside its body, shows formatted at once, and text 
     try testing.expectEqualStrings("run `zig build` **now**", requests.items[0].send.body);
     try testing.expectEqualStrings("run <code>zig build</code> <strong>now</strong>", requests.items[0].send.formatted_body.?);
     try testing.expectEqual(null, requests.items[1].send.formatted_body);
-    // An edit sends its own.
     try model.editText(r, 1, "*plain* words");
     try model.takeRequests(&requests);
     try testing.expectEqualStrings("<em>plain</em> words", requests.items[requests.items.len - 1].edit.formatted_body.?);

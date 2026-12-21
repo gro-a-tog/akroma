@@ -1,18 +1,11 @@
 //! A message's formatting: blocks of paragraphs, headings, code, quotes,
-//! lists and tables, and in them runs of text with their styles and links,
-//! as the `formatted_body` of an `m.room.message` gives them in the HTML
-//! the specification allows (`org.matrix.custom.html`).
-//!
-//! `html.parse` reads the HTML of a message that came, keeping only what
-//! the specification allows, and `markdown.parse` reads the Markdown the
-//! user writes. `format` writes the HTML that a message sends, so a
-//! message the user sends shows as the tree it sends.
+//! lists and tables, holding runs of text with their styles and links, as
+//! the `formatted_body` of an `m.room.message` gives them in the HTML the
+//! specification allows (`org.matrix.custom.html`).
 //!
 //! The nodes lie in one list in the order they open, each with the index
-//! past its last descendant, as zui's tape lays out its elements, so that
-//! a view walks a node's children by skipping from each to its `end`. No
-//! node lies deeper than `max_depth`, so a walk that recurses is bounded,
-//! whatever a sender nests.
+//! past its last descendant. No node lies deeper than `max_depth`, so that a
+//! walk that recurses is bounded whatever a sender nests.
 
 const Formatted = @This();
 
@@ -92,8 +85,7 @@ pub fn children(formatted: Formatted, parent: ?u32) Children {
     return .{ .nodes = nodes, .index = 0, .end = @intCast(nodes.len) };
 }
 
-/// Iterates over the children of a node, by index, as
-/// `std.mem.SplitIterator` iterates over the parts of a slice.
+/// Iterates over the children of a node, by index.
 pub const Children = struct {
     nodes: []const Node,
     index: u32,
@@ -107,8 +99,7 @@ pub const Children = struct {
     }
 };
 
-/// A copy whose nodes and texts `allocator` holds, as `media.Attachment`
-/// clones.
+/// A copy whose nodes and texts `allocator` holds.
 pub fn clone(formatted: Formatted, allocator: Allocator) Allocator.Error!Formatted {
     const nodes = try allocator.dupe(Node, formatted.nodes);
     for (nodes) |*node| {
@@ -246,7 +237,7 @@ pub fn writeEscaped(w: *Writer, text: []const u8) Writer.Error!void {
 }
 
 /// Builds a tree in the order it reads: `open` a node, add what it holds,
-/// and `close` it, as zui's `Ui.open` and `Ui.close` lay out a tape.
+/// and `close` it.
 pub const Builder = struct {
     allocator: Allocator,
     nodes: std.ArrayList(Node) = .empty,
@@ -289,10 +280,9 @@ pub const Builder = struct {
         return b.nodes.items[b.stack[b.depth - 1]].kind;
     }
 
-    /// Takes away the paragraph that is the only child of the innermost
-    /// open node, or of the top when none is open, and keeps what it holds
-    /// in its place, as a list item that holds one paragraph shows its text
-    /// alone.
+    /// Replaces the paragraph that is the only child of the innermost open
+    /// node, or of the top when none is open, with what it holds, so that a
+    /// list item of one paragraph shows its text alone.
     pub fn unwrapParagraph(b: *Builder) void {
         const first: u32 = if (b.depth == 0) 0 else b.stack[b.depth - 1] + 1;
         const nodes = b.nodes.items;

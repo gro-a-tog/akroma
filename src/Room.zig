@@ -2,18 +2,11 @@
 //! each member has read to, its unread counts, and its timeline of messages
 //! with their relations folded in, oldest first.
 //!
-//! The fields follow matrix-sdk's `Room` (`src/Room.zig` there) and its
-//! timeline (`src/room/Timeline.zig`), so that a source built on matrix-sdk
-//! fills them from a sync's changes. Where matrix-sdk keeps raw events, a
-//! room here keeps them read: an edit (`m.replace`) changes the body of the
-//! message it edits, a reaction (`m.annotation`) counts under its message,
-//! a reply (`m.in_reply_to`) names the message it quotes, and a redaction
-//! empties its message.
-//!
-//! The model owns every room. Only the calls of `Model` and of a room
-//! change one, and each change moves `revision`, which a view hands to the
-//! views under it so that they run again only when what they show changed.
-//! Every string and picture a room keeps lives in the model's arena.
+//! An edit changes the body of its message, a reaction counts under its
+//! message, a reply names the message it quotes, and a redaction empties its
+//! message. Only the calls of `Model` and of a room change one, and each
+//! change moves `revision`. Every string and picture a room keeps lives in
+//! the model's arena.
 
 const Room = @This();
 
@@ -32,7 +25,7 @@ key: Key,
 id: []const u8,
 membership: Membership = .join,
 /// The name the room shows: `m.room.name`, or the names of the other
-/// members for a room with none, as matrix-sdk's heroes give them.
+/// members (the summary's heroes) for a room with none.
 name: []const u8,
 /// `m.room.topic`
 topic: ?[]const u8 = null,
@@ -76,10 +69,9 @@ next_serial: u64 = 0,
 
 pub const Membership = enum(u8) { join, invite, leave };
 
-/// What the account may do in a room, as matrix-sdk's
-/// `PowerLevels.allows` answers for each action. A field is named by its
-/// action, as `std.Io.Dir.OpenOptions` names `iterate`. The defaults are
-/// what the specification's default levels allow a member at level 0.
+/// What the account may do in a room, as its power levels allow each
+/// action. The defaults are what the specification's default levels allow a
+/// member at level 0.
 pub const Allowed = struct {
     /// Inviting someone.
     invite: bool = true,
@@ -122,8 +114,7 @@ pub const Picture = struct {
     height: u32,
 };
 
-/// How far this client's own message has come, as matrix-sdk's
-/// `Timeline.SendState` says.
+/// How far this client's own message has come.
 pub const SendState = enum(u8) {
     /// The event came from the server.
     remote,

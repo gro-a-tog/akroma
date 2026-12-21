@@ -1,21 +1,12 @@
 //! Fetches what the views asked of the media cache from the homeserver, on
-//! a task of its own, with a matrix-sdk `Client` of its own: the client
-//! makes one request at a time, so a download on the worker's client would
-//! wait for the long-poll sync, and the sync for a large video.
+//! a task of its own with a matrix-sdk `Client` of its own: a client makes
+//! one request at a time, so a download on the worker's client would wait
+//! for the long-poll sync, and the sync for a large video.
 //!
-//! The worker hands it the session once it signed in, with `setSession`,
-//! and takes it back when the account signs out. The fetcher's task copies
-//! a new session into its client before the next download, as only that
-//! task touches the client.
-//!
-//! A thumbnail, a picture whole, and a video or a sound to play come into
-//! memory, and a file the user saves goes where the user chose. An
-//! encrypted file waits for the check of its hash in matrix-sdk's media
-//! cache, as ciphertext, in `media.Directory` (`Client.downloadEncrypted`),
-//! so that nothing lands in the working directory.
-//!
-//! Modelled on `Worker`, a task with its own client that the window's
-//! thread hands work to behind an `Io.Mutex`.
+//! The worker hands it the session with `setSession` and takes it back with
+//! `clearSession`. An encrypted file waits for the check of its hash in
+//! matrix-sdk's media cache, in `media.Directory`, so that nothing lands in
+//! the working directory.
 
 const Fetcher = @This();
 
@@ -141,9 +132,8 @@ pub fn run(f: *Fetcher) void {
     }
 }
 
-/// Opens a client for a session the worker gave, at its homeserver, as
-/// `Worker.restart` opens a fresh one, and says whether the client has a
-/// session.
+/// Opens a client at the homeserver of the session the worker gave, and
+/// says whether the client has a session.
 fn takeSession(f: *Fetcher) !bool {
     f.mutex.lockUncancelable(f.io);
     defer f.mutex.unlock(f.io);

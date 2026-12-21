@@ -1,13 +1,8 @@
 //! The worker's job that sends a file the user chose: it reads what the
 //! message says of the file (`media.Outgoing`), uploads the file and its
 //! thumbnail through matrix-sdk's `Client.sendMedia`, encrypted in an
-//! encrypted room, and tells its caller how far the upload went.
-//!
-//! The progress comes from the file's reader, through a counter
-//! (`media.Counter`) in a `std.Io.Reader.Hashed`: matrix-sdk reports none
-//! (`.audit/probes/client-media/sdk-gaps.md`). A context with a method,
-//! taken as `anytype`, hears of it, as std/sort.zig's `insertionContext`
-//! takes its context.
+//! encrypted room, and tells its caller how far the upload went. The
+//! progress comes from a `media.Counter` on the file's reader.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;

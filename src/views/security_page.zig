@@ -1,11 +1,7 @@
-//! The account's security, from the account's menu: whether this device
-//! is verified, whether the account has its cross-signing keys, whether
-//! the key backup is on, the recovery key and a way to make a new one, and
-//! the account's devices with how far each is trusted.
-//!
-//! It is a modal dialog over the window, which Escape, a press outside it
-//! and its close button close. The trust dialog opens over it while a step
-//! or a verification needs the user, and closes back to it.
+//! The account's security, a modal from the account's menu: whether this
+//! device is verified, the cross-signing keys, key backup, the recovery key,
+//! and the account's devices with how far each is trusted. The trust dialog
+//! opens over it and closes back to it.
 
 const zui = @import("zui");
 const icons = @import("icons");

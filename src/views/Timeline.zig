@@ -1,12 +1,8 @@
-//! The timeline of the room shown: its messages in zui's `measuredList`,
-//! which declares only the rows that show, however long the history.
-//!
-//! The list opens at the newest message, follows new ones while it shows the
-//! end, and stands where it was left when its room shows again. Near its top
-//! it asks for older messages, after a short wait so that a fling asks once.
-//! They come in front through `replaceRows`, which keeps the top row in
-//! place and which zui takes only in an event pass, so the render that first
-//! sees them asks for the next frame.
+//! The timeline of the room shown, in zui's `measuredList`, which declares
+//! only the rows that show. It opens at the newest message, follows new
+//! ones at the end, and stands where it was left when its room shows again.
+//! Near its top it asks for older messages, which come in front through
+//! `replaceRows`; zui takes that only in an event pass.
 
 const Timeline = @This();
 

@@ -1,11 +1,7 @@
-//! The window's root view: the sign-in form while no one is signed in, and
-//! then the room list, the room shown and its members, side by side in a
-//! wide window and one at a time in a narrow one.
-//!
-//! The sheet decides what a narrow window shows, by the root's classes and a
-//! media query of the window's width, so that a resize runs no body. The
-//! root takes the actions that concern the whole window, since every action
-//! passes it, and mounts the modal dialogs over it all.
+//! The window's root view: the sign-in form, then the room list, the room
+//! shown and its members, side by side in a wide window and one at a time
+//! in a narrow one, as the sheet's media query decides, so that a resize
+//! runs no body. It takes the window's actions and mounts its dialogs.
 
 const Shell = @This();
 

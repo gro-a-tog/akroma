@@ -1,9 +1,6 @@
 //! The room shown: a header with its avatar, name, topic, member count and
-//! a mark when it is encrypted, the timeline, who is typing, and the
-//! composer. Its menu shows the members, invites someone, and leaves the
-//! room.
-//!
-//! While the room shows and has unread messages, a timer marks it read.
+//! encryption mark, the timeline, who is typing, and the composer. While it
+//! shows and has unread messages, a timer marks it read.
 
 const RoomView = @This();
 

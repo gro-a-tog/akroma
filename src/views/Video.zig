@@ -1,13 +1,7 @@
-//! A video, `m.video`, in the timeline, at its own proportions: first its
-//! thumbnail with its length and a play button, then zui's player with its
-//! controls. The controls' last part, or F, shows it in the theater over the
-//! whole window.
-//!
-//! A playing video runs no body. The player lives as long as this view,
-//! which destroys it in `deinit` and then lets the cache free the bytes,
-//! unless it handed both to the theater (`State.watch`). The view of the
-//! message takes them back once the theater closed, so that the video plays
-//! on with no second player.
+//! A video, `m.video`, in the timeline: its thumbnail with a play button,
+//! then zui's player with its controls, whose last part or F shows it in
+//! the theater. The view destroys its player in `deinit`, unless it handed
+//! it to the theater (`State.watch`), and takes it back once that closed.
 
 const Video = @This();
 

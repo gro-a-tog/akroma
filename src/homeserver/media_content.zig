@@ -1,11 +1,7 @@
-//! The content of a message that carries a file, `m.image`, `m.file`,
-//! `m.video` and `m.audio`, read into what the model shows, and the same
-//! content written from an upload's answer for the client's own message.
-//!
-//! A file in the clear is named by `url`, and one in an encrypted room by
-//! `file`, an `EncryptedFile` whose JSON the model keeps whole so that the
-//! fetcher can read its key. A thumbnail is named the same way by
-//! `info.thumbnail_url` and `info.thumbnail_file`.
+//! The content of a message that carries a file (`m.image`, `m.file`,
+//! `m.video`, `m.audio`), read into what the model shows, and written from
+//! an upload's answer. A file in an encrypted room is named by `file`, whose
+//! JSON the model keeps whole so that the fetcher can read its key.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;

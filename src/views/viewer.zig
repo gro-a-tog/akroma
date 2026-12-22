@@ -1,11 +1,7 @@
-//! The viewer: the picture of a message whole, over the whole window on a
-//! dark backdrop, as large as the window lets it be with its proportions.
-//! Escape, a click on the dark edge or the close button closes it, and the
-//! focus goes back to the picture that opened it.
-//!
-//! It fetches the file itself, so that it shows every pixel the sender sent,
-//! with the thumbnail standing in until it came. It is a modal dialog, so
-//! that nothing under it takes the pointer or the keys.
+//! The viewer: a message's picture whole, in a modal over the window on a
+//! dark backdrop, as large as the window lets it be. It fetches the file
+//! itself, with the thumbnail standing in until it came, and the focus goes
+//! back to the picture that opened it when it closes.
 
 const zui = @import("zui");
 const icons = @import("icons");

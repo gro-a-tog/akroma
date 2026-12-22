@@ -1,12 +1,7 @@
-//! The worker's jobs of trust: it sets the account up at its first sign-in,
-//! offers a new device the ways to be trusted, walks the verifications by
-//! emoji, opens secret storage and restores the key backup, and tells the
-//! model how far each device and user is trusted. It runs on the worker's
-//! task and answers in the worker's batches.
-//!
-//! Every secret that passes through here is zeroed when it is done with:
-//! the recovery key goes to the model in memory of its own, which the model
-//! zeroes, and the password and the typed key stay the model's.
+//! The worker's jobs of trust: setting the account up at its first sign-in,
+//! verifying by emoji, opening secret storage, restoring the key backup, and
+//! telling the model how far each device and user is trusted. Every secret
+//! that passes through here is zeroed when it is done with.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;

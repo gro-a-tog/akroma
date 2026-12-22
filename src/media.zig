@@ -1,9 +1,7 @@
 //! The files that messages carry and the avatars of rooms and people: where
 //! each is on the server, what its message says of it, and the cache of
-//! what the views fetched.
-//!
-//! In an encrypted room a message names an encrypted file and carries its
-//! key ("Sending encrypted attachments" in the specification).
+//! what the views fetched. An encrypted file's key travels in its message
+//! ("Sending encrypted attachments" in the specification).
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;

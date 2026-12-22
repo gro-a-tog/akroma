@@ -1,12 +1,8 @@
-//! A room as the app shows it: its state, its members, who is typing, where
-//! each member has read to, its unread counts, and its timeline of messages
-//! with their relations folded in, oldest first.
-//!
-//! An edit changes the body of its message, a reaction counts under its
-//! message, a reply names the message it quotes, and a redaction empties its
-//! message. Only the calls of `Model` and of a room change one, and each
-//! change moves `revision`. Every string and picture a room keeps lives in
-//! the model's arena.
+//! A room as the app shows it: its state, members, typing, receipts, unread
+//! counts, and its timeline, oldest first, with edits, reactions, replies
+//! and redactions folded into the messages they change. Only the calls of
+//! `Model` and of a room change one, and each moves `revision`. Its strings
+//! live in the model's arena.
 
 const Room = @This();
 

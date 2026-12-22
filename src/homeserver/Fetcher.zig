@@ -1,12 +1,7 @@
-//! Fetches what the views asked of the media cache from the homeserver, on
-//! a task of its own with a matrix-sdk `Client` of its own: a client makes
-//! one request at a time, so a download on the worker's client would wait
-//! for the long-poll sync, and the sync for a large video.
-//!
-//! The worker hands it the session with `setSession` and takes it back with
-//! `clearSession`. An encrypted file waits for the check of its hash in
-//! matrix-sdk's media cache, in `media.Directory`, so that nothing lands in
-//! the working directory.
+//! Fetches what the views asked of the media cache, on a task of its own
+//! with a matrix-sdk `Client` of its own, since a client makes one request
+//! at a time and a download on the worker's would wait for the long-poll
+//! sync. The worker hands it the session with `setSession`.
 
 const Fetcher = @This();
 

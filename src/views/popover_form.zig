@@ -1,11 +1,7 @@
 //! A short form in a popover that hangs from the tool that opens it: a
-//! title, one field, the button that sends it, and why the last one failed.
-//! GNOME puts a form this short in a popover rather than a dialog.
-//!
-//! The form keeps nothing. The caller keeps whether it is open and the
-//! field's text, asks the model when the result says the form was sent, and
-//! closes it when the result says so or the model's form says the source
-//! agreed.
+//! title, one field, the send button, and why the last one failed. It keeps
+//! nothing: the caller keeps whether it is open and the field's text, and
+//! acts on the `Result`.
 
 const std = @import("std");
 const zui = @import("zui");

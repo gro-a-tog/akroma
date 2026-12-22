@@ -1,11 +1,7 @@
 //! The trust dialog, a modal over the window while trust needs the user:
-//! the steps of setting the account's security up and of recovering it on
-//! a new device, and the verification by emoji that the user opened.
-//!
-//! Escape and a press outside the card take the step's way out. The step
-//! that makes the keys has none, and neither has the recovery key, which
-//! shows only once and must be saved. The field of a secret lets go of what
-//! it holds as soon as the model took its copy.
+//! setting the account's security up, recovering it on a new device, and
+//! the verification by emoji the user opened. Escape takes the step's way
+//! out; the recovery key, which shows only once, has none.
 
 const TrustPage = @This();
 

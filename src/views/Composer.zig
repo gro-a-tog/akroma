@@ -1,12 +1,7 @@
 //! The composer: a text area where Enter sends and Shift+Enter breaks the
-//! line, the button that sends, and above them a banner while the draft
-//! replies to a message or edits one. Escape drops the reply or the edit.
-//!
-//! It tells the room when the account starts or stops typing, and again on
-//! each change of the draft, so that the source can renew the notice.
-//! Ctrl+V pastes text, a picture or files, the best that the clipboard
-//! offers in the order of `zui.desktop.paste_order`, and a picture waits
-//! for a dialog that asks whether to send it. Ctrl+Shift+V pastes the
+//! line, the send button, and a banner while the draft replies or edits.
+//! It tells the room when the account types. Ctrl+V pastes text, a picture
+//! or files, by `zui.desktop.paste_order`, and Ctrl+Shift+V pastes the
 //! clipboard's text alone where it has text.
 
 const Composer = @This();

@@ -1,11 +1,7 @@
 //! The desktop's notifications of messages: one for each room whose
-//! messages came while the person did not look at it, saying the newest.
-//! It replaces the room's last one, and goes once the room is read here or
-//! on another device. A click on it shows its room and raises the window.
-//!
-//! A notification waits up to `picture_wait_ms` for its sender's avatar.
-//! The avatar has a size of its own, since the cache lets go of a view's
-//! avatar bytes once zui holds the picture.
+//! messages came while the person did not look at it, saying the newest. It
+//! goes once the room is read, here or on another device, and a click shows
+//! its room. It waits up to `picture_wait_ms` for its sender's avatar.
 
 const Notifier = @This();
 

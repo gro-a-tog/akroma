@@ -1,13 +1,8 @@
-//! The directory of matrix-sdk's media cache for as long as the client
-//! runs, where an encrypted file waits as ciphertext for the check of its
-//! hash. Each client makes its own, of mode 0700, in
-//! `$XDG_RUNTIME_DIR/akroma`, which is in memory and the user's alone,
-//! and deletes it in `cleanup`. Without `$XDG_RUNTIME_DIR` it is a new
-//! directory in `/tmp`, which may lie on a disk.
-//!
-//! Running clients hold a shared lock on `akroma/lock`. A client that
-//! takes it exclusive at start, which it can only while no other runs,
-//! deletes what ended clients left behind and then turns its lock shared.
+//! The directory of matrix-sdk's media cache while the client runs, where an
+//! encrypted file waits as ciphertext for the check of its hash: one per
+//! client, 0700, in `$XDG_RUNTIME_DIR/akroma`, or else in `/tmp`.
+//! Clients hold a shared lock on `akroma/lock`; one that gets it
+//! exclusive at start deletes what ended clients left behind.
 
 const Directory = @This();
 

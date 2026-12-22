@@ -1,9 +1,7 @@
-//! The type of a file the user sends, from its first bytes and then from its
-//! name, by the signatures of WHATWG MIME Sniffing's "image type pattern
-//! matching algorithm" and "audio or video type pattern matching algorithm".
-//! It knows the pictures zui decodes, the videos and sounds that Element and
-//! Fractal send, and a few documents. Any other file is
-//! `application/octet-stream` and goes as a file.
+//! The type of a file the user sends, from its first bytes by WHATWG MIME
+//! Sniffing's image and audio or video pattern matching algorithms, and
+//! then from its name. Any other file is `application/octet-stream` and
+//! goes as a file.
 
 const std = @import("std");
 

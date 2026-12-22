@@ -1,13 +1,8 @@
-//! The app's state, which every view reads: the session, the rooms with
-//! their members and timelines, and what the views asked of the source.
-//!
-//! A view changes the model only through the calls under "What the views
-//! ask", which show the change at once and queue a `Request` for the source.
-//! The source drains the queue with `takeRequests` and writes the server's
-//! answers through the calls under "What the source writes". The model owns
-//! every string and picture it keeps, in one arena. The model's `revision`
-//! and each room's move with every change, so that a view runs only when
-//! what it reads changed.
+//! The app's state, which every view reads: the session, the rooms, and what
+//! the views asked of the source. Views change it through the calls under
+//! "What the views ask", which queue a `Request`; the source answers through
+//! the calls under "What the source writes". The model owns every string in
+//! one arena, and `revision` moves with every change.
 
 const Model = @This();
 

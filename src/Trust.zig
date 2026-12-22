@@ -1,13 +1,8 @@
-//! What the app knows of trust, which the views read: where the account's
-//! security stands, the setup or recovery step a page shows, the recovery
-//! key while it shows, the verifications by emoji that run, and how far each
-//! user the app met is trusted.
-//!
-//! It is `Model.trust` and keeps the model's rules: a view changes it only
-//! through the calls under "What the views ask", and a source writes through
-//! the calls under "What the source writes". Every string it keeps lives in
-//! the model's arena, apart from the secrets, which live in `gpa` so that
-//! they are zeroed and freed as soon as they are done with.
+//! What the app knows of trust: the account's security, the step a page
+//! shows, the recovery key while it shows, the verifications by emoji, and
+//! how far each user is trusted. It is `Model.trust` and keeps the model's
+//! rules. Its secrets live in `gpa`, apart from the arena, so that they are
+//! zeroed and freed as soon as they are done with.
 
 const Trust = @This();
 

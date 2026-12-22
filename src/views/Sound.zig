@@ -1,11 +1,8 @@
-//! A sound, `m.audio`, in the timeline: before it plays, a round button
-//! beside its name and size; once the file came, zui's controls of its
-//! player under its name. A sound with a cover shows it small in the
-//! button's place.
-//!
-//! zui steps a player with no picture wherever its element is, so the view
-//! declares that element, of no size. The player lives as long as the view,
-//! which destroys it in `deinit` and then lets the cache free the bytes.
+//! A sound, `m.audio`, in the timeline: a play button beside its name and
+//! size, then zui's controls of its player. zui steps a player with no
+//! picture wherever its element is, so the view declares one of no size.
+//! The view destroys its player in `deinit`, then lets the cache free the
+//! bytes.
 
 const Sound = @This();
 

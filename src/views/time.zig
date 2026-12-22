@@ -1,9 +1,6 @@
-//! The times the views show: the clock of a message, the day of a
-//! separator, the short stamp of the room list, and the length of a video,
-//! each written into a buffer the caller owns.
-//!
-//! Times are in milliseconds since the epoch, and show on the clocks of a
-//! `Zone`.
+//! The times the views show, written into a buffer the caller owns: a
+//! message's clock, a separator's day, the room list's stamp and a video's
+//! length. Times are milliseconds since the epoch, on the clocks of a `Zone`.
 
 const std = @import("std");
 const epoch = std.time.epoch;

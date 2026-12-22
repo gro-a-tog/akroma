@@ -1,12 +1,7 @@
-//! The room list: the account at its head, a field that filters the rooms
-//! by name, the invites apart, and the joined rooms, the newest activity
-//! first, each with its avatar, its name, its last message and when it
-//! came, and its unread and highlight counts.
-//!
-//! The joined rooms are zui's `scrollList` of rows of one height, so that a
+//! The room list: the account at its head, a filter, the invites, and the
+//! joined rooms, the newest activity first, in zui's `scrollList`, so that a
 //! frame declares only the rows that show. Each row's props carry its
-//! room's revision, so that a message in one room runs that room's row
-//! alone.
+//! room's revision, so that a message in one room runs that row alone.
 
 const RoomList = @This();
 

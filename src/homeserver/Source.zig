@@ -1,12 +1,8 @@
-//! The source that talks to a homeserver through matrix-sdk's `Client`: it
-//! signs in, fills the model from the sync, and sends what the views ask.
-//! A `Worker` makes the client's blocking requests on a task of its own, and
-//! `serve` writes its answers into the model. The model must outlive the
-//! source, since the worker reads the strings of its requests until it ends.
-//!
-//! zui reaches the Secret Service, which keeps each account's pickle key,
-//! only from the window's thread, so `askDesktop` hands over what the source
-//! asks and `answerSecret` takes the answer.
+//! The source that talks to a homeserver through matrix-sdk's `Client`. A
+//! `Worker` makes the client's blocking requests on a task of its own, and
+//! `serve` writes its answers into the model, which must outlive the source.
+//! zui reaches the Secret Service only from the window's thread, so
+//! `askDesktop` and `answerSecret` carry the pickle key's requests.
 
 const Source = @This();
 

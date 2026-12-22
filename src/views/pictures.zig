@@ -1,12 +1,7 @@
-//! Where the views find the bytes of a picture: in the model, for one the
-//! demo drew or the account just sent, or in the media cache. A view asks
-//! while it renders, with its own `Ui.invalidator`, so that only its body
-//! runs again once the picture came. Each kind of picture asks one size, so
-//! that every view of the same avatar or message shares one download.
-//!
-//! A picture from the cache goes to zui under the key of its request. Once
-//! zui holds it, a body names the key alone, and when zui lets it go,
-//! `image` asks the cache for the bytes again.
+//! Where the views find the bytes of a picture: in the model, or in the
+//! media cache, asked while a view renders with its own `Ui.invalidator`,
+//! so that only its body runs again once the picture came. Each kind of
+//! picture asks one size, so that views of one picture share a download.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;

@@ -1,10 +1,7 @@
 //! One row of the timeline: the day it begins, when it does, and the
-//! message, with its sender's avatar and name unless it goes on from the
-//! sender's message before, the message it replies to, its content, its
-//! reactions, and who has read up to it.
-//!
-//! Its menu reacts, replies, edits, copies and deletes. A right click, the
-//! message's tool, or `keys.actions.message_menu` opens it.
+//! message with its sender, the message it replies to, its content, its
+//! reactions and its readers. Its menu reacts, replies, edits, copies and
+//! deletes; a right click, its tool or `keys.actions.message_menu` opens it.
 
 const Message = @This();
 

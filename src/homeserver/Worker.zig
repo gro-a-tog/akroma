@@ -1,14 +1,8 @@
-//! The half of the homeserver source that runs on a task of its own: it
-//! owns matrix-sdk's `Client`, runs what the views asked one request at a
-//! time, and between requests waits on the long-poll sync. New work cancels
-//! the sync, which then starts again from its token, since a sync files
-//! nothing until its response has come.
-//!
-//! Answers go back as a `Batch` of `Update`s, which the window's thread
-//! applies to the model and frees. The worker never touches the model, and
-//! the window's thread never touches the client. A sync becomes updates only
-//! for what matrix-sdk says changed (`Changes.What`), so that each costs as
-//! much as the change, apart from members and receipts, which go whole.
+//! The half of the homeserver source that runs on a task of its own. It owns
+//! matrix-sdk's `Client`, runs the views' requests one at a time, and waits
+//! on the long-poll sync between them; new work cancels the sync, which
+//! files nothing until its response came. Answers go back as `Batch`es: the
+//! worker never touches the model, nor the window's thread the client.
 
 const Worker = @This();
 

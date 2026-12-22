@@ -1,9 +1,6 @@
 //! A file a message carries, `m.file`: its name, its size, and a button
-//! that saves it where the user chooses through the desktop's file chooser,
-//! with how far the saving went, and a way to try again when it failed.
-//!
-//! The view keeps the chosen path, so that its body can ask the media cache
-//! how the saving goes.
+//! that saves it where the user chooses, with how far the saving went and
+//! a way to try again when it failed.
 
 const FileCard = @This();
 

@@ -1,10 +1,7 @@
 //! What the views keep between frames that is not the model's: the forms'
-//! text, the room shown, the filter of the room list, the draft and what it
-//! replies to or edits, whether the members show, and a video that plays
-//! over the whole window.
-//!
-//! The program owns it beside the model. A view changes it in an event pass
-//! through the calls below, each of which moves `revision`.
+//! text, the room shown, the room filter, the draft, and the video in the
+//! theater. The program owns it beside the model. A view changes it in an
+//! event pass through the calls below, each of which moves `revision`.
 
 const State = @This();
 

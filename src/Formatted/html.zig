@@ -1,11 +1,8 @@
 //! Reads the HTML of a message's `formatted_body` into a `Formatted` tree,
-//! keeping only the tags that the specification allows a message
-//! (Client-Server API, `m.room.message`). An unknown tag is dropped and its
-//! text kept; `mx-reply`, `script` and `style` are dropped whole. A link to
-//! a scheme the specification does not allow shows as its text.
-//!
-//! White space collapses as CSS collapses it outside `pre`. A `pre` keeps its
-//! text, less the line breaks that open and end it.
+//! keeping only the tags the specification allows (Client-Server API,
+//! `m.room.message`). An unknown tag keeps its text; `mx-reply`, `script`
+//! and `style` go whole. White space collapses as CSS collapses it outside
+//! `pre`.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;

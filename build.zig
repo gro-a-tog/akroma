@@ -1,10 +1,7 @@
 //! Builds the Matrix client from `src/main.zig`, with zui, the Meniscus
-//! sheets and matrix-sdk taken from sibling directories.
-//!
-//! `zig build run -- --demo` runs on the demo source. `-Dstrip` omits debug
-//! information. `zig build test` needs no display, and tests the homeserver
-//! source against matrix-sdk's fake homeserver over HTTP on 127.0.0.1.
-//! `zig build lint` runs zlinter from `lint/`.
+//! sheets and matrix-sdk from sibling directories. `zig build run -- --demo`
+//! runs on the demo source. `zig build test` needs no display and serves
+//! matrix-sdk's fake homeserver on 127.0.0.1. `zig build lint` runs zlinter.
 
 const std = @import("std");
 

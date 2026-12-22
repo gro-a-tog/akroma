@@ -1,10 +1,7 @@
 //! A file the user sends, read before it uploads for what its message says
-//! of it in `info` and `thumbnail_info`: its type and size, the size of a
-//! picture or a video, how long a video or a sound lasts, and a thumbnail.
-//!
-//! A picture larger than `thumbnail_max` gets a thumbnail of that size, and
-//! a video gets its first picture made as small. The thumbnail is a PNG,
-//! since zui encodes no other format.
+//! of it in `info` and `thumbnail_info`: its type, size, dimensions and
+//! duration, and a PNG thumbnail, at most `thumbnail_max`, of a large
+//! picture or of a video's first frame.
 
 const Outgoing = @This();
 

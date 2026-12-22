@@ -1,12 +1,8 @@
-//! The demo source: a homeserver inside the app that holds one demo
-//! account, so that the app runs and is proven with no real server and no
-//! credentials.
-//!
-//! It takes what the views asked from the model's queue and answers after a
-//! delay, as a server would. While it is lively, it adds messages, reactions
-//! and typing over time. Time is the caller's: `serve` takes the time now
-//! and `nextDue` says when it next has something to do. Its choices come
-//! from a PRNG with a fixed seed, so that two runs do the same.
+//! The demo source: a homeserver inside the app with one demo account, so
+//! that the app runs with no real server and no credentials. It answers the
+//! views' requests after a delay, as a server would. Time is the caller's:
+//! `serve` takes the time now and `nextDue` says when it next has something
+//! to do. A PRNG with a fixed seed makes two runs alike.
 
 const Source = @This();
 

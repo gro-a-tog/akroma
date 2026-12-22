@@ -1,11 +1,7 @@
-//! A message's formatting: blocks of paragraphs, headings, code, quotes,
-//! lists and tables, holding runs of text with their styles and links, as
-//! the `formatted_body` of an `m.room.message` gives them in the HTML the
-//! specification allows (`org.matrix.custom.html`).
-//!
-//! The nodes lie in one list in the order they open, each with the index
-//! past its last descendant. No node lies deeper than `max_depth`, so that a
-//! walk that recurses is bounded whatever a sender nests.
+//! A message's formatting, as the `formatted_body` of an `m.room.message`
+//! gives it (`org.matrix.custom.html`): blocks holding runs of styled text
+//! and links. The nodes lie in one list in the order they open, each with
+//! the index past its last descendant, and none deeper than `max_depth`.
 
 const Formatted = @This();
 

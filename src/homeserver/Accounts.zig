@@ -1,12 +1,8 @@
-//! Where the client keeps each account between runs: a directory of its
-//! own under `$XDG_DATA_HOME/akroma/`, named at random, which holds
-//! matrix-sdk's store, and the file `last`, which names the account the
-//! client opens at launch. The directories are 0700 and the files 0600,
-//! since a store holds the access token and the device's keys.
-//!
-//! The pickle key lives in the desktop's Secret Service under `attributes`,
-//! or, on a desktop with none, in the file `pickle-key` of the account's
-//! directory.
+//! Where the client keeps each account between runs: a directory under
+//! `$XDG_DATA_HOME/akroma/`, named at random, which holds matrix-sdk's
+//! store, and the file `last`, which names the account opened at launch.
+//! Directories are 0700 and files 0600, since a store holds the access
+//! token. The pickle key lives in the Secret Service, or else in a file.
 
 const Accounts = @This();
 

@@ -1,7 +1,5 @@
 //! The dialog that asks before a picture pasted into the composer goes: the
-//! picture, the room it goes to, and Send or Cancel. Send has the focus, so
-//! Enter sends, and Escape or a press outside the card cancels.
-//!
+//! picture, the room it goes to, and Send, which has the focus, or Cancel.
 //! The picture goes to zui under a key of its own paste, since the state
 //! frees the bytes once the dialog is done.
 

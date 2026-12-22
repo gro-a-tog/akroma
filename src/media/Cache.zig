@@ -1,12 +1,8 @@
 //! The files of the media repository that the views asked for, which a
-//! fetcher fills from a task of its own: thumbnails, pictures whole, the
-//! bytes of videos and sounds for a player, and files saved where the user
-//! chose.
-//!
-//! The fetcher takes requests newest first, so that what shows now comes
-//! before what a fling scrolled past. The views and the fetcher lock
-//! `mutex`. An entry is allocated on its own, so that the fetcher holds it
-//! while the map grows.
+//! fetcher fills from a task of its own, newest request first, so that what
+//! shows now comes before what a fling scrolled past. The views and the
+//! fetcher lock `mutex`. Each entry is allocated on its own, so that the
+//! fetcher holds it while the map grows.
 
 const Cache = @This();
 

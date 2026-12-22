@@ -50,6 +50,7 @@ test {
     _ = @import("views/State.zig");
     _ = @import("views/Completion.zig");
     _ = @import("views/PackEditor.zig");
+    _ = @import("views/PackPage.zig");
     _ = @import("views/sign_in.zig");
     _ = @import("views/RoomList.zig");
     _ = @import("views/Timeline.zig");

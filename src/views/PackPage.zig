@@ -6,6 +6,7 @@
 
 const PackPage = @This();
 
+const std = @import("std");
 const zui = @import("zui");
 const icons = @import("icons");
 const Ui = zui.Ui;
@@ -74,9 +75,10 @@ pub const Row = union(enum) {
 
 const wrap: zui.style.Text = .{ .width = .fill, .wrap = .words };
 const one_line: zui.style.Text = .{ .width = .fill, .overflow = .ellipsis, .max_lines = 1 };
-/// How high the list of packs and that of pictures grow, which cuts a row
-/// so that it shows there are more.
+/// How much of the list of packs shows in whole rows.
 const packs_height = 340;
+/// How high the list of pictures grows, which cuts a row so that it shows
+/// there are more.
 const entries_height = entry_height * 5.5;
 const entry_height = 48;
 /// The timer that gives the first control the focus.
@@ -136,15 +138,10 @@ fn showPacks(ui: *Ui, props: Props, was_cancelled: bool) !void {
         look.text(ui, "Your rooms have no packs yet.", look.classes.secondary, .{});
         ui.close(none);
     } else {
-        var height: f32 = 0;
-        for (rows) |row| {
-            height += row.height();
-            if (height >= packs_height) break;
-        }
         const list = ui.measuredList(.named("packs"), .{
             .count = rows.len,
             .estimate = 56,
-            .box = .{ .width = .fill, .height = .{ .fixed = @min(height, packs_height) } },
+            .box = .{ .width = .fill, .height = .{ .fixed = listHeight(rows) } },
         });
         defer ui.close(list.node);
         ui.describe(list.node, .{ .role = .list, .name = "Packs" });
@@ -166,6 +163,24 @@ fn showPacks(ui: *Ui, props: Props, was_cancelled: bool) !void {
     const make = TrustPage.button(ui, .named("new-pack"), "New pack", .droplet, !can_make);
     ui.close(row);
     if (make) try state.startPack(model, r);
+}
+
+/// How high the list of `rows` stands: all of them, or up to the middle of
+/// the first that does not fit, so that it shows there are more.
+fn listHeight(rows: []const Row) f32 {
+    var height: f32 = 0;
+    for (rows) |row| {
+        if (height + row.height() > packs_height) return height + row.height() / 2;
+        height += row.height();
+    }
+    return height;
+}
+
+test listHeight {
+    const pack: Row = .{ .pack = .{ .pack = undefined } };
+    const rows = [_]Row{ .{ .heading = "In this room" }, pack, pack, .{ .heading = "In your other rooms" }, pack, pack, pack, pack };
+    try std.testing.expectEqual(340, listHeight(rows[0..7]));
+    try std.testing.expectEqual(340 + 28, listHeight(&rows));
 }
 
 fn showPack(ui: *Ui, props: Props, index: usize, pack: *const Pack, room_name: ?[]const u8) !void {

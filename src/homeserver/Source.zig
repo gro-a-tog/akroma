@@ -1064,6 +1064,79 @@ test "a change of a pack keeps what the server holds beside it, and uploads its 
     try testing.expectEqualStrings("{}", world.getAccountData("@alice:fake.local", "im.ponies.user_emotes").?);
 }
 
+const Held = struct { *Server, Model.Pack.Place, []const u8 };
+
+/// Whether the server holds exactly the JSON of `expected` in its room, and
+/// the model the pack that it is.
+fn isHeld(expected: Held, model: *Model) bool {
+    const s, const place, const json = expected;
+    const is_shown = model.packAt(place) != null;
+    if (is_shown == std.mem.eql(u8, json, "{}")) return false;
+    const world = s.hs.lock();
+    defer s.hs.unlock();
+    const event = world.findRoom(place.room_id).?.getState(place.event.name(), place.state_key) orelse return false;
+    return std.mem.eql(u8, event.content, json);
+}
+
+test "a pack is made in a room, changed over what another device wrote, deleted, and refused without the right" {
+    const s = try Server.start();
+    defer s.stop();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const png = try zui.image.encodePng(testing.allocator, 3, 2, &@as([3 * 2 * 4]u8, @splat(200)));
+    defer testing.allocator.free(png);
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = "grey.png", .data = png });
+    const path = try tmp.dir.realPathFileAlloc(testing.io, "grey.png", testing.allocator);
+    defer testing.allocator.free(path);
+
+    var model: Model = .init(testing.allocator);
+    defer model.deinit();
+    var source: Source = try .init(testing.allocator, testing.io, .{ .timeout_ms = 60_000 });
+    defer source.deinit();
+    try signInAlice(&source, &model, s);
+
+    const add = [_]Model.Pack.Edit.Change{.{ .add = .{ .serial = 1, .shortcode = "grey", .picture = .{ .local = path } } }};
+    const new: Model.PackSave.Save = .{ .place = .{ .room_id = garden_id }, .is_new = true, .is_everywhere = true, .edit = .{ .name = "Greys", .changes = &add } };
+    try model.savePack(new);
+    try serveUntil(&source, &model, @as(u32, 1), isPackAnswered);
+    try testing.expectEqual(null, model.saving.failure);
+    try serveUntil(&source, &model, {}, hasGreys);
+    const greys = &model.packs[0];
+    // Its state key is the media id of its picture.
+    var place_buffer: [64]u8 = undefined;
+    const place: Model.Pack.Place = .{ .room_id = garden_id, .state_key = try std.mem.print(&place_buffer, "{s}", .{greys.place.state_key}) };
+    try testing.expectStringEndsWith(greys.images[0].source, place.state_key);
+    var buffer: [256]u8 = undefined;
+    try serveUntil(&source, &model, Used{ s, try std.mem.print(&buffer, "{{\"rooms\":{{\"{s}\":{{\"{s}\":{{}}}}}}}}", .{ garden_id, place.state_key }) }, hasUsed);
+
+    try s.setKeyedState(garden_id, "@alice:fake.local", "m.room.image_pack", place.state_key,
+        \\{"images":{"grey":{"url":"mxc://fake.local/g","since":2},"rose":{"url":"mxc://fake.local/rose"}},"pack":{"attribution":"Ada"}}
+    );
+    const rename = [_]Model.Pack.Edit.Change{.{ .edit = .{ .was = "grey", .shortcode = "gray", .body = null } }};
+    try model.savePack(.{ .place = place, .edit = .{ .name = "Grays", .changes = &rename } });
+    try serveUntil(&source, &model, Held{
+        s, place,
+        \\{"images":{"gray":{"url":"mxc://fake.local/g","since":2},"rose":{"url":"mxc://fake.local/rose"}},"pack":{"attribution":"Ada","display_name":"Grays"}}
+    }, isHeld);
+    try testing.expectEqual(2, model.saving.done);
+
+    try model.deletePack(place);
+    try serveUntil(&source, &model, Held{ s, place, "{}" }, isHeld);
+    try serveUntil(&source, &model, Used{ s, "{\"rooms\":{}}" }, hasUsed);
+    try serveUntil(&source, &model, @as(u32, 3), isPackAnswered);
+
+    try s.setState(garden_id, "@alice:fake.local", "m.room.power_levels",
+        \\{"users":{"@alice:fake.local":100},"events":{"m.room.image_pack":101}}
+    );
+    try model.savePack(new);
+    try serveUntil(&source, &model, @as(u32, 4), isPackAnswered);
+    try testing.expectEqual(Model.Pack.Failure.refused, model.saving.failure.?);
+}
+
+fn hasGreys(_: void, model: *Model) bool {
+    return model.packs.len == 1 and model.packs[0].images.len == 1 and std.mem.eql(u8, model.packs[0].name, "Greys");
+}
+
 /// Whether the newest message of `r` is a sticker that the server took.
 fn isStuck(r: *Room, _: *Model) bool {
     const newest = r.latest() orelse return false;

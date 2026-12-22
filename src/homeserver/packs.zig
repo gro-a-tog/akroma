@@ -234,51 +234,28 @@ pub fn use(w: *Worker, batch: *Batch, place: Pack.Place, is_on: bool) !void {
 /// none.
 fn fetch(w: *Worker, arena: Allocator, place: Pack.Place) !?std.json.Value {
     if (place.event == .user_emotes) return fetchAccountData(w, arena, place.event.name());
-    try beginStateUrl(w, place);
-    return get(w, arena);
+    const r = w.client.getRoom(place.room_id) orelse return error.UnknownRoom;
+    const json = try w.client.fetchState(r, place.event.name(), place.state_key) orelse return null;
+    return readJson(arena, json, as_written);
 }
 
 fn put(w: *Worker, arena: Allocator, place: Pack.Place, content: std.json.Value) !void {
     if (place.event == .user_emotes) return putAccountData(w, arena, place.event.name(), content);
-    const json = try std.json.Stringify.valueAlloc(arena, content, .{});
-    try beginStateUrl(w, place);
-    try w.client.send(.PUT, json, .token);
+    const r = w.client.getRoom(place.room_id) orelse return error.UnknownRoom;
+    _ = try w.client.sendState(r, place.event.name(), place.state_key, try std.json.Stringify.valueAlloc(arena, content, .{}));
 }
 
 fn fetchAccountData(w: *Worker, arena: Allocator, event_type: []const u8) !?std.json.Value {
-    try beginAccountDataUrl(w, event_type);
-    return get(w, arena);
+    const json = try w.client.fetchAccountData(event_type) orelse return null;
+    return readJson(arena, json, as_written);
 }
 
 fn putAccountData(w: *Worker, arena: Allocator, event_type: []const u8, content: std.json.Value) !void {
-    const json = try std.json.Stringify.valueAlloc(arena, content, .{});
-    try beginAccountDataUrl(w, event_type);
-    try w.client.send(.PUT, json, .token);
+    try w.client.setAccountData(event_type, try std.json.Stringify.valueAlloc(arena, content, .{}));
 }
 
-/// Reads the answer of the URL begun, or returns null when nothing is
-/// there. Its numbers stay as the server writes them.
-fn get(w: *Worker, arena: Allocator) !?std.json.Value {
-    w.client.send(.GET, null, .token) catch |err| return if (err == error.NotFound) null else err;
-    return readJson(arena, w.client.body.written(), .{ .parse_numbers = false });
-}
-
-fn beginStateUrl(w: *Worker, place: Pack.Place) !void {
-    const url = try w.client.beginUrl("/_matrix/client/v3/rooms/");
-    try matrix.Client.writeSegment(url, place.room_id);
-    try url.writeAll("/state/");
-    try matrix.Client.writeSegment(url, place.event.name());
-    if (place.state_key.len == 0) return;
-    try url.writeByte('/');
-    try matrix.Client.writeSegment(url, place.state_key);
-}
-
-fn beginAccountDataUrl(w: *Worker, event_type: []const u8) !void {
-    const url = try w.client.beginUrl("/_matrix/client/v3/user/");
-    try matrix.Client.writeSegment(url, w.client.user_id orelse return error.NotLoggedIn);
-    try url.writeAll("/account_data/");
-    try matrix.Client.writeSegment(url, event_type);
-}
+/// Keeps the numbers of what goes back to the server as it wrote them.
+const as_written: ReadOptions = .{ .parse_numbers = false };
 
 const ReadOptions = struct {
     /// Whether a number is read as one, rather than kept as it is written.

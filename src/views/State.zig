@@ -13,6 +13,7 @@ const Room = Model.Room;
 const playing = @import("playing.zig");
 const Zone = @import("Zone.zig");
 const Completion = @import("Completion.zig");
+const StickerPicker = @import("StickerPicker.zig");
 
 gpa: Allocator,
 revision: u64 = 0,
@@ -55,6 +56,7 @@ reply_to: ?[]const u8 = null,
 editing: ?[]const u8 = null,
 /// The emoticons that the draft names, and those the composer offers.
 emoticons: Completion,
+stickers: StickerPicker,
 /// The room whose draft it is, so that another room starts empty.
 draft_room: ?Room.Key = null,
 /// An element that should take the focus at the next frame, which only
@@ -88,7 +90,7 @@ pub const Text = struct {
         text.field = .{ .caret = bytes.len, .anchor = bytes.len };
     }
 
-    fn deinit(text: *Text, gpa: Allocator) void {
+    pub fn deinit(text: *Text, gpa: Allocator) void {
         text.bytes.deinit(gpa);
     }
 };
@@ -148,7 +150,7 @@ pub const Watching = struct {
 };
 
 pub fn init(gpa: Allocator) Allocator.Error!State {
-    var state: State = .{ .gpa = gpa, .emoticons = .init(gpa) };
+    var state: State = .{ .gpa = gpa, .emoticons = .init(gpa), .stickers = .init(gpa) };
     errdefer state.deinit();
     try state.homeserver.set(gpa, "example.org");
     return state;
@@ -167,6 +169,7 @@ pub fn deinit(state: *State) void {
     state.matches.deinit(state.gpa);
     state.draft.deinit(state.gpa);
     state.emoticons.deinit();
+    state.stickers.deinit();
     // A video that no view took back. The window that showed it is gone.
     if (state.watching) |watching| watching.deinit();
     state.dropPaste();
@@ -184,6 +187,7 @@ pub fn show(state: *State, r: *const Room) void {
     state.shown = r.key;
     state.clearDraft();
     state.cancelDraft();
+    state.stickers.close();
     state.focus = .composer;
     state.touch();
 }
@@ -291,6 +295,21 @@ pub fn sendDraft(state: *State, model: *Model, r: *Room) Allocator.Error!void {
     state.clearDraft();
     state.reply_to = null;
     state.editing = null;
+    state.touch();
+}
+
+/// Sends the sticker of `image` to `r`, as the reply that the composer
+/// holds if it holds one, and closes the picker. The draft's text stays.
+pub fn sendSticker(state: *State, model: *Model, r: *Room, image: Model.Pack.Image) Allocator.Error!void {
+    try model.sendSticker(r, image, state.reply_to);
+    state.reply_to = null;
+    state.closeStickers();
+}
+
+/// Closes the sticker picker, and gives the focus back to the composer.
+pub fn closeStickers(state: *State) void {
+    state.stickers.close();
+    state.focus = .composer;
     state.touch();
 }
 

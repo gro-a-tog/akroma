@@ -40,11 +40,17 @@ next_event: u32 = 0,
 /// How many rooms the user made, which numbers the next one's id.
 next_room: u32 = 0,
 
-/// The cats of the media repository, and the color of each.
-const cat_files = [_]struct { []const u8, u24 }{
-    .{ content.media.cat, 0xf0a04b },
-    .{ content.media.black_cat, 0x33303a },
-    .{ content.media.gray_cat, 0xa3aab5 },
+/// The cats of the media repository, with the color of each and how many
+/// pixels wide it is.
+const cat_files = [_]struct { []const u8, u24, u32 }{
+    .{ content.media.cat, 0xf0a04b, 96 },
+    .{ content.media.black_cat, 0x33303a, 96 },
+    .{ content.media.gray_cat, 0xa3aab5, 96 },
+    .{ content.media.ginger_sticker, 0xf0a04b, 320 },
+    .{ content.media.white_sticker, 0xf4efe6, 320 },
+    .{ content.media.brown_sticker, 0x9a6b4a, 320 },
+    .{ content.media.blue_sticker, 0x7fa8d6, 320 },
+    .{ content.media.midnight_sticker, 0x2b3350, 320 },
 };
 
 pub const Options = struct {
@@ -113,7 +119,7 @@ pub fn init(gpa: Allocator, options: Options) Allocator.Error!Source {
     var cats: usize = 0;
     errdefer for (source.cats[0..cats]) |cat| gpa.free(cat);
     for (cat_files, &source.cats) |cat_file, *cat| {
-        cat.* = try pictures.drawCat(gpa, 96, rgb(cat_file[1]));
+        cat.* = try pictures.drawCat(gpa, cat_file[2], rgb(cat_file[1]));
         cats += 1;
     }
     var drawn: usize = 0;
@@ -217,6 +223,7 @@ fn take(source: *Source, request: Model.Request, now_ms: i64) Allocator.Error!vo
         .sign_in => |form| try source.later(now_ms + delays.sign_in, .{ .sign_in = judge(form.homeserver, form.user, form.password) }),
         .sign_out => try source.later(now_ms + delays.membership, .sign_out),
         .send => |send| try source.later(now_ms + delays.echo, .{ .echo = .{ .room = send.room, .transaction_id = send.transaction_id } }),
+        .send_sticker => |send| try source.later(now_ms + delays.echo, .{ .echo = .{ .room = send.room, .transaction_id = send.transaction_id } }),
         // The demo server takes a file at once, as it takes a message.
         .send_file => |send| try source.later(now_ms + delays.echo, .{ .echo = .{ .room = send.room, .transaction_id = send.transaction_id } }),
         .paginate => |page| try source.later(now_ms + delays.page, .{ .page = page.room }),
@@ -413,6 +420,8 @@ fn itemOf(source: *Source, model: *Model, line: content.Line, ts: i64) Allocator
         .ts = ts,
         .content = if (line.unreadable) |why|
             .{ .unreadable = why }
+        else if (line.sticker) |image|
+            .{ .sticker = image.sticker() }
         else if (line.picture) |at|
             .{ .image = .{ .caption = if (line.text.len != 0) line.text else null, .picture = source.landscapes[at] } }
         else

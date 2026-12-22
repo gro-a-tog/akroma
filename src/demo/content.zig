@@ -23,18 +23,39 @@ pub const media = struct {
     pub const black_cat = "mxc://example.org/black_cat";
     pub const gray_cat = "mxc://example.org/gray_cat";
     pub const ridge = "mxc://example.org/ridge";
+    pub const ginger_sticker = "mxc://example.org/ginger_sticker";
+    pub const white_sticker = "mxc://example.org/white_sticker";
+    pub const brown_sticker = "mxc://example.org/brown_sticker";
+    pub const blue_sticker = "mxc://example.org/blue_sticker";
+    pub const midnight_sticker = "mxc://example.org/midnight_sticker";
 };
 
-/// The image packs that the account uses in every room.
-pub const packs = [_]Pack{.{
-    .room_id = "!cats:example.org",
-    .name = "Cats",
-    .images = &.{
-        .{ .shortcode = "cat", .source = media.cat, .body = "a ginger cat" },
-        .{ .shortcode = "cat_black", .source = media.black_cat, .body = "a black cat" },
-        .{ .shortcode = "cat_gray", .source = media.gray_cat, .body = "a gray cat" },
+/// The image packs that the account uses in every room: one of emoticons
+/// that go as stickers too, and one of stickers alone.
+pub const packs = [_]Pack{
+    .{
+        .room_id = "!cats:example.org",
+        .name = "Cats",
+        .images = &.{
+            .{ .shortcode = "cat", .source = media.cat, .body = "a ginger cat" },
+            .{ .shortcode = "cat_black", .source = media.black_cat, .body = "a black cat" },
+            .{ .shortcode = "cat_gray", .source = media.gray_cat, .body = "a gray cat" },
+        },
     },
-}};
+    .{ .room_id = "!cats:example.org", .state_key = "big", .name = "Big cats", .images = &big_cats },
+};
+
+pub const big_cats = [_]Pack.Image{
+    bigCat("ginger", media.ginger_sticker, "a big ginger cat"),
+    bigCat("white", media.white_sticker, "a big white cat"),
+    bigCat("brown", media.brown_sticker, "a big brown cat"),
+    bigCat("blue", media.blue_sticker, "a big blue cat"),
+    bigCat("midnight", media.midnight_sticker, "a big cat at midnight"),
+};
+
+fn bigCat(shortcode: []const u8, source: []const u8, body: []const u8) Pack.Image {
+    return .{ .shortcode = shortcode, .source = source, .body = body, .usages = .initOne(.sticker), .info = "{\"w\":160,\"h\":160,\"mimetype\":\"image/png\"}", .width = 160, .height = 160 };
+}
 
 pub const Person = struct {
     user_id: []const u8,
@@ -72,6 +93,8 @@ pub const Line = struct {
     language: ?[]const u8 = null,
     /// A picture, by its place in the source's landscapes.
     picture: ?u8 = null,
+    /// A sticker, whose words are the image's.
+    sticker: ?Pack.Image = null,
     /// The line it replies to, counted back from this one.
     replies_back: ?u8 = null,
     is_edited: bool = false,
@@ -329,6 +352,7 @@ pub const rooms = [_]RoomSpec{
                 .text = ":cat_stare: :cat_stare: 🎉",
                 .html = "<img data-mx-emoticon src=\"" ++ media.cat ++ "\" alt=\":cat_stare:\" title=\":cat_stare:\" height=\"32\" /> <img data-mx-emoticon src=\"" ++ media.cat ++ "\" alt=\":cat_stare:\" title=\":cat_stare:\" height=\"32\" /> 🎉",
             },
+            .{ .who = 1, .minutes_ago = 40, .sticker = big_cats[0], .replies_back = 1 },
             .{ .who = 5, .minutes_ago = 39, .text = "Background effects landed in the staging protocols." },
         },
     },

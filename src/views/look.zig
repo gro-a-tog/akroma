@@ -107,6 +107,16 @@ pub fn tool(ui: *Ui, id: zui.Tape.Id, icon: ?zui.icon.Icon, name: []const u8, sh
 
 pub const Shows = enum { icon, icon_and_name };
 
+/// Declares a tooltip for `trigger` of `words` that someone else wrote, of
+/// any length: over a few lines, and cut where they end.
+pub fn tip(ui: *Ui, trigger: Ui.Node, words: []const u8) void {
+    const tooltip = ui.openTooltip(trigger, .{}) orelse return;
+    defer ui.close(tooltip);
+    const lines = ui.open(.{ .max_width = .{ .fixed = 280 } });
+    defer ui.close(lines);
+    ui.write(words, .{ .wrap = .words, .overflow = .ellipsis, .max_lines = 5 });
+}
+
 /// The key context of a button, in which Enter presses it.
 pub const button_context: zui.Tape.Id = .named("button");
 

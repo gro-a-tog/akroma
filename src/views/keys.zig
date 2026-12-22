@@ -23,6 +23,11 @@ pub const actions = struct {
     pub const previous_emoticon: Action = .named("chat.previous_emoticon");
     pub const pick_emoticon: Action = .named("chat.pick_emoticon");
     pub const close_emoticons: Action = .named("chat.close_emoticons");
+    /// Move over the stickers of the picker.
+    pub const sticker_left: Action = .named("chat.sticker_left");
+    pub const sticker_right: Action = .named("chat.sticker_right");
+    pub const sticker_up: Action = .named("chat.sticker_up");
+    pub const sticker_down: Action = .named("chat.sticker_down");
     /// Opens the menu of the message that has the focus.
     pub const message_menu: Action = .named("chat.message_menu");
     pub const show_keys: Action = .named("chat.show_keys");
@@ -65,6 +70,12 @@ pub const keymap = zui.input.default_keymap ++ zui.field.keymap ++ zui.field.are
     .{ "enter", actions.pick_emoticon, "emoticons zui.text_area" },
     .{ "tab", actions.pick_emoticon, "emoticons zui.text_area" },
     .{ "escape", actions.close_emoticons, "emoticons zui.text_area" },
+    // The picker's field keeps the focus too, and gives up the caret keys
+    // that move by one letter.
+    .{ "left", actions.sticker_left, "stickers zui.field" },
+    .{ "right", actions.sticker_right, "stickers zui.field" },
+    .{ "up", actions.sticker_up, "stickers zui.field" },
+    .{ "down", actions.sticker_down, "stickers zui.field" },
     .{ "shift+f10", actions.message_menu, "message" },
     .{ "enter", actions.message_menu, "message" },
     // A button or a menu inside a message, such as its picture, an offer

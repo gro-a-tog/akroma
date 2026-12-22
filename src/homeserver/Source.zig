@@ -600,6 +600,11 @@ fn keepContent(model: *Model, r: *const Room, content: Room.Content) Allocator.E
             image.picture = (try keepPicture(model, null, image.picture)).?;
             if (image.file) |file| image.file = try file.clone(model.arena());
         },
+        .sticker => |*sticker| {
+            sticker.body = try model.keep(sticker.body);
+            sticker.picture = (try keepPicture(model, null, sticker.picture)).?;
+            sticker.info = try model.keep(sticker.info);
+        },
         .file, .video, .audio => |*attachment| attachment.* = try attachment.clone(model.arena()),
         .membership => |*change| {
             if (change.target) |target| change.target = try keepUser(model, r, target);
@@ -846,13 +851,14 @@ test "the garden's power levels say what alice may do, and who leads it" {
     try testing.expectEqual(null, garden.member("@bob:fake.local").?.role());
 
     // Alice hands the garden to bob, and inviting now needs 50, and
-    // reacting 10.
+    // reacting and sending a sticker 10.
     try s.setState(garden_id, "@alice:fake.local", "m.room.power_levels",
-        \\{"users":{"@bob:fake.local":100,"@carol:fake.local":50},"invite":50,"events":{"m.reaction":10}}
+        \\{"users":{"@bob:fake.local":100,"@carol:fake.local":50},"invite":50,"events":{"m.reaction":10,"m.sticker":10}}
     );
     try serveUntil(&source, &model, garden, isDemoted);
     try testing.expect(!garden.allowed.redact_other);
     try testing.expect(!garden.allowed.react);
+    try testing.expect(!garden.allowed.send_sticker);
     try testing.expect(garden.allowed.send and garden.allowed.redact_own);
     try testing.expectEqual(null, garden.member("@alice:fake.local").?.role());
     try testing.expectEqualStrings("Admin", garden.member("@bob:fake.local").?.role().?);
@@ -949,6 +955,83 @@ test "alice's packs come with the first sync, follow their events, and open agai
     try model.signOut();
     try serveUntil(&source, &model, {}, isSignedOut);
     try testing.expectEqual(0, model.packs.len);
+}
+
+/// Whether the newest message of `r` is a sticker that the server took.
+fn isStuck(r: *Room, _: *Model) bool {
+    const newest = r.latest() orelse return false;
+    return newest.content == .sticker and newest.send_state == .remote;
+}
+
+fn hasStickers(_: void, model: *Model) bool {
+    for ([_][]const u8{ garden_id, vault_id }) |id| if (!isStuck(model.roomById(id) orelse return false, model)) return false;
+    return true;
+}
+
+test "stickers go to a room in the clear and to an encrypted one, and show again from the store" {
+    const s = try Server.start();
+    defer s.stop();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const data_home = try tmp.dir.realPathFileAlloc(testing.io, ".", testing.allocator);
+    defer testing.allocator.free(data_home);
+    var accounts: Accounts = try .open(testing.allocator, testing.io, .{ .data_home = data_home });
+    defer accounts.close(testing.allocator);
+    const image: Model.Pack.Image = .{ .shortcode = "wave", .source = "mxc://fake.local/wave", .body = "a \"waving\" cat", .info = "{\"w\":64,\"h\":48,\"mimetype\":\"image/webp\"}", .width = 64, .height = 48 };
+    {
+        var model: Model = .init(testing.allocator);
+        defer model.deinit();
+        var source: Source = try .init(testing.allocator, testing.io, .{ .timeout_ms = 60_000 });
+        defer source.deinit();
+        try source.keepAccounts(&model, &accounts);
+        try signInAlice(&source, &model, s);
+        try source.answerSecret(&model, .{ .id = key_store, .result = .{ .failed = error.NoSessionBus } });
+        source.asks.clearRetainingCapacity();
+        const garden = model.roomById(garden_id).?;
+        const vault = model.roomById(vault_id).?;
+        const asked = garden.latest().?.event_id;
+        try model.sendSticker(garden, image, asked);
+        try serveUntil(&source, &model, garden, isStuck);
+        try model.sendSticker(vault, image, null);
+        try serveUntil(&source, &model, vault, isStuck);
+
+        const world = s.hs.lock();
+        defer s.hs.unlock();
+        const events = world.findRoom(garden_id).?.events.items;
+        try testing.expectEqualStrings("m.sticker", events[events.len - 1].type);
+        const content = try testing.allocator.print(
+            \\{{"body":"a \"waving\" cat","url":"mxc://fake.local/wave","info":{{"w":64,"h":48,"mimetype":"image/webp"}},"m.relates_to":{{"m.in_reply_to":{{"event_id":"{s}"}}}}}}
+        , .{asked});
+        defer testing.allocator.free(content);
+        try testing.expectEqualStrings(content, events[events.len - 1].content);
+        const secrets = world.findRoom(vault_id).?.events.items;
+        try testing.expectEqualStrings("m.room.encrypted", secrets[secrets.len - 1].type);
+
+        // Bob's comes in the next sync.
+        _ = try world.addEvent(world.findRoom(garden_id).?, .{ .type = "m.sticker", .sender = "@bob:fake.local", .content = "{\"body\":\"a dog\",\"info\":{},\"url\":\"mxc://fake.local/dog\"}" });
+    }
+
+    var model: Model = .init(testing.allocator);
+    defer model.deinit();
+    var source: Source = try .init(testing.allocator, testing.io, .{ .timeout_ms = 200 });
+    defer source.deinit();
+    try source.keepAccounts(&model, &accounts);
+    source.asks.clearRetainingCapacity();
+    try source.answerSecret(&model, .{ .id = key_lookup, .result = .{ .failed = error.NoSessionBus } });
+    try serveUntil(&source, &model, {}, hasStickers);
+    const secret = model.roomById(vault_id).?.latest().?.content.sticker;
+    try testing.expectEqualStrings("a \"waving\" cat", secret.body);
+    try testing.expectEqualStrings("mxc://fake.local/wave", secret.picture.source.?.url);
+    try testing.expectEqual([2]u32{ 64, 48 }, .{ secret.picture.width, secret.picture.height });
+    const garden = model.roomById(garden_id).?;
+    const Newest = struct {
+        fn isBobs(r: *Room, _: *Model) bool {
+            return std.mem.eql(u8, r.latest().?.sender, "@bob:fake.local") and r.latest().?.content == .sticker;
+        }
+    };
+    try serveUntil(&source, &model, garden, Newest.isBobs);
+    try testing.expectEqualStrings("a dog", garden.latest().?.content.sticker.body);
+    try testing.expect(garden.items.items[garden.items.items.len - 2].reply_to != null);
 }
 
 fn isRefused(_: void, model: *Model) bool {

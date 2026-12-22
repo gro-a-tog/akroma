@@ -172,6 +172,9 @@ pub const Request = union(enum) {
     /// `Client.sendMedia` of the file at `path`, with the transaction id of
     /// the local echo.
     send_file: struct { room: Room.Key, transaction_id: []const u8, path: []const u8 },
+    /// `Client.sendEvent` of an `m.sticker` of the picture at `url`, with
+    /// the transaction id of the local echo and the JSON of its `info`.
+    send_sticker: struct { room: Room.Key, transaction_id: []const u8, body: []const u8, url: []const u8, info: []const u8, reply_to: ?[]const u8 },
     /// `Client.sendEvent` of an `m.replace`.
     edit: struct { room: Room.Key, event_id: []const u8, body: []const u8, formatted_body: ?[]const u8 = null },
     /// `Client.react`, or the redaction of the reaction when `is_on` is
@@ -309,6 +312,38 @@ pub fn sendText(model: *Model, r: *Room, body: []const u8, options: TextOptions)
     } });
 }
 
+/// Sends the sticker of `image` to `r`, and shows it at once as being
+/// sent. `reply_to` is that of `TextOptions`.
+pub fn sendSticker(model: *Model, r: *Room, image: Pack.Image, reply_to: ?[]const u8) Allocator.Error!void {
+    const transaction_id = try model.nextTransaction();
+    var sticker = image.sticker();
+    sticker.body = try model.keep(sticker.body);
+    sticker.picture.source = .{ .url = try model.keep(image.source) };
+    sticker.info = try model.keep(sticker.info);
+    _ = try r.append(model.arena(), .{
+        .serial = 0,
+        .event_id = transaction_id,
+        .sender = model.userId(),
+        .ts = r.latest_ts + 1,
+        .content = .{ .sticker = sticker },
+        .reply_to = reply_to,
+        .send_state = .sending,
+    });
+    model.sortRooms(r);
+    try model.queueSticker(r, transaction_id, sticker, reply_to);
+}
+
+fn queueSticker(model: *Model, r: *const Room, transaction_id: []const u8, sticker: Room.Content.Sticker, reply_to: ?[]const u8) Allocator.Error!void {
+    try model.queue(.{ .send_sticker = .{
+        .room = r.key,
+        .transaction_id = transaction_id,
+        .body = sticker.body,
+        .url = sticker.picture.source.?.url,
+        .info = sticker.info,
+        .reply_to = reply_to,
+    } });
+}
+
 /// How the Markdown of `body` formats it, kept in the model, or null for
 /// text with no formatting. The reading's own memory goes when it ends.
 fn readMarkdown(model: *Model, body: []const u8, emoticons: []const Emoticon) Allocator.Error!?Formatted {
@@ -373,7 +408,7 @@ fn findUpload(model: *const Model, transaction_id: []const u8) ?usize {
 }
 
 /// Sends the message at `index` of `r` again, after it failed: its text,
-/// or its file.
+/// its file or its sticker.
 pub fn retrySend(model: *Model, r: *Room, index: usize) Allocator.Error!void {
     const item = &r.items.items[index];
     if (item.send_state != .failed) return;
@@ -392,6 +427,8 @@ pub fn retrySend(model: *Model, r: *Room, index: usize) Allocator.Error!void {
             .formatted_body = try model.htmlOf(formatted),
             .reply_to = item.reply_to,
         } });
+    } else if (item.content == .sticker) {
+        try model.queueSticker(r, item.event_id, item.content.sticker, item.reply_to);
     } else return;
     item.send_state = .sending;
     r.touchItem(index);
@@ -683,7 +720,15 @@ fn replacePacks(model: *Model, held: *[]const Pack, packs: []const Pack) Allocat
     model.touch();
 }
 
-/// The packs whose emoticons a message to `r` may hold, in the order the
+/// Whether a message to `r` may use an image of a pack as `usage`.
+pub fn hasImages(model: *const Model, r: *const Room, usage: Pack.Usage) bool {
+    var it = model.packsFor(r);
+    return while (it.next()) |pack| {
+        if (pack.has(usage)) break true;
+    } else false;
+}
+
+/// The packs whose images a message to `r` may use, in the order the
 /// specification gives: the account's, the room's, and those of the space it
 /// belongs to, of that space's own, and so on, as far as the user is in
 /// them. One of the account's comes once.
@@ -1060,4 +1105,38 @@ test "an emoticon that a message names sends as its picture, and its body names 
     try testing.expectEqualStrings(":cat_wave: hi", sent.body);
     try testing.expectEqualStrings("<img data-mx-emoticon src=\"mxc://example.org/abc123\" alt=\"a waving cat\" title=\"cat_wave\" height=\"32\" /> hi", sent.formatted_body.?);
     try testing.expectEqual(1, r.items.items[0].content.text.formatted.?.images.len);
+}
+
+test "a sticker shows at once and asks the source to send it, again after it failed" {
+    var model: Model = .init(testing.allocator);
+    defer model.deinit();
+    const r = try model.addRoom(.{ .id = "!a:x", .name = "A" });
+    const image: Pack.Image = .{ .shortcode = "wave", .source = "mxc://x/1", .body = "a waving cat", .info = "{\"w\":64,\"h\":48}", .width = 64, .height = 48 };
+    try model.setPacks(&.{.{ .name = "Cats", .images = &.{image} }});
+    try testing.expect(model.hasImages(r, .sticker) and model.hasImages(r, .emoticon));
+    try model.sendSticker(r, image, "$asked");
+    const item = &r.items.items[0];
+    try testing.expectEqual(Room.SendState.sending, item.send_state);
+    try testing.expectEqualStrings("$asked", item.reply_to.?);
+    try testing.expectEqual([2]u32{ 64, 48 }, .{ item.content.sticker.picture.width, item.content.sticker.picture.height });
+    var buffer: [16]u8 = undefined;
+    try testing.expectEqualStrings("sent a sticker", item.summary(&buffer));
+
+    item.send_state = .failed;
+    try model.retrySend(r, 0);
+    try testing.expectEqual(Room.SendState.sending, item.send_state);
+    try testing.expectEqual(2, model.requests.items.len);
+    for (model.requests.items) |request| {
+        const send = request.send_sticker;
+        try testing.expectEqualStrings(item.event_id, send.transaction_id);
+        try testing.expectEqualStrings("a waving cat", send.body);
+        try testing.expectEqualStrings("mxc://x/1", send.url);
+        try testing.expectEqualStrings("{\"w\":64,\"h\":48}", send.info);
+        try testing.expectEqualStrings("$asked", send.reply_to.?);
+    }
+
+    var inline_only = image;
+    inline_only.usages = .initOne(.emoticon);
+    try model.setPacks(&.{.{ .name = "Cats", .images = &.{inline_only} }});
+    try testing.expect(!model.hasImages(r, .sticker));
 }

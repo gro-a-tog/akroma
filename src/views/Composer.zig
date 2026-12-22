@@ -2,6 +2,7 @@
 //! line, the send button, and a banner while the draft replies or edits.
 //! A colon and the first letters of a custom emoticon open the list of those
 //! that match, over the text area, and the emoticon tool opens all of them.
+//! The sticker tool opens the stickers, each of which goes at once.
 //! It tells the room when the account types. Ctrl+V pastes text, a picture
 //! or files, by `zui.desktop.paste_order`, and Ctrl+Shift+V pastes the
 //! clipboard's text alone where it has text.
@@ -27,7 +28,7 @@ pub const Props = struct {
     state: *State,
     room: *Room,
     name: []const u8,
-    /// `Model.packs_revision`, whose packs give the emoticons.
+    /// `Model.packs_revision`, whose packs give the emoticons and stickers.
     packs_revision: u64,
     reply_to: ?[]const u8,
     editing: ?[]const u8,
@@ -91,8 +92,7 @@ pub fn render(composer: *Composer, ui: *Ui, props: Props) !void {
         state.focus = .none;
     }
 
-    var packs = props.model.packsFor(r);
-    if (packs.next() != null) {
+    if (props.model.hasImages(r, .emoticon)) {
         const tool = look.tool(ui, .named("emoticons-tool"), icons.smile, "Custom emoticons", .icon, if (emoticons.asked_at != null) look.classes.tool_icon_on else look.classes.tool_icon);
         if (ui.wasClicked(tool)) {
             emoticons.ask(&state.draft);
@@ -100,6 +100,8 @@ pub fn render(composer: *Composer, ui: *Ui, props: Props) !void {
         }
     }
     const is_clicked = try emoticonList(ui, props, result.node, picked == .moved or result.changed);
+
+    if (props.editing == null) try state.stickers.render(ui, props.model, state, r) else state.stickers.close();
 
     const send = ui.open(.{ .id = .named("send"), .clickable = true, .focusable = true, .classes = comptime &.{ .named("droplet"), .named("send") } });
     ui.icon(if (props.editing != null) icons.check else icons.send, .{ .size = 16 });
@@ -253,7 +255,8 @@ fn banner(ui: *Ui, state: *State, what: []const u8, event_id: ?[]const u8, r: *c
     if (event_id) |id| if (r.findItem(id)) |index| {
         const quoted = r.items.items[index];
         look.text(ui, r.displayName(quoted.sender), look.classes.strong, .{ .overflow = .ellipsis, .max_lines = 1 });
-        look.text(ui, quoted.body() orelse "", look.classes.secondary, .{ .overflow = .ellipsis, .max_lines = 1, .width = .fill });
+        var buffer: [512]u8 = undefined;
+        look.text(ui, quoted.body() orelse quoted.summary(&buffer), look.classes.secondary, .{ .overflow = .ellipsis, .max_lines = 1, .width = .fill });
     };
     ui.close(words);
     const cancel = look.tool(ui, .named("cancel"), icons.x, "Stop (Escape)", .icon, look.classes.tool_icon);

@@ -23,6 +23,14 @@ pub const timeline: Cache.Want = .{ .thumbnail = .{ .width = 640, .height = 480 
 /// among emoji alone.
 pub const emoticon: Cache.Want = .{ .thumbnail = .{ .width = 96, .height = 96, .is_animated = true } };
 
+/// The size of a sticker's thumbnail in the timeline, twice
+/// `Message.sticker_size`.
+pub const sticker: Cache.Want = .{ .thumbnail = .{ .width = 384, .height = 384, .is_animated = true } };
+
+/// The size of a sticker's thumbnail in the picker, twice as large as it
+/// shows there. It stands still, since many show at once.
+pub const sticker_offer: Cache.Want = .{ .thumbnail = .{ .width = 136, .height = 136 } };
+
 /// What `image` declared.
 pub const Drawn = enum {
     /// The picture, in its box.

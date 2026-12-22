@@ -338,6 +338,15 @@
   color: var(--accent-ink);
 }
 
+.sticker-offer {
+  border-radius: var(--radius-chip);
+  cursor: pointer;
+}
+
+.sticker-well {
+  border-radius: 12px;
+}
+
 .emoticon.coming {
   width: 1.5em;
   border-radius: 4px;
@@ -352,6 +361,14 @@
 }
 
 .picture:has(.placeholder) {
+  background-color: var(--well);
+}
+
+/* A sticker's words stand on a well of its size where its picture does
+   not show, as a picture's do. */
+.sticker:has(.placeholder) {
+  padding: 12px;
+  border-radius: 12px;
   background-color: var(--well);
 }
 

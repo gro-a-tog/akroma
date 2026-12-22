@@ -690,6 +690,103 @@ test "the emoticon tool opens every emoticon, a click picks one, and a press out
     try std.testing.expectError(error.TargetNotFound, w.find(tool));
 }
 
+test "the sticker tool opens the stickers, which a click or the keys send, as a reply where there is one" {
+    var proof: Proof = undefined;
+    try proof.init(std.testing.allocator);
+    defer proof.deinit();
+    try proof.source.signInNow(&proof.model, proof.now_ms);
+    try proof.open();
+    const w = proof.driver;
+    const r = proof.model.roomById("!wayland:example.org").?;
+    try proof.switchTo(r);
+    try proof.wait(16);
+    const before = r.items.items.len;
+    const tool: zui.testing.Harness.Target = .{ .id = .named("stickers-tool") };
+    const picker: zui.testing.Harness.Target = .{ .id = .named("stickers") };
+    const draft: zui.testing.Harness.Target = .{ .id = .named("draft") };
+
+    // Enter sends nothing before a sticker is chosen, and Escape goes back
+    // to the draft, whose words and reply stay.
+    try w.typeText("wait");
+    proof.state.reply_to = r.items.items[0].event_id;
+    try w.click(tool);
+    try std.testing.expect(try w.isFocused(.{ .id = .named("find") }));
+    try w.expectText("Cats");
+    const box = (try w.find(picker)).rect;
+    try std.testing.expect(box.y + box.h <= (try w.find(tool)).rect.y);
+    try w.key("enter");
+    try std.testing.expectEqual(before, r.items.items.len);
+    try w.key("escape");
+    try proof.wait(16);
+    try std.testing.expectError(error.TargetNotFound, w.find(picker));
+    try std.testing.expect(try w.isFocused(draft));
+    try std.testing.expect(proof.state.reply_to != null);
+
+    // A click sends the last of the big cats at once, and the draft waits.
+    try w.click(tool);
+    try w.click(.{ .id = .index(7), .in = picker.id });
+    try proof.wait(16);
+    try std.testing.expectEqual(before + 1, r.items.items.len);
+    const first = r.items.items[before];
+    try std.testing.expectEqualStrings("a big cat at midnight", first.content.sticker.body);
+    try std.testing.expectEqualStrings(r.items.items[0].event_id, first.reply_to.?);
+    try std.testing.expectEqual(null, proof.state.reply_to);
+    try std.testing.expectEqualStrings("wait", proof.state.draft.bytes.items);
+    try std.testing.expectError(error.TargetNotFound, w.find(picker));
+    try std.testing.expect(try w.isFocused(draft));
+
+    // A name finds one of the big cats, and the keys go on from it.
+    try w.click(tool);
+    try w.typeText("big");
+    try w.expectText("Big cats");
+    try w.expectNoText("Cats");
+    try w.key("down");
+    try w.key("up");
+    try w.key("right");
+    try w.key("enter");
+    try proof.wait(16);
+    try std.testing.expectEqualStrings("a big white cat", r.items.items[before + 1].content.sticker.body);
+    try std.testing.expectEqual(null, r.items.items[before + 1].reply_to);
+
+    // However long their names, a pack and a sticker whose picture does not
+    // come stay inside the picker, four to a row. Nothing fetches here, so
+    // no picture comes.
+    const wordy: Model.Pack.Image = .{ .shortcode = "wordy", .source = "", .body = "a description that is much longer than the sticker is wide" };
+    try proof.model.setRoomPacks(r, &.{.{ .room_id = r.id, .name = "A pack whose name is a good deal longer than the picker is wide", .images = &@as([9]Model.Pack.Image, @splat(wordy)) }});
+    w.window.invalidate();
+    try w.settle();
+    try w.click(tool);
+    try w.typeText("wordy");
+    const outer = (try w.find(picker)).rect;
+    const cell = (try w.find(.{ .id = .index(7), .in = picker.id })).rect;
+    try std.testing.expect(cell.x + cell.w <= outer.x + outer.w);
+    try std.testing.expectApproxEqAbs((try w.find(.{ .id = .index(8), .in = picker.id })).rect.w, cell.w, 1);
+    try w.key("escape");
+    try proof.wait(16);
+
+    // No name matches, and a press outside closes it.
+    try w.click(tool);
+    try w.typeText("zebra");
+    try w.expectText("No sticker has that name.");
+    try w.key("enter");
+    try w.click(.{ .id = .named("header") });
+    try std.testing.expectError(error.TargetNotFound, w.find(picker));
+    try std.testing.expectEqual(before + 2, r.items.items.len);
+
+    // An edit sends no sticker, nor may one who lacks the power level.
+    try proof.state.startEdit(r.items.items[0].event_id, r.items.items[0].content.text);
+    w.window.invalidate();
+    try w.settle();
+    try std.testing.expectError(error.TargetNotFound, w.find(tool));
+    proof.state.cancelDraft();
+    r.allowed.send_sticker = false;
+    r.touch();
+    w.window.invalidate();
+    try w.settle();
+    try std.testing.expectError(error.TargetNotFound, w.find(tool));
+    _ = try w.find(.{ .id = .named("emoticons-tool") });
+}
+
 test "a video goes over the whole window in fullscreen and back to its message, the same player throughout" {
     var proof: Proof = undefined;
     try proof.init(std.testing.allocator);

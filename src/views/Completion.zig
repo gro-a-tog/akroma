@@ -92,6 +92,7 @@ pub fn update(completion: *Completion, model: *const Model, r: *const Room, draf
     for ([_]bool{ true, false }) |is_prefix| {
         var packs = model.packsFor(r);
         while (packs.next()) |pack| for (pack.images) |*image| {
+            if (!image.usages.contains(.emoticon)) continue;
             const is_offered = if (whole) |shortcode|
                 is_prefix and std.mem.eql(u8, image.shortcode, shortcode)
             else if (std.ascii.findIgnoreCase(image.shortcode, typed)) |at|
@@ -281,6 +282,7 @@ const cats: Pack = .{ .room_id = "!a:x", .state_key = "cats", .name = "Cats", .i
     .{ .shortcode = "cat_wave", .source = "mxc://x/1", .body = "a waving cat" },
     .{ .shortcode = "big_cat", .source = "mxc://x/2" },
     .{ .shortcode = "party", .source = "mxc://x/3" },
+    .{ .shortcode = "party_cat", .source = "mxc://x/6", .usages = .initOne(.sticker) },
 } };
 const club: Pack = .{ .room_id = "!a:x", .state_key = "", .name = "The Zig Club!", .images = &.{
     .{ .shortcode = "party", .source = "mxc://x/4" },

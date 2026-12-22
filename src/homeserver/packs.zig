@@ -26,7 +26,7 @@ pub fn ofAccount(w: *Worker, batch: *Batch) ![]const Pack {
     var packs: std.ArrayList(Pack) = .empty;
     if (w.client.account_data.get(own_type)) |json| {
         if (try readJson(arena, json)) |content| {
-            if (try Pack.parse(arena, content, .{ .name = "Your emoticons" })) |pack| try packs.append(arena, pack);
+            if (try Pack.parse(arena, content, .{ .name = "Your pack" })) |pack| try packs.append(arena, pack);
         }
     }
     for (rooms_types) |rooms_type| {

@@ -464,6 +464,7 @@ fn runJob(w: *Worker, batch: *Batch, job: Job) !void {
         .sign_in => |form| try w.signIn(batch, form.homeserver, form.user, form.password, job.store),
         .sign_out => try w.signOut(batch),
         .send => |send| try w.sendMessage(batch, job.room_id, send.transaction_id, send.body, send.formatted_body, send.reply_to),
+        .send_sticker => |send| try w.sendSticker(batch, job.room_id, send),
         .send_file => |send| try w.sendFile(batch, job.room_id, send.transaction_id, send.path),
         .edit => |edit| try w.sendEdit(job.room_id, edit.event_id, edit.body, edit.formatted_body),
         .react => |reaction| try w.react(job.room_id, reaction.event_id, reaction.key, reaction.is_on),
@@ -540,7 +541,8 @@ fn isMessage(entry: matrix.room.Timeline.Entry) bool {
         .missing_session, .failed => return true,
         .none, .decrypted => {},
     }
-    return std.mem.eql(u8, entry.type, "m.room.message") and entry.relation.kind != .replace;
+    if (entry.relation.kind == .replace) return false;
+    return std.mem.eql(u8, entry.type, "m.room.message") or std.mem.eql(u8, entry.type, "m.sticker");
 }
 
 fn room(w: *Worker, room_id: []const u8) error{UnknownRoom}!*matrix.Room {
@@ -718,8 +720,19 @@ fn freeReaction(w: *Worker, event_id: []const u8, reaction: Reaction) void {
 /// The `format` of a `formatted_body` in HTML.
 const html_format = "org.matrix.custom.html";
 
+/// The `m.relates_to` of a reply.
+const Reply = struct {
+    @"m.in_reply_to": struct { event_id: []const u8 },
+
+    /// The one to `event_id`, or null for none, and for a message that the
+    /// server has no id for yet.
+    fn to(event_id: ?[]const u8) ?Reply {
+        const id = event_id orelse return null;
+        return if (isEventId(id)) .{ .@"m.in_reply_to" = .{ .event_id = id } } else null;
+    }
+};
+
 fn sendMessage(w: *Worker, batch: *Batch, room_id: []const u8, transaction_id: []const u8, body: []const u8, formatted_body: ?[]const u8, reply_to: ?[]const u8) !void {
-    const Reply = struct { @"m.in_reply_to": struct { event_id: []const u8 } };
     const Message = struct {
         msgtype: []const u8 = "m.text",
         body: []const u8,
@@ -727,14 +740,46 @@ fn sendMessage(w: *Worker, batch: *Batch, room_id: []const u8, transaction_id: [
         formatted_body: ?[]const u8 = null,
         @"m.relates_to": ?Reply = null,
     };
-    const reply: ?Reply = if (reply_to) |id| if (isEventId(id)) .{ .@"m.in_reply_to" = .{ .event_id = id } } else null else null;
     const content = try std.json.Stringify.valueAlloc(batch.arena(), Message{
         .body = body,
         .format = if (formatted_body != null) html_format else null,
         .formatted_body = formatted_body,
-        .@"m.relates_to" = reply,
+        .@"m.relates_to" = .to(reply_to),
     }, .{ .emit_null_optional_fields = false });
-    const event_id = w.client.sendEvent(try w.room(room_id), "m.room.message", content, .{}) catch |err| {
+    try w.sendContent(batch, room_id, transaction_id, "m.room.message", content);
+}
+
+fn sendSticker(w: *Worker, batch: *Batch, room_id: []const u8, send: @FieldType(Model.Request, "send_sticker")) !void {
+    const Sticker = struct {
+        body: []const u8,
+        url: []const u8,
+        info: Json,
+        @"m.relates_to": ?Reply = null,
+
+        /// A value that is JSON as it stands.
+        const Json = struct {
+            text: []const u8,
+
+            pub fn jsonStringify(json: Json, jw: *std.json.Stringify) !void {
+                try jw.beginWriteRaw();
+                try jw.writer.writeAll(json.text);
+                jw.endWriteRaw();
+            }
+        };
+    };
+    const content = try std.json.Stringify.valueAlloc(batch.arena(), Sticker{
+        .body = send.body,
+        .url = send.url,
+        .info = .{ .text = send.info },
+        .@"m.relates_to" = .to(send.reply_to),
+    }, .{ .emit_null_optional_fields = false });
+    try w.sendContent(batch, room_id, send.transaction_id, "m.sticker", content);
+}
+
+/// Sends an event with `content`, which is JSON, and tells the model
+/// whether the server took it.
+fn sendContent(w: *Worker, batch: *Batch, room_id: []const u8, transaction_id: []const u8, event_type: []const u8, content: []const u8) !void {
+    const event_id = w.client.sendEvent(try w.room(room_id), event_type, content, .{}) catch |err| {
         log.warn("could not send to {s}: {t}", .{ room_id, err });
         return batch.add(.{ .send_failed = .{ .room_id = try batch.dupe(room_id), .transaction_id = try batch.dupe(transaction_id) } });
     };
@@ -993,6 +1038,7 @@ fn roomUpdateOf(w: *Worker, batch: *Batch, change: matrix.Changes.Change) !RoomU
         update.allowed = .{
             .invite = levels.allows(me, .invite),
             .send = levels.allows(me, .{ .send_message = "m.room.message" }),
+            .send_sticker = levels.allows(me, .{ .send_message = "m.sticker" }),
             .react = levels.allows(me, .{ .send_message = "m.reaction" }),
             .redact_own = levels.allows(me, .redact_own),
             .redact_other = levels.allows(me, .redact_other),
@@ -1172,8 +1218,16 @@ pub fn happeningOf(w: *Worker, batch: *Batch, room_id: []const u8, entry: matrix
         .none, .decrypted => {},
     }
     item.sender_trust = trust.senderTrust(w, entry);
-    if (!std.mem.eql(u8, event_type, "m.room.message")) return null;
+    const is_sticker = std.mem.eql(u8, event_type, "m.sticker");
+    if (!is_sticker and !std.mem.eql(u8, event_type, "m.room.message")) return null;
     if (entry.is_redacted) return .{ .message = item };
+    if (is_sticker) {
+        // A sticker has no words to edit.
+        if (entry.relation.kind == .replace) return null;
+        item.content = .{ .sticker = try media_content.readSticker(batch.arena(), entry.content) orelse return null };
+        if (entry.relation.kind == .reply) item.reply_to = try batch.dupe(entry.relation.event_id);
+        return .{ .message = item };
+    }
     const content = readJson(MessageContent, batch, entry.content) orelse return null;
     const body = content.body orelse return null;
     switch (entry.relation.kind) {
@@ -1246,6 +1300,37 @@ test "a deleted encrypted message shows as deleted, not as one this device canno
     try timeline.append(gpa, .{ .raw = "{}", .id = "$gone", .type = "m.room.encrypted", .sender = "@bob:x", .is_redacted = true }, .{}, .{ .chunk = 1 }, .{ .encryption = .failed, .failure = .unsupported_algorithm });
     const happening = (try w.happeningOf(batch, "!a:x", timeline.get(0))).?;
     try std.testing.expect(happening.message.content == .redacted);
+}
+
+test "a sticker is a message that shows its picture, answers another, and shows as deleted once it is" {
+    const gpa = std.testing.allocator;
+    const w = try Worker.create(gpa, std.testing.io, .{});
+    defer w.destroy();
+    const batch = try Batch.create(gpa);
+    defer batch.destroy(gpa);
+    var timeline: matrix.room.Timeline = .empty;
+    defer timeline.deinit(gpa);
+    const content =
+        \\{"body":"a waving cat","url":"mxc://example.org/wave","info":{"w":256,"h":192,"thumbnail_url":"mxc://example.org/small"}}
+    ;
+    const events = [_]struct { @FieldType(matrix.room.Timeline.Entry, "relation"), []const u8, bool }{
+        .{ .{ .kind = .reply, .event_id = "$asked" }, content, false },
+        .{ .{}, "{}", true },
+        .{ .{ .kind = .replace, .event_id = "$0" }, content, false },
+        .{ .{}, "[]", false },
+    };
+    for (events, 0..) |event, i| {
+        const relation, const event_content, const is_redacted = event;
+        try timeline.append(gpa, .{ .raw = "{}", .id = "$e", .type = "m.sticker", .sender = "@bob:x", .content = event_content, .is_redacted = is_redacted }, relation, .{ .chunk = 1, .index = @intCast(i) }, .{});
+    }
+    const item = (try w.happeningOf(batch, "!a:x", timeline.get(0))).?.message;
+    try std.testing.expectEqualStrings("a waving cat", item.content.sticker.body);
+    try std.testing.expectEqualStrings("mxc://example.org/wave", item.content.sticker.picture.source.?.url);
+    try std.testing.expectEqual(256, item.content.sticker.picture.width);
+    try std.testing.expectEqualStrings("$asked", item.reply_to.?);
+    try std.testing.expect((try w.happeningOf(batch, "!a:x", timeline.get(1))).?.message.content == .redacted);
+    try std.testing.expectEqual(null, try w.happeningOf(batch, "!a:x", timeline.get(2)));
+    try std.testing.expectEqual(null, try w.happeningOf(batch, "!a:x", timeline.get(3)));
 }
 
 test "a message's formatted body reads as a tree, without a reply's fallback, and an edit carries its own" {
@@ -1348,7 +1433,7 @@ test readUpTo {
         .{ .id = "$edit", .type = "m.room.message", .relation = .{ .kind = .replace, .event_id = "$seen" } },
         .{ .id = "$like", .type = "m.reaction", .relation = .{ .kind = .annotation, .event_id = "$seen", .key = "👍" } },
         .{ .id = "$renamed", .type = "m.room.member" },
-        .{ .id = "$new", .type = "m.room.message" },
+        .{ .id = "$new", .type = "m.sticker" },
         .{ .id = "$after", .type = "m.reaction" },
     };
     for (events, 0..) |e, i| {

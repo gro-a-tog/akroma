@@ -79,6 +79,8 @@ pub const Allowed = struct {
     invite: bool = true,
     /// Sending a message (`m.room.message`).
     send: bool = true,
+    /// Sending a sticker (`m.sticker`).
+    send_sticker: bool = true,
     /// Reacting to a message (`m.reaction`).
     react: bool = true,
     /// Deleting the account's own messages.
@@ -165,7 +167,7 @@ pub const Item = struct {
             .text, .emote, .notice => |text| text.body,
             .image => |image| image.caption,
             .file, .video, .audio => |attachment| attachment.caption,
-            .membership, .redacted, .unreadable => null,
+            .sticker, .membership, .redacted, .unreadable => null,
         };
     }
 
@@ -191,6 +193,7 @@ pub const Item = struct {
         return switch (item.content) {
             .text, .emote, .notice => first_line,
             .image => "sent a picture",
+            .sticker => "sent a sticker",
             .file => "sent a file",
             .video => "sent a video",
             .audio => "sent a sound",
@@ -204,7 +207,7 @@ pub const Item = struct {
     pub fn isText(item: Item) bool {
         return switch (item.content) {
             .text, .emote, .notice => true,
-            .image, .file, .video, .audio, .membership, .redacted, .unreadable => false,
+            .image, .sticker, .file, .video, .audio, .membership, .redacted, .unreadable => false,
         };
     }
 
@@ -212,7 +215,7 @@ pub const Item = struct {
     /// another.
     pub fn hasFile(item: Item) bool {
         return switch (item.content) {
-            .image, .file, .video, .audio => true,
+            .image, .sticker, .file, .video, .audio => true,
             .text, .emote, .notice, .membership, .redacted, .unreadable => false,
         };
     }
@@ -221,7 +224,7 @@ pub const Item = struct {
     /// neighbours and has a menu.
     pub fn isMessage(item: Item) bool {
         return switch (item.content) {
-            .text, .emote, .notice, .image, .file, .video, .audio, .unreadable => true,
+            .text, .emote, .notice, .image, .sticker, .file, .video, .audio, .unreadable => true,
             .membership, .redacted => false,
         };
     }
@@ -251,6 +254,8 @@ pub const Content = union(enum) {
     emote: Text,
     notice: Text,
     image: Image,
+    /// `m.sticker`, a picture that says something on its own.
+    sticker: Sticker,
     /// `m.file`, which the user saves.
     file: media.Attachment,
     /// `m.video`, which plays in the timeline.
@@ -318,6 +323,14 @@ pub const Content = union(enum) {
         /// The file as the server holds it, which the viewer shows whole,
         /// or null for a picture the demo drew, which is whole.
         file: ?media.Attachment = null,
+    };
+
+    pub const Sticker = struct {
+        /// What it shows, in words.
+        body: []const u8,
+        picture: Picture,
+        /// The JSON of the event's `info`, for one that this client sends.
+        info: []const u8 = "{}",
     };
 
     pub const MembershipChange = struct {
@@ -505,7 +518,7 @@ pub fn edit(room: *Room, index: usize, body: []const u8, formatted: ?Formatted) 
         },
         .image => |*image| image.caption = body,
         .file, .video, .audio => |*attachment| attachment.caption = body,
-        .membership, .redacted, .unreadable => return,
+        .sticker, .membership, .redacted, .unreadable => return,
     }
     item.is_edited = true;
     room.touchItem(index);

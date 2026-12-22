@@ -145,6 +145,19 @@ test Counter {
     try std.testing.expectEqual(12, seen);
 }
 
+/// The number of pixels that `name` of `info`, an event's `info`, gives, or
+/// zero when it gives none.
+pub fn lengthOf(info: std.json.Value, name: []const u8) u32 {
+    const object = switch (info) {
+        .object => |object| object,
+        else => return 0,
+    };
+    return switch (object.get(name) orelse .null) {
+        .integer => |length| std.math.cast(u32, length) orelse 0,
+        else => 0,
+    };
+}
+
 /// `width` by `height` made as wide as `max_width` at most, with its
 /// proportions.
 pub fn fitWidth(width: u32, height: u32, max_width: f32) [2]f32 {

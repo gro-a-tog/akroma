@@ -1,7 +1,8 @@
 //! The content of a message that carries a file (`m.image`, `m.file`,
-//! `m.video`, `m.audio`), read into what the model shows, and written from
-//! an upload's answer. A file in an encrypted room is named by `file`, whose
-//! JSON the model keeps whole so that the fetcher can read its key.
+//! `m.video`, `m.audio`) and of an `m.sticker`, read into what the model
+//! shows, and written from an upload's answer. A file in an encrypted room
+//! is named by `file`, whose JSON the model keeps whole so that the fetcher
+//! can read its key.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
@@ -91,6 +92,35 @@ pub fn read(arena: Allocator, msgtype: []const u8, json: []const u8) Allocator.E
     };
 }
 
+/// What the model shows of `json`, the content of an `m.sticker`, with its
+/// strings in `arena`, or null when it is no JSON object. The picture is
+/// the file itself, as the specification asks, never the thumbnail beside
+/// it, and one with no address of its own leaves the words to show.
+pub fn readSticker(arena: Allocator, json: []const u8) Allocator.Error!?Room.Content.Sticker {
+    const Sticker = struct {
+        body: ?[]const u8 = null,
+        url: ?[]const u8 = null,
+        file: ?std.json.Value = null,
+        info: std.json.Value = .null,
+    };
+    const content = std.json.parseFromSliceLeaky(Sticker, arena, json, .{
+        .ignore_unknown_fields = true,
+        .allocate = .alloc_always,
+    }) catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        else => return null,
+    };
+    const body = content.body orelse "";
+    return .{
+        .body = if (body.len != 0) body else "Sticker",
+        .picture = .{
+            .source = try sourceOf(arena, content.url, content.file),
+            .width = media.lengthOf(content.info, "w"),
+            .height = media.lengthOf(content.info, "h"),
+        },
+    };
+}
+
 /// The picture of an image's message that the timeline shows: its
 /// thumbnail, at the thumbnail's size, or the file, at its own.
 pub fn pictureOf(attachment: media.Attachment) Room.Picture {
@@ -128,6 +158,27 @@ test "a picture in the clear names its thumbnail, and a caption beside its name"
     try testing.expectEqualStrings("mxc://example.org/lake-small", image.picture.source.?.url);
     try testing.expectEqual(1600, image.picture.width);
     try testing.expectEqual(123456, image.file.?.size.?);
+}
+
+test "a sticker shows its file and its words, whatever its info is" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const wave = (try readSticker(arena,
+        \\{"body":"a waving cat","url":"mxc://example.org/wave","info":{"w":256,"h":192,"thumbnail_url":"mxc://example.org/small"}}
+    )).?;
+    try testing.expectEqualStrings("a waving cat", wave.body);
+    try testing.expectEqualStrings("mxc://example.org/wave", wave.picture.source.?.url);
+    try testing.expectEqual([2]u32{ 256, 192 }, .{ wave.picture.width, wave.picture.height });
+    for ([_][]const u8{ "{}", "5", "{\"w\":\"256\",\"h\":-1}" }) |info| {
+        const odd = (try readSticker(arena, try arena.print("{{\"body\":\"\",\"info\":{s},\"url\":\"mxc://example.org/odd\"}}", .{info}))).?;
+        try testing.expectEqualStrings("Sticker", odd.body);
+        try testing.expectEqualStrings("mxc://example.org/odd", odd.picture.source.?.url);
+        try testing.expectEqual([2]u32{ 0, 0 }, .{ odd.picture.width, odd.picture.height });
+    }
+    const elsewhere = (try readSticker(arena, "{\"body\":\"a cat\",\"url\":\"https://example.org/cat.png\"}")).?;
+    try testing.expectEqual(null, elsewhere.picture.source);
+    try testing.expectEqual(null, try readSticker(arena, "[]"));
 }
 
 test "an encrypted video keeps the JSON of its file, and a message with no file is no file" {

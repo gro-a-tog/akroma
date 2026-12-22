@@ -303,9 +303,12 @@ fn menu(message: *Message, ui: *Ui, props: Props, item: *const Room.Item, anchor
 /// (`Video.bounds`).
 pub const media_width = 320;
 
+/// The widest and the highest a sticker shows.
+pub const sticker_size = 192;
+
 /// What the message holds: text with its links, formatted as the sender
-/// formatted it, a picture, a video, a sound or another file, or a note
-/// that it was deleted.
+/// formatted it, a picture, a sticker, a video, a sound or another file,
+/// or a note that it was deleted.
 fn content(ui: *Ui, props: Props, item: *const Room.Item) !void {
     const cache = props.model.media;
     switch (item.content) {
@@ -321,6 +324,7 @@ fn content(ui: *Ui, props: Props, item: *const Room.Item) !void {
             try picture(ui, props, item, image);
             if (image.caption) |caption| writeBody(ui, caption, null, false);
         },
+        .sticker => |sticker| try stickerPicture(ui, cache, sticker),
         .file => |attachment| {
             _ = ui.mount(FileCard, .{ .attachment = attachment, .media = cache }, .{ .id = .named("file") });
             if (attachment.caption) |caption| writeBody(ui, caption, null, false);
@@ -428,6 +432,30 @@ fn picture(ui: *Ui, props: Props, item: *const Room.Item, image: Room.Content.Im
     if (ui.wasClicked(frame)) props.state.view(props.room, item.event_id);
 }
 
+/// A sticker at the size its message gives, `sticker_size` at most, with
+/// what it says in a tooltip. The words stand in its place until it came,
+/// and where it cannot show.
+fn stickerPicture(ui: *Ui, cache: ?*media.Cache, sticker: Room.Content.Sticker) !void {
+    const shown = sticker.picture;
+    const most: [2]f32 = @splat(sticker_size);
+    const size = if (shown.width != 0 and shown.height != 0) media.fitWithin(shown.width, shown.height, most) else most;
+    const box: zui.style.Box = .{ .width = .{ .fixed = @max(size[0], 1) }, .height = .{ .fixed = @max(size[1], 1) } };
+    var frame_box = box;
+    frame_box.id = .named("sticker");
+    frame_box.align_main = .center;
+    frame_box.align_cross = .center;
+    // A tooltip's element must take the pointer.
+    frame_box.cursor = .help;
+    frame_box.classes = comptime &.{.named("sticker")};
+    const frame = ui.open(frame_box);
+    defer ui.close(frame);
+    ui.describe(frame, .{ .role = .image, .name = sticker.body });
+    switch (try pictures.image(ui, cache, shown, pictures.sticker, box, .{ .fit = .contain })) {
+        .shown => look.tip(ui, frame, sticker.body),
+        .loading, .failed => look.text(ui, sticker.body, comptime &.{ .named("type-tertiary"), .named("placeholder") }, .{ .wrap = .words, .overflow = .ellipsis, .max_lines = 4 }),
+    }
+}
+
 /// Writes `body` as one paragraph, its links underlined and opened with a
 /// click, in the forms of `language`, and large when it is a few emoji.
 fn writeBody(ui: *Ui, body: []const u8, language: ?[]const u8, is_emote: bool) void {
@@ -502,7 +530,7 @@ fn quote(ui: *Ui, r: *const Room, event_id: []const u8) void {
     var buffer: [512]u8 = undefined;
     const body = switch (quoted.content) {
         .redacted => "This message was deleted.",
-        else => quoted.plainText(&buffer) orelse "",
+        else => quoted.plainText(&buffer) orelse quoted.summary(&buffer),
     };
     look.text(ui, body, look.classes.secondary, .{ .overflow = .ellipsis, .max_lines = 2, .wrap = .words, .width = .fill });
 }

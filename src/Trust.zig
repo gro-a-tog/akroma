@@ -44,7 +44,7 @@ unbacked_keys: usize = 0,
 /// Moves with every change of trust.
 revision: u64 = 0,
 
-/// What `Security` says of the account and this device.
+/// Where the account and this device stand.
 pub const Security = struct {
     /// The account has cross-signing keys on the server.
     has_identity: bool = false,

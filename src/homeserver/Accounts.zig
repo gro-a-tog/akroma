@@ -6,9 +6,7 @@
 //!
 //! The pickle key lives in the desktop's Secret Service under `attributes`,
 //! or, on a desktop with none, in the file `pickle-key` of the account's
-//! directory. The directory stays open with its path, as
-//! `std.Build.Cache.Directory` keeps one, since matrix-sdk opens its store
-//! by path.
+//! directory.
 
 const Accounts = @This();
 

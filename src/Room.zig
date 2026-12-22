@@ -64,7 +64,6 @@ is_paginating: bool = false,
 latest_ts: i64 = 0,
 /// Moves with every change of the room.
 revision: u64 = 0,
-/// The serial the next message takes.
 next_serial: u64 = 0,
 
 pub const Membership = enum(u8) { join, invite, leave };

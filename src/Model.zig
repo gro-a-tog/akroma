@@ -97,7 +97,6 @@ pub const Upload = struct {
     size: u64 = 0,
 };
 
-/// The state of the form that signs in.
 pub const SignIn = struct {
     is_pending: bool = false,
     /// Whether the source opens the account that was signed in when the
@@ -524,7 +523,6 @@ pub fn takeCreated(model: *Model) ?Room.Key {
     return model.created;
 }
 
-/// Asks to sign out.
 pub fn signOut(model: *Model) Allocator.Error!void {
     try model.queue(.sign_out);
 }

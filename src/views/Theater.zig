@@ -1,17 +1,11 @@
 //! The theater: a video over the whole window, with the window in
-//! fullscreen, as the fullscreen part of its message's controls asks. The
-//! picture keeps its proportions on black, and the controls float over its
-//! foot, with the same part at their end, which leaves. F and Escape leave
-//! too, and so does a compositor that takes the window out of fullscreen.
+//! fullscreen. The picture keeps its proportions on black, under the
+//! player's controls. Their fullscreen part, F and Escape leave, and so
+//! does a compositor that takes the window out of fullscreen.
 //!
-//! It shows the player that the message's view handed to the state
-//! (`State.watch`), so the video plays on where it was, and the view takes
-//! it back once the theater closed. The theater owns nothing.
-//!
-//! It is a modal dialog as large as the window (`Ui.openModal`), as the
-//! viewer of pictures is, so that nothing under it takes the pointer or the
-//! keys while it shows. The player takes the focus as it opens, and its
-//! keys with it: Space plays and pauses, and the arrows seek.
+//! It shows the player that the message's view handed to the state, and
+//! owns nothing. It is a modal dialog as large as the window, so that
+//! nothing under it takes the pointer or the keys.
 
 const Theater = @This();
 

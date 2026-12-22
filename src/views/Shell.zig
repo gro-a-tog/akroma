@@ -2,17 +2,10 @@
 //! then the room list, the room shown and its members, side by side in a
 //! wide window and one at a time in a narrow one.
 //!
-//! The sheet decides what a narrow window shows, by the classes of the
-//! root (`has-room`, `no-room`, `has-members`) and a media query of the
-//! window's width, so that a resize runs no body. The root takes the
-//! actions that concern the whole window, from a key or from a view that
-//! dispatches them, since every action passes it: moving between rooms,
-//! the members, going back, and the question before leaving a room. Over
-//! it all, in modal dialogs that keep the rooms and the timeline as they
-//! were under them, the viewer shows a picture whole, the theater a video
-//! in fullscreen, a dialog a pasted picture before it goes, the security
-//! page the account's keys, and the trust dialog a step that needs the
-//! user.
+//! The sheet decides what a narrow window shows, by the root's classes and a
+//! media query of the window's width, so that a resize runs no body. The
+//! root takes the actions that concern the whole window, since every action
+//! passes it, and mounts the modal dialogs over it all.
 
 const Shell = @This();
 
@@ -86,9 +79,8 @@ pub fn render(shell: *Shell, ui: *Ui, props: Props) !void {
 
 /// The modal dialogs over the shell, each mounted in a slot out of flow,
 /// since a dialog stands in the top layer against the window. One declared
-/// later opens over one before it, so a step of trust opens over the
-/// security page and closes back to it. A slot takes no room: a modal and
-/// its backdrop measure against the window, whichever view declares them.
+/// later opens over one before it, so that a step of trust opens over the
+/// security page and closes back to it.
 fn dialogs(ui: *Ui, model: *Model, state: *State) !void {
     const slot: zui.style.Box = .{ .position = .absolute };
     if (state.viewing) |viewing| {
@@ -227,9 +219,7 @@ fn takeActions(shell: *Shell, ui: *Ui, model: *Model, state: *State) !void {
 }
 
 /// A window of the shell on zui's testing harness, with the demo source
-/// answering on the harness's clock, as `main.zig` lets it answer on the
-/// wall clock. Modelled on the harness test of zui's examples/todo.zig.
-/// The tests of the trust page take it too.
+/// answering on the harness's clock. The tests of the trust page use it too.
 pub const Proof = struct {
     harness: zui.testing.Harness,
     model: Model,
@@ -265,9 +255,9 @@ pub const Proof = struct {
         proof.model.deinit();
     }
 
-    /// Lets `ms` pass: the source takes what the views asked, the
-    /// window's timers run, the source answers what came due, and the
-    /// window draws what changed, as a turn of the loop in `main.zig` does.
+    /// Lets `ms` pass: the source takes what the views asked, the window's
+    /// timers run, the source answers what came due, and the window draws
+    /// what changed.
     pub fn wait(proof: *Proof, ms: i64) !void {
         const seen = proof.model.revision;
         try proof.source.serve(&proof.model, proof.now_ms);
@@ -511,7 +501,7 @@ test "a room left after a scroll that needs no other rows stands where that scro
 
     // A page of older messages comes in front while the room shows, and
     // then a scroll moves the list within the rows its last render
-    // declared, which runs no body (zui-gaps 25).
+    // declared, which runs no body.
     var turns: u32 = 0;
     while (zig.front == 0) : (turns += 1) {
         try std.testing.expect(turns < 200);
@@ -527,11 +517,9 @@ test "a room left after a scroll that needs no other rows stands where that scro
     try std.testing.expectEqual(left.top, try proof.messageTop(left.serial));
 }
 
-/// Answers the paste that the window last asked for, as a platform whose
-/// clipboard holds `offered` answers it: with the kind of what the paste
-/// accepts that its order takes, by `zui.desktop.bestContent`, or with
-/// empty text where it takes none, as `pasteFromClipboard` of zui's
-/// src/field.zig answers one.
+/// Answers the paste that the window last asked for as a platform whose
+/// clipboard holds `offered` would: with the kind the paste accepts first,
+/// by `zui.desktop.bestContent`, or with empty text where it takes none.
 fn pasteFromClipboard(w: *zui.testing.Harness.Driver, offered: zui.desktop.Contents, picture: []const u8, words: []const u8) !void {
     const asked = &w.window.core.text_input;
     const content = zui.desktop.bestContent(asked.accepted.get(.clipboard), offered, asked.orders.get(.clipboard)) orelse
@@ -861,8 +849,7 @@ test "a dialog that an offer opens gives the focus back to the offer when it clo
 const scrim: zui.geometry.Color = .{ .r = 36, .g = 49, .b = 64, .a = 77 };
 
 /// Whether the last frame drew the scrim over the whole window, as a
-/// dialog's `::backdrop` draws it, as `countQuads` of zui's src/modal.zig
-/// finds a backdrop.
+/// dialog's `::backdrop` draws it.
 fn isDimmed(w: *const zui.testing.Harness.Driver) !bool {
     const records = try w.records(std.testing.allocator);
     defer std.testing.allocator.free(records);

@@ -1,13 +1,10 @@
 //! What the views keep between frames that is not the model's: the forms'
-//! text, the room shown, the filter of the room list, the draft and what
-//! it replies to or edits, whether the members show, and a video that
-//! plays over the whole window.
+//! text, the room shown, the filter of the room list, the draft and what it
+//! replies to or edits, whether the members show, and a video that plays
+//! over the whole window.
 //!
-//! The program owns it beside the model and hands both to the root view,
-//! as zui's `examples/composer.zig` hands its `Room`, which holds a draft
-//! and its `zui.edit.Field`. A view changes it in an event pass through
-//! the calls below, each of which moves `revision`, so that the views that
-//! read it run again.
+//! The program owns it beside the model. A view changes it in an event pass
+//! through the calls below, each of which moves `revision`.
 
 const State = @This();
 
@@ -33,7 +30,6 @@ shown: ?Room.Key = null,
 is_members_shown: bool = false,
 /// Whether the list of keys shows.
 is_keys_shown: bool = false,
-/// Whether the account's security page shows.
 is_security_shown: bool = false,
 /// The sign-in form.
 homeserver: Text = .{},
@@ -101,8 +97,7 @@ pub const Focus = enum { none, filter, composer };
 
 /// A picture pasted into the composer of `room`, whose bytes the state
 /// owns. Once the person chose to send it, the program takes it with
-/// `takeConfirmedPaste`, writes it to a file, and sends that file as it
-/// sends one the chooser gave, since a body has no `Io`.
+/// `takeConfirmedPaste` and sends it from a file, since a body has no `Io`.
 pub const Pasted = struct {
     room: Room.Key,
     /// Which format the bytes are in, one of `zui.desktop.pictures`.
@@ -206,7 +201,6 @@ pub fn view(state: *State, r: *const Room, event_id: []const u8) void {
     state.touch();
 }
 
-/// Closes the viewer.
 pub fn closeViewer(state: *State) void {
     state.viewing = null;
     state.touch();

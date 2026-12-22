@@ -1,17 +1,11 @@
 //! The trust dialog, a modal over the window while trust needs the user:
 //! the steps of setting the account's security up and of recovering it on
-//! a new device, and the verification by emoji that the user opened. The
-//! rooms and the timeline stay under it as they were, as zui's
-//! `Ui.openModal` keeps the views under a dialog.
+//! a new device, and the verification by emoji that the user opened.
 //!
-//! Escape and a press outside the card close it as the step's way out
-//! does: "Not now" or "Cancel", and for a verification its cancel. The
-//! step that makes the keys has no way out, and neither has the recovery
-//! key, which shows only once and must be saved.
-//!
-//! The recovery key shows here and nowhere else, once, in a well of code
-//! type. The field of a secret lets go of what it holds as soon as the
-//! model took its copy, which the model zeroes once the source answered.
+//! Escape and a press outside the card take the step's way out. The step
+//! that makes the keys has none, and neither has the recovery key, which
+//! shows only once and must be saved. The field of a secret lets go of what
+//! it holds as soon as the model took its copy.
 
 const TrustPage = @This();
 
@@ -63,8 +57,8 @@ pub fn render(page_view: *TrustPage, ui: *Ui, props: Props) !void {
     if (flow) |f| return verification.render(ui, model, f, is_cancelled);
     if (trust.step != .recovery_key) page_view.is_copied = false;
     // The focus moves only in an event pass, which declares the step the
-    // pass began with, so a step's field takes it the frame after the
-    // step shows, as the composer takes it (`Composer.zig`).
+    // pass began with, so a step's field takes it the frame after the step
+    // shows.
     if (ui.mode == .render and page_view.shown_step != trust.step) {
         page_view.shown_step = trust.step;
         if (trust.step == .password or trust.step == .recovery) ui.runNextFrame(focus_secret);

@@ -5,9 +5,8 @@
 //!
 //! A block that holds both runs and blocks shows each stretch of runs as a
 //! paragraph of its own, as CSS wraps such runs in an anonymous block box
-//! (css-display-3 §2.5). A web address in a text is a link, as it is in a
-//! message with no formatting. The walk recurses once for each level the
-//! tree nests, which `Formatted.max_depth` bounds.
+//! (css-display-3 §2.5). The walk recurses once for each level the tree
+//! nests, which `Formatted.max_depth` bounds.
 
 const std = @import("std");
 const zui = @import("zui");

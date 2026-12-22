@@ -1,13 +1,12 @@
 //! A time zone: the changes of offset from UTC that a place's clocks have
-//! made, as a TZif file lists them (RFC 8536, which `std.Tz` reads), and
-//! the rule of the file's footer, a POSIX TZ string, which holds after the
-//! last change. std reads the footer and does not apply it, so a "slim"
-//! file, whose changes for New York end in 2007, would leave every later
-//! time at the offset of that last change; `Rule` applies it.
+//! made, as a TZif file lists them (RFC 8536), and the POSIX TZ rule of the
+//! file's footer, which holds after the last change. `std.Tz` reads the
+//! footer but does not apply it, so a "slim" file would leave every time
+//! after its last change at that change's offset; `Rule` applies it.
 //!
-//! `load` finds the zone of the environment as the C library does: `TZ`
-//! names a file, a zone under the zoneinfo directory, or a rule of its own,
-//! and without it the zone is `/etc/localtime`.
+//! `load` finds the zone as the C library does: `TZ` names a file, a zone
+//! under the zoneinfo directory or a rule, and without it the zone is
+//! `/etc/localtime`.
 
 const Zone = @This();
 

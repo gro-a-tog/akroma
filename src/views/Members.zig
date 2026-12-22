@@ -107,8 +107,7 @@ pub fn render(members: *Members, ui: *Ui, props: Props) !void {
 }
 
 /// A mark of how far the account trusts a member, which names itself in a
-/// tooltip. Its shape of help makes it take the pointer, which a tooltip's
-/// element must (`Ui.tooltip`).
+/// tooltip. A tooltip's element must take the help cursor.
 fn mark(ui: *Ui, icon: zui.icon.Icon, name: []const u8, classes: []const zui.Tape.Class) void {
     const node = ui.open(.{ .cursor = .help, .classes = classes });
     defer ui.close(node);

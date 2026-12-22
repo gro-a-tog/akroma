@@ -1,10 +1,6 @@
-//! What several views draw the same way: avatars, the looks of the text
-//! fields, the language a text is shaped in, and tool buttons.
-//!
-//! Colors, materials and type come from the sheet, `src/app.css` over the
-//! Meniscus sheets, by class. Zig sets only what a sheet cannot reach: the
-//! text color and the size of a field's own text, which zui takes from its
-//! `field.Look` (`.audit/probes/app-frontend/zui-gaps.md`).
+//! What several views draw the same way: avatars, the language a text is
+//! shaped in, tool buttons and text. Colors, materials and type come from
+//! the sheet, by class.
 
 const std = @import("std");
 const zui = @import("zui");
@@ -95,11 +91,10 @@ pub fn spacingOf(language: ?[]const u8) ?*const zui.style.TextSpacing {
 const languages = [_][]const u8{ "ja", "zh-Hans", "zh-Hant", "ko" };
 
 /// A tool: a button with no face until the pointer is on it, holding an
-/// icon, its name, or both, as `shows` says. A tool reads its name to a
-/// screen reader, and one that shows only its icon tells it in a tooltip.
-/// Its key context, `button`, has Enter press it inside a message too,
-/// whose own Enter opens its menu (`keys.keymap`). Returns its node, which
-/// the caller asks `wasClicked`.
+/// icon, its name, or both, as `shows` says. One that shows only its icon
+/// tells its name in a tooltip. Its key context, `button`, has Enter press
+/// it inside a message too, whose own Enter opens its menu. Returns its
+/// node, which the caller asks `wasClicked`.
 pub fn tool(ui: *Ui, id: zui.Tape.Id, icon: ?zui.icon.Icon, name: []const u8, shows: Shows, box_classes: []const Class) Ui.Node {
     const node = ui.open(.{ .id = id, .clickable = true, .focusable = true, .key_context = button_context, .classes = box_classes });
     defer ui.close(node);

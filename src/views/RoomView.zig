@@ -1,12 +1,9 @@
 //! The room shown: a header with its avatar, name, topic, member count and
 //! a mark when it is encrypted, the timeline, who is typing, and the
-//! composer. Its menu holds the members, inviting someone, which asks for
-//! the user in a form that hangs from the menu's tool, and leaving the
-//! room, which asks first: the root takes `keys.actions.leave_room` and
-//! asks with `Ui.chooseAnswer`.
+//! composer. Its menu shows the members, invites someone, and leaves the
+//! room.
 //!
-//! While the room shows and has unread messages, a timer reads it: the
-//! counts go and the read receipt is sent.
+//! While the room shows and has unread messages, a timer marks it read.
 
 const RoomView = @This();
 
@@ -24,7 +21,6 @@ const Composer = @import("Composer.zig");
 const RoomList = @import("RoomList.zig");
 const popover_form = @import("popover_form.zig");
 
-/// Whether the room's menu is open.
 is_menu_open: bool = false,
 /// Whether the form that invites someone is open, and whether it asked
 /// the source, so that it closes once the invite went out.

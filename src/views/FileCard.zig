@@ -2,9 +2,8 @@
 //! that saves it where the user chooses through the desktop's file chooser,
 //! with how far the saving went, and a way to try again when it failed.
 //!
-//! The path the user chose stays in the view, in a buffer of its own, so
-//! that the body asks the media cache how the saving goes. The cache
-//! writes the file and wakes this body each tenth of the way.
+//! The view keeps the chosen path, so that its body can ask the media cache
+//! how the saving goes.
 
 const FileCard = @This();
 

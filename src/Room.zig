@@ -58,6 +58,10 @@ items: std.ArrayList(Item) = .empty,
 /// came, by paging back. A timeline that shows the room compares it with
 /// the count it last showed to keep its place.
 front: u32 = 0,
+/// How many messages the user sent from here since the room came. A
+/// timeline that shows the room compares it with the count it last showed
+/// to bring each of them into view.
+sent: u32 = 0,
 /// Whether the server holds messages before the first one here.
 has_more: bool = true,
 /// Whether a page of older messages is on its way.
@@ -427,6 +431,7 @@ pub fn append(room: *Room, arena: Allocator, item: Item) Allocator.Error!usize {
     added.serial = room.next_serial;
     room.next_serial += 1;
     try room.items.append(arena, added);
+    if (added.send_state == .sending) room.sent +%= 1;
     room.latest_ts = @max(room.latest_ts, item.ts);
     room.touch();
     return room.items.items.len - 1;

@@ -1,6 +1,7 @@
 //! The timeline of the room shown, in zui's `measuredList`, which declares
 //! only the rows that show. It opens at the newest message, follows new
-//! ones at the end, and stands where it was left when its room shows again.
+//! ones at the end, goes there when the user sends one, and stands where it
+//! was left when its room shows again.
 //! Near its top it asks for older messages, which come in front through
 //! `replaceRows`; zui takes that only in an event pass.
 
@@ -16,9 +17,10 @@ const time = @import("time.zig");
 const Message = @import("Message.zig");
 
 /// The room's `front` when the list was last told of the rows in front,
-/// and whether the view has rendered yet, before which it takes the
-/// room's own.
+/// its `sent` when the list last went to its end for one, and whether the
+/// view has rendered yet, before which it takes the room's own.
 told_front: u32 = 0,
+told_sent: u32 = 0,
 has_rendered: bool = false,
 
 pub const Props = struct {
@@ -50,6 +52,7 @@ pub fn render(timeline: *Timeline, ui: *Ui, props: Props) !void {
     const is_first = !timeline.has_rendered;
     if (is_first) {
         timeline.told_front = r.front;
+        timeline.told_sent = r.sent;
         timeline.has_rendered = true;
     }
     const items = r.items.items;
@@ -73,6 +76,11 @@ pub fn render(timeline: *Timeline, ui: *Ui, props: Props) !void {
             ui.replaceRows(list, 0, 0, added);
             timeline.told_front = r.front;
         }
+    }
+    if (r.sent != timeline.told_sent) {
+        timeline.told_sent = r.sent;
+        // `scrollToRow` would leave the padding below the last row hidden.
+        ui.scrollTo(list.node, .{ .y = std.math.floatMax(f32) });
     }
     for (list.first..list.end) |row| {
         const index = row + added;

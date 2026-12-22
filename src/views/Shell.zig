@@ -484,6 +484,47 @@ test "a room shown again stands where it was left, and at its end with what came
     try proof.expectNewestShown(ines);
 }
 
+test "a message the user sends brings the timeline to its end, which another member's does not" {
+    var proof: Proof = undefined;
+    try proof.init(std.testing.allocator);
+    defer proof.deinit();
+    try proof.source.signInNow(&proof.model, proof.now_ms);
+    const zig = proof.model.roomById("!zig:example.org").?;
+    proof.state.show(zig);
+    try proof.open();
+    const w = proof.driver;
+    const far: zui.geometry.Point = .{ .x = 0, .y = -1500 };
+
+    try w.scroll(.{ .id = .named("messages") }, far);
+    try proof.wait(500);
+    try w.typeText("One more thing");
+    const before = try proof.topShown(zig);
+    try w.key("enter");
+    try proof.wait(16);
+    try proof.expectNewestShown(zig);
+
+    // The end holds on to what comes next.
+    try proof.wait(Proof.Source.delays.echo);
+    try proof.wait(Proof.Source.delays.answer);
+    try proof.expectNewestShown(zig);
+
+    // A user who reads the history stays there when others write.
+    try w.scroll(.{ .id = .named("messages") }, far);
+    try proof.wait(500);
+    const reading = try proof.topShown(zig);
+    try std.testing.expect(before.serial <= reading.serial);
+    _ = try zig.append(proof.model.arena(), .{ .serial = 0, .event_id = "$other", .sender = "@ines:example.org", .ts = zig.latest_ts + 1, .content = .{ .text = .{ .body = "Meanwhile" } } });
+    w.window.invalidate();
+    try proof.wait(16);
+    try std.testing.expectEqual(reading.top, try proof.messageTop(reading.serial));
+
+    const cat = proof.model.packs[0].images[0];
+    try proof.state.sendSticker(&proof.model, zig, cat);
+    w.window.invalidate();
+    try proof.wait(16);
+    try proof.expectNewestShown(zig);
+}
+
 test "a room left after a scroll that needs no other rows stands where that scroll left it" {
     var proof: Proof = undefined;
     try proof.init(std.testing.allocator);

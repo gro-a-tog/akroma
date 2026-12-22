@@ -50,6 +50,16 @@ kind of thing, and name that file when you explain a choice.
 - Pass context: no global client, no global `io`, no global window.
 - No runtime interface (a `VTable`) without the owner's approval.
 
+## Comments
+
+Comments follow std's. A doc comment states the contract in one to three
+lines: what the declaration does or returns, who owns memory, what its
+errors mean. An inline comment says why when the code cannot: a
+specification section, a constraint of a platform or library, an
+invariant. History, dates, incidents and the paths of notes outside the
+code belong in commit messages, since a reader of the code cannot use
+them.
+
 ## Libraries
 
 Libraries come from the owner's forge, `https://github.com/gro-a-tog`,

@@ -40,7 +40,6 @@ pub fn render(page_view: *TrustPage, ui: *Ui, props: Props) !void {
     const dialog = ui.openModal(.{
         .id = .named("card"),
         .width = .{ .fixed = 540 },
-        .padding = .all(28),
         .gap = 14,
         .classes = comptime &.{.named("trust-card")},
     }, .{
@@ -257,7 +256,7 @@ pub fn failure(ui: *Ui, trust: *const Trust) void {
 /// Opens the row of a step's buttons, at the card's end, which the caller
 /// closes.
 pub fn actions(ui: *Ui) Ui.Node {
-    return ui.open(.{ .direction = .row, .width = .fill, .align_main = .end, .align_cross = .center, .gap = 8, .padding = .{ .top = 6 } });
+    return ui.open(.{ .direction = .row, .width = .{ .percent = 1 }, .wrap = .wrap, .align_main = .end, .align_cross = .center, .gap = 8, .line_gap = 8, .padding = .{ .top = 6 } });
 }
 
 pub const Kind = enum {
@@ -481,6 +480,56 @@ const emoji: [7]Trust.Emoji = .{
     .{ .symbol = "📕", .description = "Book" },
     .{ .symbol = "☂️", .description = "Umbrella" },
 };
+
+test "the smallest window holds every page of trust and the security page" {
+    var proof: Shell.Proof = undefined;
+    try proof.init(testing.allocator);
+    defer proof.deinit();
+    try proof.source.signInNow(&proof.model, proof.now_ms);
+    const trust = &proof.model.trust;
+    try proof.openSized(Shell.min_size);
+
+    const words = "EsTj 3yST y93F SLpB jJsz eAXc 2XzA ygD3 w69H fGaN TKBj jXEd";
+    const key = try testing.allocator.create(Trust.RecoveryKey);
+    key.* = .{};
+    @memcpy(key.buffer[0..words.len], words);
+    key.len = words.len;
+    trust.showRecoveryKey(key);
+    try redraw(&proof);
+    try proof.driver.expectText("Save your recovery key");
+    try proof.expectCardFits();
+    try proof.driver.click(.{ .id = .named("saved") });
+    try testing.expectEqual(null, trust.recovery_key);
+
+    trust.setSecurity(.{ .has_identity = true, .is_verified = true, .holds_keys = true }, &.{
+        .{ .id = "THISDEVICE", .trust = .verified, .is_this = true },
+        .{ .id = "OTHERDEVICE", .trust = .unverified },
+    });
+    for ([_]Trust.Step{ .setting_up, .password, .unverified, .recovery }) |step| {
+        trust.setStep(step, if (step == .setting_up) null else .refused);
+        try redraw(&proof);
+        try proof.expectCardFits();
+    }
+    try trust.finishSignOutCheck(12);
+    try redraw(&proof);
+    try proof.driver.expectText("Keep your keys before you sign out");
+    try proof.expectCardFits();
+    trust.setStep(.none, null);
+
+    proof.state.showSecurity(true);
+    try redraw(&proof);
+    try proof.driver.expectText("OTHERDEVICE");
+    try proof.expectCardFits();
+    proof.state.showSecurity(false);
+
+    var flow: Trust.Flow = .{ .id = "tx", .other_user = "@ines:example.org", .is_ours = true, .state = .requested, .emoji = emoji };
+    for ([_]Trust.Flow.State{ .requested, .comparing, .confirmed, .done, .cancelled }) |flow_state| {
+        flow.state = flow_state;
+        try trust.setFlows(&.{flow}, "tx");
+        try redraw(&proof);
+        try proof.expectCardFits();
+    }
+}
 
 test "a request from another side shows a banner, and its page compares emoji" {
     var proof: Shell.Proof = undefined;

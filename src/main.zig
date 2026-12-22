@@ -197,7 +197,7 @@ pub fn main(init: std.process.Init) !void {
     const window = try app.openWindow(Shell, .{ .model = &model, .state = &state }, .{
         .title = "Matrix",
         .size = .{ .w = 1120, .h = 740 },
-        .min_size = .{ .w = 360, .h = 480 },
+        .min_size = Shell.min_size,
         .keymap = &keys.keymap,
     });
     try window.content.setSheet(sheet.source, null);

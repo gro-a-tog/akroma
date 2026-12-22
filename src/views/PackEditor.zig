@@ -100,6 +100,10 @@ pub fn init(gpa: Allocator, pack: *const Pack, serial: *u32) Allocator.Error!Pac
         serial.* +%= 1;
         try entry.shortcode.set(gpa, image.shortcode);
         if (image.body) |body| try entry.body.set(gpa, body);
+        // With the caret at its start, a field too narrow for its text
+        // shows how the text begins.
+        entry.shortcode.field = .{};
+        entry.body.field = .{};
     }
     return editor;
 }

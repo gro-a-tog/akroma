@@ -23,7 +23,6 @@ pub fn render(_: *@This(), ui: *Ui, props: Props) !void {
     const card = ui.open(.{
         .id = .named("card"),
         .width = .{ .fixed = 380 },
-        .padding = .all(28),
         .gap = 14,
         .classes = comptime &.{ .named("sign-in"), .named("glass") },
     });

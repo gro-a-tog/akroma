@@ -110,7 +110,6 @@ pub fn render(page: *PackPage, ui: *Ui, props: Props) !void {
     const dialog = ui.openModal(.{
         .id = .named("card"),
         .width = .{ .fixed = 600 },
-        .padding = .all(28),
         .gap = 12,
         .classes = comptime &.{.named("pack-card")},
     }, .{ .name = "Stickers and emoticons" });
@@ -263,7 +262,9 @@ fn toggle(ui: *Ui, id: zui.Tape.Id, name: []const u8, width: zui.style.Sizing, i
         .classes = if (is_on) comptime &.{ .named("switch"), .named("on") } else comptime &.{.named("switch")},
     });
     defer ui.close(node);
+    const words = ui.open(.{ .classes = comptime &.{.named("switch-name")} });
     ui.write(name, .{});
+    ui.close(words);
     const track = ui.open(.{ .width = .{ .fixed = 34 }, .height = .{ .fixed = 20 }, .padding = .all(2), .classes = comptime &.{.named("switch-track")} });
     ui.close(ui.open(.{ .width = .{ .fixed = 16 }, .height = .{ .fixed = 16 }, .classes = comptime &.{.named("switch-knob")} }));
     ui.close(track);
@@ -455,7 +456,7 @@ fn showEntries(ui: *Ui, props: Props, editor: *PackEditor) !bool {
         const frame = ui.open(.{ .id = .named("frame"), .classes = if (is_refused) comptime &.{ .named("pack-picture"), .named("refused") } else comptime &.{.named("pack-picture")} });
         try thumbnail(ui, props, entry.picture, 40);
         ui.close(frame);
-        const shortcode_slot = ui.open(.{ .width = .{ .fixed = 190 } });
+        const shortcode_slot = ui.open(.{ .width = .{ .fixed = 190 }, .classes = comptime &.{.named("pack-shortcode")} });
         const shortcode = ui.textField(.named("shortcode"), &entry.shortcode.field, .{
             .text = &entry.shortcode.bytes,
             .gpa = editor.gpa,

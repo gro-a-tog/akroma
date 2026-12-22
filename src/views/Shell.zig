@@ -31,6 +31,9 @@ leaving: ?Room.Key = null,
 
 pub const Props = struct { model: *Model, state: *State };
 
+/// The least size of the window, which every dialog fits.
+pub const min_size: zui.geometry.Size = .{ .w = 360, .h = 480 };
+
 pub fn render(shell: *Shell, ui: *Ui, props: Props) !void {
     const model = props.model;
     const state = props.state;
@@ -254,7 +257,11 @@ pub const Proof = struct {
     }
 
     pub fn open(proof: *Proof) !void {
-        proof.driver = try proof.harness.openWindow(Shell, .{ .model = &proof.model, .state = &proof.state }, .{ .size = .{ .w = 1120, .h = 740 } });
+        try proof.openSized(.{ .w = 1120, .h = 740 });
+    }
+
+    pub fn openSized(proof: *Proof, size: zui.geometry.Size) !void {
+        proof.driver = try proof.harness.openWindow(Shell, .{ .model = &proof.model, .state = &proof.state }, .{ .size = size });
         try proof.driver.window.setSheet(@import("../sheet.zig").source, null);
         try proof.driver.settle();
     }
@@ -277,6 +284,22 @@ pub const Proof = struct {
         try proof.source.serve(&proof.model, proof.now_ms);
         if (proof.model.revision != seen) proof.driver.window.invalidate();
         try proof.driver.settle();
+    }
+
+    /// Scrolls the card that shows as far as it goes, and fails unless it
+    /// stands inside the window and nothing in it runs past its sides.
+    pub fn expectCardFits(proof: *Proof) !void {
+        const w = proof.driver;
+        const window = w.window.core.scene.viewport;
+        const card = (try w.find(.{ .id = .named("card") })).rect;
+        try std.testing.expect(card.x >= 16 and card.x + card.w <= window.w - 16);
+        try std.testing.expect(card.y >= 16 and card.y + card.h <= window.h - 16);
+        // Its padding is under the pointer, so that no list in it scrolls.
+        try w.act(&.{.{ .scroll = .{
+            .position = .{ .x = card.x + 6, .y = card.y + card.h / 2 },
+            .delta = .{ .x = 1000, .y = 1000 },
+        } }});
+        try std.testing.expectEqual(0, (try w.scrollOffset(.{ .id = .named("card") })).x);
     }
 
     /// Fails unless the newest message of `r`, the room shown, stands whole
@@ -673,6 +696,29 @@ test "the list of packs shows the one just made, however far down it was" {
     try std.testing.expect((try w.scrollOffset(list)).y > 300);
 }
 
+test "the smallest window holds the sign-in card, the packs and their editor" {
+    var proof: Proof = undefined;
+    try proof.init(std.testing.allocator);
+    defer proof.deinit();
+    try proof.openSized(min_size);
+    const w = proof.driver;
+    try proof.expectCardFits();
+
+    try proof.source.signInNow(&proof.model, proof.now_ms);
+    proof.state.show(proof.model.roomById("!random:example.org").?);
+    w.window.invalidate();
+    try proof.wait(16);
+    try w.click(.{ .id = .named("room-menu") });
+    try w.click(.{ .id = .named("packs"), .in = .named("menu") });
+    try proof.expectCardFits();
+    try w.click(.{ .id = .named("edit"), .in = .index(2) });
+    try proof.wait(16);
+    try w.expectText("Edit the pack");
+    try proof.expectCardFits();
+    try w.click(.{ .id = .named("cancel"), .in = .named("card") });
+    try w.expectNoText("Edit the pack");
+}
+
 test "a pack is made in a room, changed, used in every room, and deleted" {
     var proof: Proof = undefined;
     try proof.init(std.testing.allocator);
@@ -805,6 +851,7 @@ test "a picture pasted into the composer asks before it goes, and Ctrl+Shift+V p
     try std.testing.expectEqualSlices(u8, png, proof.state.pasted.?.bytes);
     try w.expectText("Send a picture");
     try w.expectText("To Ines Duarte");
+    try proof.expectCardFits();
     try w.key("escape");
     try std.testing.expectEqual(null, proof.state.pasted);
 

@@ -31,7 +31,6 @@ pub fn render(_: *@This(), ui: *Ui, props: Props) !void {
     const dialog = ui.openModal(.{
         .id = .named("card"),
         .width = .{ .fixed = 540 },
-        .padding = .all(28),
         .gap = 16,
         .classes = comptime &.{.named("trust-card")},
     }, .{ .name = "Security" });

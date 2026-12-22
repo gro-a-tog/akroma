@@ -121,7 +121,7 @@ fn heading(ui: *Ui, icon: zui.icon.Icon, title: []const u8, tone: Tone) void {
 
 /// The seven emoji, each over its name, in a row of tiles.
 fn emojiTiles(ui: *Ui, shown: *const [7]Trust.Emoji) void {
-    const row = ui.open(.{ .id = .named("emoji"), .direction = .row, .width = .fill, .gap = 6, .padding = .symmetric(0, 6) });
+    const row = ui.open(.{ .id = .named("emoji"), .direction = .row, .width = .{ .percent = 1 }, .gap = 6, .line_gap = 6, .padding = .symmetric(0, 6), .classes = comptime &.{.named("emoji-tiles")} });
     defer ui.close(row);
     ui.describe(row, .{ .role = .list, .name = "Emoji to compare" });
     for (shown, 0..) |e, i| {

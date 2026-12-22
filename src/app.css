@@ -62,6 +62,10 @@
 
 /* The sign-in card. */
 .sign-in {
+  padding: 28px;
+  max-width: 100%;
+  max-height: 100%;
+  overflow-y: auto;
   border-radius: var(--radius-container);
   box-shadow: var(--glass-shadow);
 }
@@ -719,6 +723,17 @@ dialog::backdrop {
   outline-offset: 3px;
 }
 
+/* A card stands clear of the window's edges and scrolls what does not fit,
+   as the user agent's sheet has a modal dialog (HTML §15.3.4). */
+.trust-card,
+.paste-card,
+.pack-card {
+  padding: 28px;
+  max-width: calc(100% - 32px);
+  max-height: calc(100% - 32px);
+  overflow-y: auto;
+}
+
 /* Trust: the card of the trust and security dialogs, the marks of how far
    someone is trusted, the emoji of a verification, and the banner of a
    request. The card is paper over the scrim, as Meniscus draws a dialog
@@ -940,4 +955,33 @@ dialog::backdrop {
 
 .switch.on .switch-knob {
   transform: translateX(14px);
+}
+
+/* A narrow window has no room for the wide padding of a card. The emoji of
+   a verification take two rows there, a picture's two fields share its
+   row, and a pack's switch drops its words, which the line above the list
+   says. */
+@media (width < 560px) {
+  .sign-in,
+  .trust-card,
+  .paste-card,
+  .pack-card {
+    padding: 18px;
+  }
+
+  .emoji-tiles {
+    flex-wrap: wrap;
+  }
+
+  .emoji-tile {
+    flex: 1 1 calc(25% - 5px);
+  }
+
+  .pack-shortcode {
+    flex: 1 1 0;
+  }
+
+  .pack-row .switch-name {
+    display: none;
+  }
 }

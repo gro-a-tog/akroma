@@ -36,7 +36,6 @@ pub fn render(dialog_view: *PasteDialog, ui: *Ui, props: Props) !void {
     const dialog = ui.openModal(.{
         .id = .named("card"),
         .width = .{ .fixed = 540 },
-        .padding = .all(28),
         .gap = 14,
         .classes = comptime &.{.named("paste-card")},
     }, .{ .name = title });

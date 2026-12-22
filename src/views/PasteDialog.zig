@@ -1,12 +1,7 @@
-//! The dialog that asks before a picture pasted into the composer goes, as
-//! Element's and Fractal's do: the picture, the room it goes to, and Send
-//! or Cancel. Send has the focus, so Enter sends, and Escape or a press
-//! outside the card cancels. Once the person chose Send, the program
-//! writes the picture to a file and sends that (`State.Pasted`).
-//!
-//! The picture goes to zui under a key of its own paste, as
-//! `zui.image.Source.keyed` takes a picture that a program frees, since the
-//! state frees the bytes once the dialog is done.
+//! The dialog that asks before a picture pasted into the composer goes: the
+//! picture, the room it goes to, and Send, which has the focus, or Cancel.
+//! The picture goes to zui under a key of its own paste, since the state
+//! frees the bytes once the dialog is done.
 
 const PasteDialog = @This();
 
@@ -35,7 +30,7 @@ const focus_send: zui.Tape.Id = .named("focus-send");
 
 pub fn render(dialog_view: *PasteDialog, ui: *Ui, props: Props) !void {
     // A body declares one root, and a dialog is two elements of the top
-    // layer, so they stand inside an empty root, as in `TrustPage.zig`.
+    // layer, so they stand inside an empty root.
     const root = ui.open(.{});
     defer ui.close(root);
     const dialog = ui.openModal(.{
@@ -84,7 +79,7 @@ pub fn render(dialog_view: *PasteDialog, ui: *Ui, props: Props) !void {
     ui.close(row);
 
     // The focus moves only in an event pass, so Send takes it the frame
-    // after the dialog shows, as a step's field does in `TrustPage.zig`.
+    // after the dialog shows.
     if (ui.mode == .render and !dialog_view.has_focused) {
         dialog_view.has_focused = true;
         ui.runNextFrame(focus_send);

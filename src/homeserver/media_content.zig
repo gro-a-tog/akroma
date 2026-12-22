@@ -1,15 +1,7 @@
-//! The content of a message that carries a file, `m.image`, `m.file`,
-//! `m.video` and `m.audio`, read into what the model shows, and the same
-//! content written from an upload's answer for the client's own message.
-//!
-//! A file in the clear is named by `url`, and one in an encrypted room by
-//! `file`, an `EncryptedFile` whose JSON the model keeps whole, so that the
-//! fetcher reads its key when a view asks for the file. Its thumbnail is
-//! named the same way by `info.thumbnail_url` and `info.thumbnail_file`.
-//! The specification's "m.image" and its kin say what each field holds.
-//!
-//! The JSON is read with std.json into a struct of the fields the client
-//! reads, as the worker reads every other content (`Worker.readJson`).
+//! The content of a message that carries a file (`m.image`, `m.file`,
+//! `m.video`, `m.audio`), read into what the model shows, and written from
+//! an upload's answer. A file in an encrypted room is named by `file`, whose
+//! JSON the model keeps whole so that the fetcher can read its key.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
@@ -109,9 +101,8 @@ pub fn pictureOf(attachment: media.Attachment) Room.Picture {
     };
 }
 
-/// The source that `url` or `file` names, `file` first, as matrix-sdk's
-/// `readEventMedia` takes an encrypted file over a URL beside it, which a
-/// server could have added.
+/// The source that `url` or `file` names, `file` first, since a server
+/// could have added a URL beside an encrypted file.
 fn sourceOf(arena: Allocator, url: ?[]const u8, file: ?std.json.Value) Allocator.Error!?media.Source {
     if (file) |value| if (value == .object) {
         return .{ .encrypted = try std.json.Stringify.valueAlloc(arena, value, .{}) };

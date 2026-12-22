@@ -1,28 +1,7 @@
-//! The worker's jobs of trust: it sets the account up at its first
-//! sign-in, offers a new device the ways to be trusted, walks the
-//! verifications by emoji that the views answer, opens secret storage and
-//! restores the key backup, and tells the model how far each device and
-//! user is trusted. It runs on the worker's task, through matrix-sdk's
-//! calls of trust (`src/trust.zig` there), and answers in the worker's
-//! batches, as the rest of the worker does.
-//!
-//! At the first sign-in, an account with no cross-signing identity gets
-//! one, a key backup, and a secret storage whose recovery key the model
-//! shows once. A server that asks who the user is before it takes the
-//! keys gets the password, which the model asks for. A sign-in to an
-//! account that has an identity is a new device, which the model asks to
-//! verify from another device or with the recovery key. Once this device
-//! holds the backup's key, from secret storage or from the device that
-//! verified it, the worker restores the backup, and the messages that
-//! waited for their keys read.
-//!
-//! Every secret that passes through here is zeroed when it is done with:
-//! the recovery key goes to the model in memory of its own, which the
-//! model zeroes, and the password and the typed key stay the model's.
-//!
-//! Modelled on the worker itself (`Worker.zig`), whose requests each add
-//! their answers to a batch, and on matrix-sdk's command line
-//! (`src/cli/trust.zig` there), which drives the same calls.
+//! The worker's jobs of trust: setting the account up at its first sign-in,
+//! verifying by emoji, opening secret storage, restoring the key backup, and
+//! telling the model how far each device and user is trusted. Every secret
+//! that passes through here is zeroed when it is done with.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;

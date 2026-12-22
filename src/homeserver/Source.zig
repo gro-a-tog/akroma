@@ -1,32 +1,8 @@
-//! The source that talks to a homeserver through matrix-sdk's `Client`:
-//! it signs in with the form's homeserver, user and password, fills the
-//! model from the sync, and sends what the views ask.
-//!
-//! It has the demo source's shape (`init`, `deinit`, `nextDue`, `serve`), so
-//! that the program's loop drives either. The client's requests block, so a
-//! `Worker` makes them on a task of its own, and `serve`, on the window's
-//! thread, hands the worker what the views asked and writes what the worker
-//! answered into the model through the model's own calls. The worker posts
-//! `Options.wake` when it has answers, which wakes the program's loop, so
-//! that `nextDue` has nothing to say.
-//!
-//! The model must outlive the source, since the worker reads the strings of
-//! the requests it was handed until it ends.
-//!
-//! With `keepAccounts`, each account keeps a store on disk (`Accounts`),
-//! and the client is a device of end-to-end encryption under a pickle key
-//! that the desktop's Secret Service keeps. A sign-in makes the account's
-//! store and key, the next launch opens them and goes straight to the
-//! rooms, and a sign-out deletes both. zui reaches the Secret Service from
-//! the window's thread, so the source asks it through the program's loop:
-//! `askDesktop` hands over what the source asks, and `answerSecret` takes
-//! the answer.
-//!
-//! With `Options.media`, a `Worker.Fetcher` on a task of its own fills the
-//! media cache that the views ask for avatars, pictures, videos and files.
-//!
-//! What matrix-sdk lacks is in
-//! `.audit/probes/app-frontend/sdk-gaps.md`.
+//! The source that talks to a homeserver through matrix-sdk's `Client`. A
+//! `Worker` makes the client's blocking requests on a task of its own, and
+//! `serve` writes its answers into the model, which must outlive the source.
+//! zui reaches the Secret Service only from the window's thread, so
+//! `askDesktop` and `answerSecret` carry the pickle key's requests.
 
 const Source = @This();
 
@@ -780,7 +756,6 @@ test "an account opens at the next launch from its store, and a sign-out deletes
     try serveUntil(&source, &model, {}, isSignedOut);
     try testing.expectEqual(null, accounts.readLast());
     try testing.expectError(error.FileNotFound, accounts.handle.openDir(testing.io, &name, .{}));
-    // The desktop deletes the key of the account that signed out.
     var desktop: Desktop = .{};
     try source.askDesktop(&desktop);
     try testing.expectEqual(1, desktop.len);
@@ -926,8 +901,6 @@ test "a message sent while the sync waits is confirmed once, and an answer comes
     // message.
     try testing.expectEqual(before + 2, chat.items.items.len);
     try testing.expectEqualStrings("hi again", chat.latest().?.body().?);
-    // The echo gave the message the server's time, which the answer's
-    // follows.
     try testing.expect(chat.items.items[before].ts < chat.items.items[before + 1].ts);
 }
 
@@ -1047,7 +1020,6 @@ test "a typing notice goes to the worker when it changes, and again when the ser
     source.typing = null;
     const a: Room.Key = @fromBackingInt(@intCast(1));
     const b: Room.Key = @fromBackingInt(@intCast(2));
-    // Stopping, before a notice, says nothing.
     try testing.expect(!source.takesTyping(.{ .room = a, .is_typing = false }, 0));
     try testing.expect(source.takesTyping(.{ .room = a, .is_typing = true }, 0));
     try testing.expect(!source.takesTyping(.{ .room = a, .is_typing = true }, 100));

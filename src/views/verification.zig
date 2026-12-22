@@ -1,10 +1,6 @@
 //! A verification by emoji as the user sees it: in the trust dialog, who it
 //! is with, where it stands, the seven emoji to compare and the answers to
 //! give; and above the rooms, the banner of a request from another side.
-//!
-//! It keeps nothing, so it is a namespace of functions that declare
-//! elements, as `sign_in.zig` is, which the trust page and the shell call
-//! with the flow they show.
 
 const std = @import("std");
 const zui = @import("zui");

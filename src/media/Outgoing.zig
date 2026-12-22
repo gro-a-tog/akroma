@@ -1,16 +1,7 @@
 //! A file the user sends, read before it uploads for what its message says
-//! of it, as the specification's `info` and `thumbnail_info` hold it: its
-//! type and size, the size of a picture or a video, how long a video or a
-//! sound lasts, and a picture of it, as Element and Fractal send one.
-//!
-//! A picture larger than `thumbnail_max` gets a thumbnail of that size, and
-//! a smaller one needs none, since it shows whole. A video gets its first
-//! picture, which zui's video file decodes, made as small. The thumbnail is
-//! a PNG, which `zui.image.encodePng` writes, since zui encodes no other
-//! format.
-//!
-//! Its shape follows std/Io/File.zig's `Stat`: a value that a function of
-//! the file fills, here with `read`, and `deinit` for what it owns.
+//! of it in `info` and `thumbnail_info`: its type, size, dimensions and
+//! duration, and a PNG thumbnail, at most `thumbnail_max`, of a large
+//! picture or of a video's first frame.
 
 const Outgoing = @This();
 

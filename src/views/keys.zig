@@ -1,10 +1,5 @@
 //! The app's actions and the keys that start them, so that every action a
 //! pointer reaches a keyboard reaches too. The window takes `keymap`.
-//!
-//! An action that carries data is a struct with `action_name`, as zui's
-//! `examples/confirm.zig` declares `GoToLine`: `JumpToRoom` names the
-//! room by its place in the list, from a key, and by its key, from the
-//! list.
 
 const zui = @import("zui");
 const Action = zui.input.Action;
@@ -35,9 +30,8 @@ pub const JumpToRoom = struct {
     key: ?Room.Key = null,
 };
 
-/// The bindings, with zui's own, a text field's, a text area's, and Enter
-/// to send, as zui's examples/notes.zig and examples/composer.zig join them.
-/// zui's player takes its own keys while it has the focus.
+/// The bindings: zui's own, a text field's, a text area's, Enter to send,
+/// and the app's. zui's player takes its own keys while it has the focus.
 pub const keymap = zui.input.default_keymap ++ zui.field.keymap ++ zui.field.area_keymap ++ zui.field.enter_sends ++ zui.video.controls.keymap ++ zui.slider.keymap ++ zui.input.keymap(.{
     .{ "ctrl+k", actions.find_room },
     .{ "alt+down", actions.next_room },

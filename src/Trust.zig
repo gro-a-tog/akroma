@@ -1,22 +1,8 @@
-//! What the app knows of trust, which the views read: where the account's
-//! security stands, the step of setting it up or of recovering it that a
-//! page shows, the recovery key while it shows its once, the verifications
-//! by emoji that run, and how far each user the app met is trusted.
-//!
-//! It is a part of the model, `Model.trust`, and follows the model's rules:
-//! a view changes it only through the calls under "What the views ask",
-//! each of which queues a `Request` in the model's queue, and a source
-//! writes what the server answered through the calls under "What the
-//! source writes". Each change moves `revision` and the model's, so that
-//! the views that read trust run again. Every string it keeps lives in the
-//! model's arena, apart from the secrets, which live in `gpa` so that they
-//! are zeroed and freed as soon as they are done with.
-//!
-//! The shapes follow matrix-sdk's `crypto/Trust.zig` and
-//! `crypto/Verification.zig`, so that the homeserver source fills them
-//! from the client, and the methods find the model around them with
-//! `@fieldParentPtr`, as std's `Io/Threaded.zig` finds a task around its
-//! runnable.
+//! What the app knows of trust: the account's security, the step a page
+//! shows, the recovery key while it shows, the verifications by emoji, and
+//! how far each user is trusted. It is `Model.trust` and keeps the model's
+//! rules. Its secrets live in `gpa`, apart from the arena, so that they are
+//! zeroed and freed as soon as they are done with.
 
 const Trust = @This();
 
@@ -53,7 +39,7 @@ unbacked_keys: usize = 0,
 /// Moves with every change of trust.
 revision: u64 = 0,
 
-/// What `Security` says of the account and this device.
+/// Where the account and this device stand.
 pub const Security = struct {
     /// The account has cross-signing keys on the server.
     has_identity: bool = false,
@@ -66,9 +52,7 @@ pub const Security = struct {
     /// The account keeps its room keys in a key backup, and this device
     /// holds the backup's key, so it reads what the backup keeps.
     has_backup: bool = false,
-    /// This device adds the room keys it makes to the backup. A device
-    /// that only restored one does not (`.audit/probes/client-trust/
-    /// sdk-gaps.md`, entry 3).
+    /// This device adds the room keys it makes to the backup.
     is_backing_up: bool = false,
     /// The account keeps its secrets in secret storage, behind a recovery
     /// key.
@@ -140,7 +124,7 @@ pub const RecoveryKey = struct {
     }
 };
 
-/// How far a user is trusted, as matrix-sdk's `Trust.UserTrust` says.
+/// How far a user is trusted.
 pub const UserTrust = enum {
     /// The user has no cross-signing identity that the client knows.
     unknown,
@@ -150,7 +134,7 @@ pub const UserTrust = enum {
     changed,
 };
 
-/// How far a device is trusted, as matrix-sdk's `Trust.DeviceTrust` says.
+/// How far a device is trusted.
 pub const DeviceTrust = enum {
     /// No one verified it: neither its owner nor this account.
     unverified,
@@ -167,9 +151,7 @@ pub const DeviceTrust = enum {
 /// was.
 pub const SenderTrust = enum {
     /// Its key came from the key backup or was forwarded by another
-    /// device, and so names no device that sent it: matrix-sdk gives no
-    /// `sender_device` for such a session (its `crypto/Machine.zig`,
-    /// `senderDevice`).
+    /// device, so it names no device that sent it.
     unknown_device,
     unverified,
     cross_signed,

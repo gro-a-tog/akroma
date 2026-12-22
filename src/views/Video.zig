@@ -1,19 +1,7 @@
-//! A video, `m.video`, in the timeline, at its own proportions: first its
-//! thumbnail, or a dark box, with its length in a corner and a button that
-//! plays it; then, once the file came, zui's player, whose controls float
-//! over the foot of the picture while the pointer or the keyboard is on it
-//! or it does not play. Their last part, or F, shows it over the whole
-//! window, in the theater.
-//!
-//! The player reads the file from memory, where the media cache keeps it
-//! (`playing`), so the clear bytes of an encrypted video go to no file. A
-//! playing video runs no body: zui shows each picture when its time comes,
-//! and its controls are a view of their own. The player lives as long as
-//! this view, which destroys it in `deinit`, as `Ui.video` asks, and then
-//! lets the cache free the bytes, unless the view handed both to the
-//! theater (`State.watch`). The state owns them then, and the view of the
-//! message takes them back once the theater closed (`State.takeWatching`),
-//! so that the video plays on where it was, with no second player.
+//! A video, `m.video`, in the timeline: its thumbnail with a play button,
+//! then zui's player with its controls, whose last part or F shows it in
+//! the theater. The view destroys its player in `deinit`, unless it handed
+//! it to the theater (`State.watch`), and takes it back once that closed.
 
 const Video = @This();
 

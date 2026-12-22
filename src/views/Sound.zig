@@ -1,15 +1,8 @@
-//! A sound, `m.audio`, in the timeline: a voice note or a piece of music.
-//! Before it plays, a round button that plays it, beside its name and its
-//! size; once the file came, zui's controls of its player under its name.
-//!
-//! zui steps a player with no picture wherever its element is
-//! (`Player.hasPicture`), so the view declares that element, of no size.
-//! A sound with a cover, as a song may have, shows the cover small in the
-//! button's place. A playing sound runs no body, as a playing video does
-//! not (`Video`). The player lives as long as the view, which destroys it
-//! in `deinit` and then lets the cache free the bytes.
-//!
-//! Its shape follows `Video`, a view that keeps its player.
+//! A sound, `m.audio`, in the timeline: a play button beside its name and
+//! size, then zui's controls of its player. zui steps a player with no
+//! picture wherever its element is, so the view declares one of no size.
+//! The view destroys its player in `deinit`, then lets the cache free the
+//! bytes.
 
 const Sound = @This();
 
@@ -72,7 +65,6 @@ pub fn deinit(sound: *Sound, _: std.Io) void {
     sound.* = undefined;
 }
 
-/// The round button that plays.
 fn playButton(sound: *Sound, ui: *Ui) void {
     const button = ui.open(.{ .id = .named("play"), .clickable = true, .focusable = true, .key_context = look.button_context, .align_main = .center, .align_cross = .center, .classes = comptime &.{.named("play")} });
     defer ui.close(button);

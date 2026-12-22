@@ -1,15 +1,8 @@
-//! What a video and a sound share before they play: the request that asks
-//! the media cache for what a player plays, the state of that request
-//! while it comes, and the player opened once it came.
-//!
-//! The player reads the file's bytes from memory (`Player.openBytes`),
-//! so the clear bytes of an encrypted file go to no file. A file on this
-//! machine, which the account is sending, plays from its path. The cache
-//! keeps the bytes while the view holds them (`hold`), from the user's ask
-//! on, and the view lets go once it destroyed its player (`Held.release`),
-//! which `Player.destroy` allows as it returns.
-//!
-//! A namespace of functions, as std/fs/path.zig is.
+//! What a video and a sound share before they play: the cache request for
+//! the file, its state while it comes, and the player opened once it came.
+//! The player reads the bytes from memory, so that the clear bytes of an
+//! encrypted file go to no file, and the view lets them go only after it
+//! destroyed the player.
 
 const std = @import("std");
 const zui = @import("zui");
@@ -24,10 +17,9 @@ const look = @import("look.zig");
 const app_id = "io.github.gro_a_tog.Akroma";
 
 /// The parts of a message's controls: all but the volume, which the
-/// system's mixer sets and the controls' arrow keys still change, so that
-/// the seek bar has the room of a narrow message, and last the part that
-/// shows the video over the whole window, in the theater, or brings it
-/// back.
+/// system's mixer sets and the arrow keys still change, so that the seek bar
+/// has room in a narrow message, and last the part that moves the video to
+/// the theater and back.
 pub const parts = [_]zui.video.controls.Part{ .play, .seek, .time, .mute, .speed, .fullscreen };
 
 /// What a player of `attachment` asks the cache for.
@@ -62,7 +54,6 @@ pub const Opened = union(enum) {
     waiting,
     /// The file came but does not open, which it logged.
     broken,
-    /// The player, which plays.
     player: *Player,
 };
 

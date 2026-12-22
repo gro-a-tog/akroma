@@ -1,13 +1,7 @@
-//! The room list: the account at its head, a field that filters the rooms
-//! by name, the invites apart, and the joined rooms, the newest activity
-//! first, each with its avatar, its name, its last message and when it
-//! came, and its unread and highlight counts.
-//!
-//! The joined rooms are a virtual list of rows of one height, zui's
-//! `scrollList`, so a frame declares only the rows that show, however many
-//! rooms there are. Each row is a view whose props carry its room's
-//! revision, so a message in one room runs that room's row alone. Only a
-//! filter that is typed walks every room, in `State.filterRooms`.
+//! The room list: the account at its head, a filter, the invites, and the
+//! joined rooms, the newest activity first, in zui's `scrollList`, so that a
+//! frame declares only the rows that show. Each row's props carry its
+//! room's revision, so that a message in one room runs that row alone.
 
 const RoomList = @This();
 
@@ -25,7 +19,6 @@ const room_row = @import("room_row.zig");
 const invite_row = @import("invite_row.zig");
 const popover_form = @import("popover_form.zig");
 
-/// Whether the account's menu is open.
 is_account_open: bool = false,
 /// Whether the form that makes a room is open, and whether it asked the
 /// source, so that it closes once the source made the room.

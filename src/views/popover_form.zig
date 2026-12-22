@@ -1,15 +1,7 @@
 //! A short form in a popover that hangs from the tool that opens it: a
-//! title, one field, the button that sends it, and why the last one
-//! failed. GNOME puts a form this short in a popover rather than a dialog,
-//! and zui gives a program no modal of its own to hold a field.
-//!
-//! The form keeps nothing. The caller keeps whether it is open and the
-//! field's text, asks the model when the result says the form was sent,
-//! and closes it when the result says it was closed or when the model's
-//! form says the source agreed. The popover's `autofocus` gives the field
-//! the focus as it opens, and the focus goes back to the tool as it
-//! closes. Modelled on the keys sheet of `RoomList.zig` and the sign-in
-//! form of `sign_in.zig`.
+//! title, one field, the send button, and why the last one failed. It keeps
+//! nothing: the caller keeps whether it is open and the field's text, and
+//! acts on the `Result`.
 
 const std = @import("std");
 const zui = @import("zui");

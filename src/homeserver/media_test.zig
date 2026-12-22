@@ -1,12 +1,7 @@
-//! The homeserver source with media, against matrix-sdk's fake homeserver:
-//! avatars reach the model and the fetcher brings their thumbnails, a file
-//! sent goes up and another member's comes down byte for byte, a picture
-//! in an encrypted room goes up encrypted and comes back whole, and a send
-//! that failed goes again when the user asks.
-//!
-//! A file that another member sent comes into the fake world as an event
-//! of bob's that carries the content alice's client wrote, so that the
-//! test reads back the very content matrix-sdk sent, its keys included.
+//! Tests of the homeserver source with media, against matrix-sdk's fake
+//! homeserver. Another member's file comes in as an event of bob's carrying
+//! the content alice's client wrote, so that the test reads back the very
+//! content matrix-sdk sent, its keys included.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;

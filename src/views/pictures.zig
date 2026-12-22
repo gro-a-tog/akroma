@@ -1,20 +1,7 @@
-//! Where the views find the bytes of a picture: in the model, for one the
-//! demo drew or the account just sent, or in the media cache, which a
-//! fetcher fills from the server. A view asks while it renders, with its
-//! own `Ui.invalidator`, so that its body, and no other, runs again once
-//! the picture came.
-//!
-//! Each kind of picture asks one size, so that every view that shows the
-//! same avatar or the same message shares one download.
-//!
-//! A picture from the cache goes to zui under the key of its request, which
-//! names its source and its size (`zui.image.Source.keyed`). zui copies the
-//! bytes, and the cache lets them go after the frame (`Cache.hand`). From
-//! then on a body names the key alone, and zui shows the picture while it
-//! holds it. zui lets it go once no view draws it and its budget is spent,
-//! and then says `.missing`, and `image` asks the cache for the bytes
-//! again. A picture the model holds goes by its bytes, which live as long
-//! as the model.
+//! Where the views find the bytes of a picture: in the model, or in the
+//! media cache, asked while a view renders with its own `Ui.invalidator`,
+//! so that only its body runs again once the picture came. Each kind of
+//! picture asks one size, so that views of one picture share a download.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
@@ -110,8 +97,7 @@ const Avatar = struct {
     }
 };
 
-/// A window's wake queue, which a test waits on, as zui's
-/// src/image/keyed_test.zig has it.
+/// A window's wake queue, which a test waits on.
 const Inbox = struct {
     wake: zui.input.Wake = .init(notify),
     woken: std.Io.Event = .unset,

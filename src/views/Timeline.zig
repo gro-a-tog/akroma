@@ -1,22 +1,8 @@
-//! The timeline of the room shown: its messages in zui's `measuredList`,
-//! which declares only the rows that show, however long the history.
-//!
-//! The list opens at the newest message the first time its room is shown,
-//! and follows new ones while it shows the end. Shown again, it stands
-//! where it was left: zui keeps the place of a list whose view went, under
-//! the list's key, which the room's key in the room view's id makes the
-//! room's own, and finds the message that stood at its top by its row's id,
-//! `.index(item.serial)`, however many older ones came in front meanwhile.
-//! A list left at its end comes back at its end, with what came while it
-//! was gone. Scrolled near its top, it asks
-//! the model for older messages, after a short wait so that a fling past
-//! the top asks once. When they come, the room has put them in front of the
-//! first, and `Room.front` has grown. The list learns of them with
-//! `replaceRows`, which keeps the top of the row at the top in place, and
-//! `layoutOf` changes no row that was there, so nothing jumps. zui takes
-//! that word only in an event pass, so the render that first sees them
-//! shows the rows the list knows, with their indices shifted past the new
-//! ones, and asks for the next frame, whose event pass tells the list.
+//! The timeline of the room shown, in zui's `measuredList`, which declares
+//! only the rows that show. It opens at the newest message, follows new
+//! ones at the end, and stands where it was left when its room shows again.
+//! Near its top it asks for older messages, which come in front through
+//! `replaceRows`; zui takes that only in an event pass.
 
 const Timeline = @This();
 
@@ -134,12 +120,11 @@ pub fn render(timeline: *Timeline, ui: *Ui, props: Props) !void {
     }
 }
 
-/// How the message at `index` stands among its neighbours: whether it
-/// goes on from a message of its sender just before, which shows no second
-/// name and avatar, whether a day begins after it, and whether the ways to
-/// get a missing key show below it. A row decides
-/// nothing by the message before it that a page of older ones could
-/// change: the first of the room shows its day only once no history is
+/// How the message at `index` stands among its neighbours: whether it goes
+/// on from its sender's message just before, whether a day begins after it,
+/// and whether the ways to get a missing key show below it. Nothing it
+/// decides by the message before can change when a page of older ones
+/// comes: the room's first message shows its day only once no history is
 /// left, and a message that was first when a page came stays a group's
 /// first (`Room.Item.is_page_start`).
 pub fn layoutOf(r: *const Room, index: usize, zone: *const time.Zone) Message.Layout {

@@ -1,7 +1,6 @@
 //! What the demo account holds: its people, its rooms and the words in
-//! them. Everything here is invented for the demo, the homeserver
-//! `example.org` is the one RFC 2606 keeps for examples, and the pictures
-//! are drawn by `pictures.zig`.
+//! them. Everything here is invented, and `example.org` is the domain
+//! RFC 2606 keeps for examples.
 
 const Room = @import("../Room.zig");
 const Trust = @import("../Trust.zig");

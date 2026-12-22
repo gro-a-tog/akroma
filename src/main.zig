@@ -1,34 +1,7 @@
-//! akroma: opens the window of the Matrix client and runs until the
-//! window closes. The client signs in to the homeserver the form names,
-//! through matrix-sdk, or with `--demo` to the demo source, which holds a
-//! demo account and its rooms inside the program.
-//!
-//! The loop is the program's own, as zui's `App.poll` lets a caller keep
-//! one: each turn sleeps until an event, the source's next answer or the
-//! next minute, lets the source answer what the views asked, and marks the
-//! window changed when the model moved. The homeserver source answers from
-//! a task of its own, and wakes the loop through `App.invalidator`.
-//!
-//! The homeserver source keeps each account under
-//! `$XDG_DATA_HOME/akroma/` and opens the last one at launch. The loop
-//! hands the desktop what the source asks about its pickle key, and the
-//! source the desktop's answer. It hands the desktop the notifications of
-//! messages that came while the window was not looked at, and shows the
-//! room of one a person clicked. A picture pasted into the composer, once
-//! the person chose to send it, goes to a file of the runtime directory,
-//! and from there as any file the account sends.
-//!
-//! The times the views show are on the clocks of the local zone, which
-//! `Zone.load` finds as the C library does.
-//!
-//! The media the views fetch, avatars, pictures, videos and files, go
-//! through one cache, which the source's fetcher fills. zui keeps the
-//! pictures that the window draws and those that fit `picture_budget`, and
-//! the cache keeps the bytes of pictures within its own budget, which the
-//! loop trims between frames. Videos and sounds play from memory, and
-//! the cache keeps their bytes while a view plays them. When the program
-//! ends it logs how many frames it drew and how many bodies it ran, the
-//! cost of what it showed.
+//! The Matrix client: opens the window and runs the event loop until the
+//! window closes. `--demo` runs on a demo account built into the program
+//! in place of a homeserver. Accounts live under
+//! `$XDG_DATA_HOME/akroma/`, and the last one opens at launch.
 //!
 //! Options:
 //!
@@ -61,9 +34,9 @@ const sheet = app_module.sheet;
 
 const log = std.log.scoped(.akroma);
 
-/// How many bytes of decoded pictures that no view draws the window keeps,
-/// so that a picture scrolled away and back shows at once. A picture of
-/// the timeline takes about 1.2 MB decoded and an avatar about 36 kB.
+/// Bytes of decoded pictures that no view draws which the window keeps, so
+/// that a picture scrolled away and back shows at once. A timeline picture
+/// takes about 1.2 MB decoded and an avatar about 36 kB.
 const picture_budget = 16 << 20;
 
 const Options = struct {
@@ -73,8 +46,8 @@ const Options = struct {
     room: ?[]const u8 = null,
     is_members_shown: bool = false,
     is_still: bool = false,
-    /// What the wall clock read at the start, when the command line sets
-    /// it, and how far it was off from the real one.
+    /// The wall clock at the start, in milliseconds since the epoch, when
+    /// the command line sets it.
     now_ms: ?i64 = null,
 
     fn parse(args: []const [:0]const u8) error{InvalidArgument}!Options {
@@ -110,8 +83,7 @@ const Options = struct {
     }
 };
 
-/// Where the model's answers come from: one of two, known when the program
-/// is built, so a switch picks the call.
+/// Where the model's answers come from.
 const Source = union(enum) {
     demo: demo.Source,
     homeserver: homeserver.Source,
@@ -160,10 +132,9 @@ pub fn main(init: std.process.Init) !void {
     const options = try Options.parse(args[1..]);
     const clock: Clock = .init(io, options.now_ms);
 
-    // The model, the state and the media cache outlive the window that
-    // shows them. The source goes first: its worker reads the strings of
-    // the model's requests, and wakes the app, and its fetcher fills the
-    // cache, until they stop.
+    // The model, the state and the media cache outlive the window. The
+    // source stops first, since its worker reads the strings of the model's
+    // requests and its fetcher fills the cache.
     var model: Model = .init(gpa);
     defer model.deinit();
     var media_dir_buffer: [std.Io.Dir.max_path_bytes]u8 = undefined;
@@ -229,7 +200,7 @@ pub fn main(init: std.process.Init) !void {
     });
     try window.content.setSheet(sheet.source, null);
     try window.content.setImageBudget(picture_budget);
-    // zui drops what it cannot read of a sheet, as CSS does, and says so.
+    // zui drops what it cannot read of a sheet, as CSS does, and reports it.
     const diagnostics = window.content.core.sheetDiagnostics();
     for (diagnostics.errors) |dropped| log.warn("app.css:{f}", .{diagnostics.fmt(dropped)});
     if (options.color_scheme) |scheme| window.content.setPreferences(.{ .color_scheme = scheme });
@@ -241,7 +212,7 @@ pub fn main(init: std.process.Init) !void {
         var wake_ms = if (source.nextDue(&model)) |due| @min(due, next_minute) else next_minute;
         if (notifier.nextDue()) |due| wake_ms = @min(wake_ms, due);
         try app.poll(.{ .duration = .{ .raw = .fromMilliseconds(@max(1, wake_ms - now_ms)), .clock = .awake } });
-        // The frames ran in the poll, and no body holds bytes of the cache.
+        // The frames ran in the poll, so no body holds bytes of the cache.
         cache.trim();
         // A wake of the homeserver source's worker only ends the poll, and
         // the desktop answers only what the source asked of it.
@@ -285,9 +256,8 @@ pub fn main(init: std.process.Init) !void {
     }
 }
 
-/// Writes the picture that the person pasted and chose to send to a file
-/// of the runtime directory, and sends the file as the composer sends one
-/// the chooser gave, since a view has no `Io` to write it.
+/// Writes the pasted picture to a file of the runtime directory and sends
+/// that file, since a view has no `Io` to write it.
 fn sendPasted(io: std.Io, media_dir: *const media.Directory, model: *Model, pasted: State.Pasted) !void {
     const r = model.room(pasted.room) orelse return;
     var buffer: [std.Io.Dir.max_path_bytes]u8 = undefined;

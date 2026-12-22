@@ -1,21 +1,7 @@
-//! The desktop's notifications of messages, as Fractal shows them: one for
-//! each room whose messages came while the person did not look at it,
-//! which says the newest, under the room's id, so that the next replaces
-//! it and alerts again. It goes once the room is read, here or on another
-//! device. A click on it shows its room and raises the window.
-//!
-//! The source puts each message that raised its room's unread count, by
-//! the server's push rules, in `Model.alerts`. The program calls `update`
-//! after each serve with the app, which asks the desktop as `zui.App.ask`
-//! does, and `roomOf` with what a person did with a notification.
-//!
-//! A notification shows its sender's avatar. A view's avatar is a 96-pixel
-//! thumbnail, whose bytes the cache lets go once zui holds the picture, so
-//! the notifier asks the cache for a size of its own, which no view draws.
-//! It waits for it at most `picture_wait_ms`, and then shows without it.
-//! The cache runs `wake` once the avatar came, which wakes the program as
-//! a view's invalidator wakes its body, and `nextDue` says when the wait
-//! of the next is over.
+//! The desktop's notifications of messages: one for each room whose
+//! messages came while the person did not look at it, saying the newest. It
+//! goes once the room is read, here or on another device, and a click shows
+//! its room. It waits up to `picture_wait_ms` for its sender's avatar.
 
 const Notifier = @This();
 
@@ -52,8 +38,8 @@ const Waiting = struct {
 /// The most of a message a notification says; the desktop cuts it shorter.
 const body_max = 480;
 
-/// The avatar a notification asks for: as large as zui sends one, and so
-/// an entry of the cache that no view's avatar shares.
+/// The avatar a notification asks for: as large as zui sends one, so that
+/// no view's avatar shares its cache entry.
 pub const picture_want: Cache.Want = .{ .thumbnail = .{
     .width = Notification.Image.max_side,
     .height = Notification.Image.max_side,
@@ -351,7 +337,6 @@ test "a notification waits for its sender's avatar, and shows without it once th
     try testing.expectEqualStrings("png", desktop.asked.items[0].picture);
     try testing.expectEqual(null, notifier.nextDue());
 
-    // Grace's avatar never comes.
     try message(&model, garden, "@grace:example.org", "Me too", false);
     try notifier.update(&model, null, &desktop, 100);
     try testing.expectEqual(1, desktop.asked.items.len);

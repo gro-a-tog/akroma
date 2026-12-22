@@ -1,6 +1,5 @@
 //! The window's sheet, `app.css` with the Meniscus sheets it imports,
-//! compiled into the program at build time by zui's `css.imports.embed`,
-//! as the README of Meniscus says to take it.
+//! embedded at build time by zui's `css.imports.embed`.
 
 const std = @import("std");
 const zui = @import("zui");

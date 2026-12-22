@@ -1,13 +1,7 @@
 //! One row of the timeline: the day it begins, when it does, and the
-//! message, with its sender's avatar and name unless it goes on from the
-//! sender's message before, the message it replies to, its text with
-//! links, emoji and the forms of its language, its picture, whether it was
-//! edited or is being sent, its reactions, and who has read up to it.
-//!
-//! Its menu reacts, replies, edits, copies and deletes. A right click, the
-//! tool that shows while the pointer is on the message, or a key while the
-//! message has the focus opens it (`keys.actions.message_menu`). Deleting
-//! asks first, with `Ui.chooseAnswer`.
+//! message with its sender, the message it replies to, its content, its
+//! reactions and its readers. Its menu reacts, replies, edits, copies and
+//! deletes; a right click, its tool or `keys.actions.message_menu` opens it.
 
 const Message = @This();
 
@@ -30,7 +24,6 @@ const Sound = @import("Sound.zig");
 const Video = @import("Video.zig");
 const pictures = @import("pictures.zig");
 
-/// Whether the message's menu is open.
 is_menu_open: bool = false,
 
 pub const Props = struct {
@@ -201,10 +194,9 @@ pub fn render(message: *Message, ui: *Ui, props: Props) !void {
 
     {
         // The message's tool, which shows only under the pointer or the
-        // focus, in a lane of its own between the message and its readers,
-        // at the middle of the message's height, so that it never covers
-        // what the message holds or who read it. It floats in the lane, so
-        // that a message of one line is no taller for it.
+        // focus, floats in a lane of its own between the message and its
+        // readers, so that it never covers what the message holds and a
+        // message of one line is no taller for it.
         const lane = ui.open(.{ .width = .{ .fixed = tool_width }, .height = .fill, .position = .relative });
         defer ui.close(lane);
         const middle = ui.open(.{
@@ -398,12 +390,11 @@ fn reason(why: Room.Content.Unreadable) []const u8 {
     };
 }
 
-/// A picture as large as the message says, 320 points wide at most, and
-/// a placeholder of its size until it came, which alone has a face: a
-/// picture shows what lies behind its transparent parts, as the viewer
-/// shows it. It is a button, as the play
-/// button of a video is: a click, or Enter while it has the focus, shows
-/// it whole, and the focus comes back to it when the viewer closes.
+/// A picture as large as the message says, 320 points wide at most, and a
+/// placeholder of its size until it came. Only the placeholder has a face,
+/// since a picture shows what lies behind its transparent parts. A click,
+/// or Enter while it has the focus, shows it whole, and the focus comes
+/// back to it when the viewer closes.
 fn picture(ui: *Ui, props: Props, item: *const Room.Item, image: Room.Content.Image) !void {
     const placeholder_classes: []const zui.Tape.Class = comptime &.{ .named("type-tertiary"), .named("placeholder") };
     const shown = image.picture;
@@ -554,9 +545,7 @@ fn readers(ui: *Ui, props: Props, item: *const Room.Item) !void {
     }
 }
 
-/// A line across the timeline that names the day of `ts`.
-/// The mark of a message whose device its sender has not verified, as
-/// matrix-sdk's trust of the device says when it decrypted it.
+/// The mark of a message whose device its sender has not verified.
 fn unverifiedMark(ui: *Ui) void {
     const node = ui.open(.{ .id = .named("unverified"), .cursor = .help, .direction = .row, .align_cross = .center, .gap = 3, .classes = comptime &.{ .named("trust-mark"), .named("warning"), .named("type-micro") } });
     defer ui.close(node);
@@ -567,10 +556,10 @@ fn unverifiedMark(ui: *Ui) void {
 }
 
 /// The mark of a message whose key came from the key backup or another
-/// device, which names no device that sent it: a small grey shield whose
-/// tooltip says so, as Element marks such a message, since a device that
-/// signed in anew reads its whole history this way. Each mark takes the
-/// pointer by its shape of help, as a tooltip's element must.
+/// device, which names no device that sent it: a small grey shield, as
+/// Element marks such a message, since a device that signed in anew reads
+/// its whole history this way. A tooltip's element must take the help
+/// cursor.
 fn unknownMark(ui: *Ui) void {
     const node = ui.open(.{ .id = .named("unknown-device"), .cursor = .help, .classes = comptime &.{ .named("trust-mark"), .named("quiet") } });
     defer ui.close(node);
@@ -591,6 +580,7 @@ fn goneMark(ui: *Ui) void {
     ui.tooltip(node, "Encrypted by a deleted or unknown device", .{});
 }
 
+/// A line across the timeline that names the day of `ts`.
 fn daySeparator(ui: *Ui, ts: i64, now_ms: i64, zone: *const time.Zone) void {
     var buffer: [48]u8 = undefined;
     const separator = ui.open(.{ .direction = .row, .width = .fill, .align_cross = .center, .gap = 10, .padding = .symmetric(0, 8), .classes = comptime &.{.named("day")} });

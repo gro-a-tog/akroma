@@ -1,15 +1,7 @@
-//! The viewer: the picture of a message whole, over the whole window on a
-//! dark backdrop, as large as the window lets it be with its proportions,
-//! with its name and a button that closes it. Escape, a click on the dark
-//! edge around it or the button closes it.
-//!
-//! The timeline shows a thumbnail, and the viewer asks the media cache for
-//! the file itself, so that it shows every pixel the sender sent. Until it
-//! came the thumbnail stands in, as large.
-//!
-//! It is a modal dialog as large as the window (`Ui.openModal`), so that
-//! nothing under it takes the pointer or the keys while it shows, and the
-//! focus goes back to the picture that opened it when it closes.
+//! The viewer: a message's picture whole, in a modal over the window on a
+//! dark backdrop, as large as the window lets it be. It fetches the file
+//! itself, with the thumbnail standing in until it came, and the focus goes
+//! back to the picture that opened it when it closes.
 
 const zui = @import("zui");
 const icons = @import("icons");

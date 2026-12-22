@@ -1,26 +1,8 @@
-//! The half of the homeserver source that runs on a task of its own. It
-//! owns matrix-sdk's `Client`, runs what the views asked one request at a
-//! time, as the client allows, and between requests waits on the server's
-//! long-poll sync. Work the views hand over while the sync waits cancels the
-//! sync, and the sync starts again after the work from the token it had:
-//! a sync files nothing until its response has come, so a canceled one
-//! leaves the client as it was.
-//!
-//! What the server answered goes back as a `Batch` of `Update`s whose
-//! strings live in the batch's own arena. The window's thread applies a
-//! batch to the model and frees it. The worker never touches the model, and
-//! the window's thread never touches the client.
-//!
-//! A sync's changes become updates by what matrix-sdk says changed
-//! (`Changes.What`): the new events of a room, and its state, members,
-//! receipts, typing and unread counts only when they moved. Each costs as
-//! much as the change, apart from members and receipts, which go whole when
-//! they move.
-//!
-//! Modelled on matrix-sdk's fake homeserver (`src/fake/Homeserver.zig`)
-//! for a type that serves from its own thread behind an `Io.Mutex`, and on
-//! `std.Io.Select` for waiting on whichever of two things comes first: a
-//! queue that the sync task and the window's thread both put into.
+//! The half of the homeserver source that runs on a task of its own. It owns
+//! matrix-sdk's `Client`, runs the views' requests one at a time, and waits
+//! on the long-poll sync between them; new work cancels the sync, which
+//! files nothing until its response came. Answers go back as `Batch`es: the
+//! worker never touches the model, nor the window's thread the client.
 
 const Worker = @This();
 
@@ -521,11 +503,10 @@ fn isEventId(id: []const u8) bool {
 }
 
 /// The newest event that a receipt on `event_id`, the newest item the user
-/// saw, may move to: past the edits, reactions, redactions and changes of
-/// the members after it, up to the next message. A server counts an
-/// encrypted edit as a new message, since it cannot read it, so a receipt
-/// that stopped at the item would leave the room unread, and the room
-/// view would send it again after every sync.
+/// saw, may move to: past the edits, reactions, redactions and member
+/// changes after it, up to the next message. A server counts an encrypted
+/// edit as a new message, so a receipt that stopped at the item would leave
+/// the room unread, and the room view would send it again after every sync.
 fn readUpTo(timeline: *const matrix.room.Timeline, event_id: []const u8) []const u8 {
     var i = timeline.len();
     while (i > 0) {
@@ -1018,9 +999,8 @@ fn roomUpdateOf(w: *Worker, batch: *Batch, change: matrix.Changes.Change) !RoomU
     }
     if (is_new or what.unread) update.unread = .{ .notifications = r.notification_count, .highlights = r.highlight_count };
 
-    // The newest `new_events` events the server sent, as matrix-sdk's
-    // `reevaluateSync` finds them: this client's own messages that wait
-    // for their echo stay behind them.
+    // The newest `new_events` events the server sent. This client's own
+    // messages that wait for their echo stay behind them.
     const timeline = &r.timeline;
     var first = timeline.len();
     var remaining = change.new_events;

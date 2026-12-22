@@ -719,6 +719,26 @@ test "the smallest window holds the sign-in card, the packs and their editor" {
     try w.expectNoText("Edit the pack");
 }
 
+test "reactions that fill a line go on to the next" {
+    var proof: Proof = undefined;
+    try proof.init(std.testing.allocator);
+    defer proof.deinit();
+    try proof.source.signInNow(&proof.model, proof.now_ms);
+    const r = proof.model.roomById("!party:example.org").?;
+    const newest = r.items.items.len - 1;
+    for ([_][]const u8{ "a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k", "l" }) |key| {
+        try proof.model.toggleReaction(r, newest, key);
+    }
+    proof.state.show(r);
+    try proof.openSized(min_size);
+    try proof.wait(16);
+
+    const list = (try proof.driver.find(.{ .id = .named("messages") })).rect;
+    const row = (try proof.driver.find(.{ .id = .named("reactions"), .in = .index(r.items.items[newest].serial) })).rect;
+    try std.testing.expect(row.x + row.w <= list.x + list.w);
+    try std.testing.expect(row.h > 2 * 26);
+}
+
 test "a pack is made in a room, changed, used in every room, and deleted" {
     var proof: Proof = undefined;
     try proof.init(std.testing.allocator);

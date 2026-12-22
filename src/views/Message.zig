@@ -365,7 +365,7 @@ fn unreadable(ui: *Ui, model: *Model, why: Room.Content.Unreadable, offers: KeyO
 
     if (!offers.is_verifiable and !offers.is_recoverable) return;
     const trust = &model.trust;
-    const row = ui.open(.{ .direction = .row, .gap = 6, .wrap = .wrap, .line_gap = 6 });
+    const row = ui.open(.{ .direction = .row, .width = .{ .percent = 1 }, .gap = 6, .wrap = .wrap, .line_gap = 6 });
     defer ui.close(row);
     const edged: []const Class = comptime &.{ .named("tool"), .named("edged") };
     if (offers.is_verifiable) {
@@ -538,7 +538,7 @@ fn quote(ui: *Ui, r: *const Room, event_id: []const u8) void {
 /// The reactions under the message: each key and how many gave it, lit
 /// where the account did. A click gives or takes back the account's.
 fn reactions(ui: *Ui, props: Props, item: *const Room.Item) !void {
-    const row = ui.open(.{ .id = .named("reactions"), .direction = .row, .wrap = .wrap, .gap = 4, .line_gap = 4 });
+    const row = ui.open(.{ .id = .named("reactions"), .direction = .row, .width = .{ .percent = 1 }, .wrap = .wrap, .gap = 4, .line_gap = 4 });
     defer ui.close(row);
     for (item.reactions.items, 0..) |reaction, i| {
         const is_on = props.room.hasReaction(props.index, reaction.key, props.user_id);

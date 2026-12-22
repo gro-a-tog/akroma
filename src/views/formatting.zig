@@ -283,7 +283,7 @@ const Writer = struct {
         const box = boxOf(shown);
         const picture: Room.Picture = .{ .source = .{ .url = shown.source }, .width = 0, .height = 0 };
         const want = if (shown.is_emoticon) pictures.emoticon else pictures.timeline;
-        switch (try pictures.image(ui, w.cache, picture, want, box, .{ .fit = .contain })) {
+        switch (try pictures.image(ui, w.cache, picture, want, box, .{})) {
             .shown => {},
             .loading => if (shown.is_emoticon or (box.width == .fixed and box.height == .fixed)) {
                 var well = box;

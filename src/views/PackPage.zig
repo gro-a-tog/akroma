@@ -23,6 +23,9 @@ const pictures = @import("pictures.zig");
 /// focus when that changes, as it does when the dialog opens, since the one
 /// that had the focus went.
 shown: Shown = .packs,
+/// Whether the list has yet to show the pack that was just made. The
+/// server's answer may come before the sync that brings the pack.
+awaits_new: bool = false,
 
 const Shown = enum { packs, editor, saving };
 
@@ -88,11 +91,15 @@ pub fn render(page: *PackPage, ui: *Ui, props: Props) !void {
     const state = props.state;
     // The editor closes before it is drawn once the server took its pack.
     if (state.pack_editor) |*editor| if (editor.asked) |done| if (!props.saving.is_pending) {
-        if (props.saving.done != done) state.closePackEditor() else editor.asked = null;
+        if (props.saving.done != done) {
+            page.awaits_new = editor.is_new;
+            state.closePackEditor();
+        } else editor.asked = null;
     };
     const shown: Shown = if (state.pack_editor) |editor| if (editor.asked != null) .saving else .editor else .packs;
     if (ui.mode == .render and shown != page.shown) {
         page.shown = shown;
+        if (shown != .packs) page.awaits_new = false;
         ui.runNextFrame(focus_first);
     }
 
@@ -109,13 +116,13 @@ pub fn render(page: *PackPage, ui: *Ui, props: Props) !void {
     }, .{ .name = "Stickers and emoticons" });
     defer ui.close(dialog.node);
     switch (shown) {
-        .packs => try showPacks(ui, props, dialog.was_cancelled),
+        .packs => try page.showPacks(ui, props, dialog.was_cancelled),
         .editor => try showEditor(ui, props, &state.pack_editor.?, dialog.was_cancelled),
         .saving => showSaving(ui, props, &state.pack_editor.?, dialog.was_cancelled),
     }
 }
 
-fn showPacks(ui: *Ui, props: Props, was_cancelled: bool) !void {
+fn showPacks(page: *PackPage, ui: *Ui, props: Props, was_cancelled: bool) !void {
     const model = props.model;
     const state = props.state;
     const r = props.room;
@@ -154,6 +161,11 @@ fn showPacks(ui: *Ui, props: Props, was_cancelled: bool) !void {
             },
             .pack => |held| try showPack(ui, props, i, held.pack, held.room_name),
         };
+        if (page.awaits_new) if (rowOf(rows, model.saving.save.place)) |at| {
+            page.awaits_new = false;
+            // A heading comes with the first pack under it.
+            ui.scrollToRow(list, if (rows[at - 1] == .heading) at - 1 else at);
+        };
     }
     failure(ui, props.saving.failure);
 
@@ -163,6 +175,14 @@ fn showPacks(ui: *Ui, props: Props, was_cancelled: bool) !void {
     const make = TrustPage.button(ui, .named("new-pack"), "New pack", .droplet, !can_make);
     ui.close(row);
     if (make) try state.startPack(model, r);
+}
+
+/// The row of the pack at `place`, or null for none. The packs of a room
+/// stand under a heading, so it is never the first.
+fn rowOf(rows: []const Row, place: Pack.Place) ?usize {
+    return for (rows, 0..) |row, i| {
+        if (row == .pack and row.pack.pack.place.isSame(place)) break i;
+    } else null;
 }
 
 /// How high the list of `rows` stands: all of them, or up to the middle of

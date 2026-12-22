@@ -370,7 +370,7 @@ fn apply(model: *Model, update: Worker.Update) Allocator.Error!void {
             .url = try model.keep(uploaded.picture.url),
             .info = try model.keep(uploaded.picture.info),
         }),
-        .pack_saved => model.finishPack(),
+        .pack_saved => |place| try model.finishPack(place),
         .pack_failed => |failed| model.failPack(failed.failure, failed.picture),
         .pack_use_failed => |failed| try model.failUsePack(failed.place, failed.is_on, failed.failure),
         .sent => |sent| {

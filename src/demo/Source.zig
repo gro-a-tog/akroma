@@ -373,12 +373,12 @@ fn run(source: *Source, model: *Model, what: What, now_ms: i64) Allocator.Error!
             };
             const pack = try Pack.parse(arena, new, .{ .place = place, .name = room.name });
             try source.putPack(model, room, place, pack, save.is_new and save.is_everywhere);
-            model.finishPack();
+            try model.finishPack(place);
         },
         .delete_pack => |place| {
             const room = model.roomById(place.room_id) orelse return model.failPack(.unavailable, null);
             try source.putPack(model, room, place, null, false);
-            model.finishPack();
+            try model.finishPack(place);
         },
         .membership => |change| {
             const room = model.room(change.room) orelse return;

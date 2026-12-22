@@ -178,8 +178,8 @@ pub const PackSave = struct {
     uploaded: std.hash_map.Auto(u32, Pack.Edit.Uploaded) = .empty,
 
     pub const Save = struct {
-        /// Where the pack goes. A new one has no state key yet, and the
-        /// source gives it one.
+        /// Where the pack goes. The source gives a new one its state key,
+        /// which this has once the server took it.
         place: Pack.Place = .{},
         is_new: bool = false,
         edit: Pack.Edit = .{},
@@ -858,9 +858,10 @@ pub fn finishPicture(model: *Model, serial: u32, picture: Pack.Edit.Uploaded) Al
     try model.continueSave();
 }
 
-/// Says that the server took the change of the pack.
-pub fn finishPack(model: *Model) void {
+/// Says that the server took the change of the pack at `place`.
+pub fn finishPack(model: *Model, place: Pack.Place) Allocator.Error!void {
     const saving = &model.saving;
+    saving.save.place = try place.clone(model.arena());
     saving.is_pending = false;
     saving.failure = null;
     saving.failed_picture = null;
@@ -1359,7 +1360,8 @@ test "a pack saves once its pictures went up, and one that failed sends only the
     try testing.expectEqualStrings("Cats", ready.edit.name.?);
     try testing.expectEqualStrings("mxc://x/a", ready.edit.changes[0].add.picture.uploaded.url);
     try testing.expectEqualStrings("mxc://x/b", ready.edit.changes[1].add.picture.uploaded.url);
-    model.finishPack();
+    try model.finishPack(.{ .room_id = r.id, .state_key = "a" });
+    try testing.expectEqualStrings("a", model.saving.save.place.state_key);
     try testing.expectEqual(1, model.saving.done);
     try testing.expectEqual(0, model.saving.uploaded.count());
     try testing.expect(!model.saving.is_pending);

@@ -180,8 +180,8 @@ pub const Update = union(enum) {
     /// The server holds the picture that a pack being saved adds as
     /// `serial`.
     picture_uploaded: struct { serial: u32, picture: Pack.Edit.Uploaded },
-    /// The server took the change of a pack.
-    pack_saved,
+    /// The server took the change of the pack at this place.
+    pack_saved: Pack.Place,
     /// The server did not take it, or not `picture`, which it adds.
     pack_failed: struct { failure: Pack.Failure, picture: ?u32 = null },
     /// The server did not take the pack into those used in every room, or
@@ -511,7 +511,7 @@ fn runJob(w: *Worker, batch: *Batch, job: Job) !void {
             try batch.add(.{ .picture_uploaded = .{ .serial = upload.serial, .picture = picture } });
         },
         .save_pack => |save| try w.tellSaved(batch, packs.save(w, batch, save)),
-        .delete_pack => |deletion| try w.tellSaved(batch, packs.delete(w, batch, deletion.place)),
+        .delete_pack => |deletion| try w.tellSaved(batch, if (packs.delete(w, batch, deletion.place)) deletion.place else |err| err),
         .use_pack => |using| packs.use(w, batch, using.place, using.is_on) catch |err| {
             log.info("could not use a pack in every room: {t}", .{err});
             try batch.add(.{ .pack_use_failed = .{ .place = try using.place.clone(batch.arena()), .is_on = using.is_on, .failure = packs.failureOf(w, err) } });
@@ -521,12 +521,12 @@ fn runJob(w: *Worker, batch: *Batch, job: Job) !void {
 }
 
 /// Tells the model how the change of a pack went.
-fn tellSaved(w: *Worker, batch: *Batch, result: anyerror!void) Allocator.Error!void {
-    result catch |err| {
+fn tellSaved(w: *Worker, batch: *Batch, result: anyerror!Pack.Place) Allocator.Error!void {
+    const place = result catch |err| {
         log.info("could not change a pack: {t}", .{err});
         return batch.add(.{ .pack_failed = .{ .failure = packs.failureOf(w, err) } });
     };
-    try batch.add(.pack_saved);
+    try batch.add(.{ .pack_saved = try place.clone(batch.arena()) });
 }
 
 /// What a form says of `err`, which a request of matrix-sdk returned.

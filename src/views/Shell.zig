@@ -589,6 +589,55 @@ fn chooseFiles(w: *zui.testing.Harness.Driver, paths: []const u8) !void {
     try w.settle();
 }
 
+test "the list of packs shows the one just made, however far down it was" {
+    var proof: Proof = undefined;
+    try proof.init(std.testing.allocator);
+    defer proof.deinit();
+    try proof.source.signInNow(&proof.model, proof.now_ms);
+    const model = &proof.model;
+    const r = model.roomById("!random:example.org").?;
+    var packs: [12]Model.Pack = @splat(r.packs[0]);
+    var state_keys: [packs.len][2]u8 = undefined;
+    for (&packs, &state_keys, 'a'..) |*pack, *key, letter| {
+        key.* = .{ 'k', @intCast(letter) };
+        pack.place = .{ .room_id = "!ines:example.org", .state_key = key };
+    }
+    try model.setRoomPacks(model.roomById("!ines:example.org").?, &packs);
+    proof.state.show(r);
+    try proof.open();
+    const w = proof.driver;
+    const delays = Proof.Source.delays;
+    const list: zui.testing.Harness.Target = .{ .id = .named("packs"), .in = .named("card") };
+
+    try w.click(.{ .id = .named("room-menu") });
+    try w.click(.{ .id = .named("packs"), .in = .named("menu") });
+    try w.scroll(list, .{ .y = 400 });
+    const far = try w.scrollOffset(list);
+    try std.testing.expect(far.y > 300);
+    try w.click(.{ .id = .named("new-pack") });
+    try proof.wait(16);
+    try w.typeText("Birds");
+    try w.click(.{ .id = .named("add") });
+    try chooseFiles(w, "/tmp/crow.webp\x00");
+    try w.click(.{ .id = .named("save"), .in = .named("card") });
+    try proof.wait(delays.file);
+    // The server's answer comes, and then the sync that brings the pack.
+    try model.finishPack(.{ .room_id = r.id, .state_key = "new1" });
+    w.window.invalidate();
+    try proof.wait(16);
+    try std.testing.expectEqual(far, try w.scrollOffset(list));
+    try w.expectNoText("Birds");
+    try proof.wait(delays.echo);
+    try w.expectText("Birds");
+    // The heading and the two packs of the room stand above it.
+    try std.testing.expectEqual(30 + (2 * 56), (try w.scrollOffset(list)).y);
+
+    // It moves the list once.
+    try w.scroll(list, .{ .y = 400 });
+    try proof.wait(16);
+    try std.testing.expect((try w.scrollOffset(list)).y > 300);
+}
+
 test "a pack is made in a room, changed, used in every room, and deleted" {
     var proof: Proof = undefined;
     try proof.init(std.testing.allocator);

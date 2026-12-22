@@ -171,14 +171,16 @@ pub fn upload(w: *Worker, batch: *Batch, path: []const u8) !Pack.Edit.Uploaded {
     };
 }
 
-/// Puts the pack of `request` on the server, changed as it says.
-pub fn save(w: *Worker, batch: *Batch, request: Model.PackSave.Save) !void {
+/// Puts the pack of `request` on the server, changed as it says, and
+/// returns where it is.
+pub fn save(w: *Worker, batch: *Batch, request: Model.PackSave.Save) !Pack.Place {
     const arena = batch.arena();
     var place = request.place;
     if (request.is_new) place.state_key = newStateKey(request.edit);
     const content = try fetch(w, arena, place) orelse std.json.Value.null;
     try put(w, arena, place, try request.edit.apply(arena, content));
     if (request.is_new and request.is_everywhere) try use(w, batch, place, true);
+    return place;
 }
 
 /// The state key of a new pack: the media id of its first picture. The

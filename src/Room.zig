@@ -91,6 +91,8 @@ pub const Allowed = struct {
     redact_own: bool = true,
     /// Deleting the messages of others.
     redact_other: bool = false,
+    /// Making and changing image packs, by the event that holds them.
+    edit_packs: std.EnumSet(Pack.Event) = .empty,
 };
 
 /// One member: who it is and how far it may act, from `m.room.member` and

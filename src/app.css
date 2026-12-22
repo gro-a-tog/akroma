@@ -844,3 +844,100 @@ dialog::backdrop {
   min-height: 28px;
   padding: 3px 12px;
 }
+
+/* The dialog of image packs: the paper card again, with a line between the
+   packs and between the pictures of one. Meniscus has no switch, so one is
+   written here from its tokens, and its segments, which are a pale face on
+   glass, take the well of paper. */
+.pack-card {
+  --paper-well: color-mix(in srgb, var(--ink) 6%, var(--paper));
+  background-color: var(--paper);
+  color: var(--ink);
+  border-radius: var(--radius-container);
+  box-shadow: var(--glass-shadow);
+}
+
+.pack-card .segments {
+  background-color: var(--paper-well);
+}
+
+.pack-card .segment.on {
+  background-color: var(--paper);
+}
+
+/* In the dark the well is paler than the paper, so the segment that is on
+   is paler still. */
+@media (prefers-color-scheme: dark) {
+  .pack-card .segment.on {
+    background-color: color-mix(in srgb, var(--ink) 18%, var(--paper));
+  }
+}
+
+.segment:focus-visible,
+.switch:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+}
+
+.pack-card .field {
+  border-color: var(--line);
+}
+
+.pack-card .field:focus-within {
+  border-color: var(--accent-line);
+}
+
+.pack-card .field:invalid {
+  border-color: var(--danger);
+}
+
+.pack-card .sticker-well {
+  background-color: var(--paper-well);
+}
+
+.pack-row {
+  border-radius: var(--radius-button);
+}
+
+.pack-row:hover {
+  background-color: var(--current-line);
+}
+
+.pack-picture {
+  border-radius: var(--radius-chip);
+}
+
+.pack-picture.refused {
+  outline: 2px solid var(--danger);
+  outline-offset: 1px;
+}
+
+.switch {
+  padding: 4px 0;
+  border-radius: var(--radius-chip);
+  color: var(--ink-secondary);
+  font-size: var(--type-caption);
+  cursor: pointer;
+}
+
+.switch-track {
+  border-radius: 999px;
+  background-color: color-mix(in srgb, var(--ink) 22%, var(--paper));
+  transition: background-color var(--duration-small) var(--ease-out);
+}
+
+.switch.on .switch-track {
+  background-color: var(--accent);
+}
+
+.switch-knob {
+  border-radius: 999px;
+  background-color: #ffffff;
+  box-shadow: var(--shadow);
+  transform: translateX(0);
+  transition: transform var(--duration-small) var(--ease-out);
+}
+
+.switch.on .switch-knob {
+  transform: translateX(14px);
+}

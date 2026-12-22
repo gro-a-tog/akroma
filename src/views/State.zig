@@ -14,6 +14,8 @@ const playing = @import("playing.zig");
 const Zone = @import("Zone.zig");
 const Completion = @import("Completion.zig");
 const StickerPicker = @import("StickerPicker.zig");
+const PackEditor = @import("PackEditor.zig");
+const PackPage = @import("PackPage.zig");
 
 gpa: Allocator,
 revision: u64 = 0,
@@ -68,6 +70,14 @@ viewing: ?Viewing = null,
 /// it is sent, and how many were pasted, which names each to zui.
 pasted: ?Pasted = null,
 pastes: u32 = 0,
+/// The room whose packs the dialog of packs shows, the pack it edits, and
+/// the rows of its list, which it fills as it renders. The editor stays
+/// after the dialog closed while the server takes its pack.
+packs_room: ?Room.Key = null,
+pack_editor: ?PackEditor = null,
+pack_rows: std.ArrayList(PackPage.Row) = .empty,
+/// How many pictures the editors had, which numbers each.
+pack_pictures: u32 = 0,
 /// The video that the theater shows over the whole window, with the player
 /// that its message's view handed over, until that view takes it back.
 watching: ?Watching = null,
@@ -170,6 +180,8 @@ pub fn deinit(state: *State) void {
     state.draft.deinit(state.gpa);
     state.emoticons.deinit();
     state.stickers.deinit();
+    if (state.pack_editor) |*editor| editor.deinit();
+    state.pack_rows.deinit(state.gpa);
     // A video that no view took back. The window that showed it is gone.
     if (state.watching) |watching| watching.deinit();
     state.dropPaste();
@@ -332,6 +344,104 @@ pub fn forgetSecret(state: *State) void {
 /// Shows the account's security page, or hides it.
 pub fn showSecurity(state: *State, is_shown: bool) void {
     state.is_security_shown = is_shown;
+    state.touch();
+}
+
+/// Shows the packs of `r`, and those of the user's other rooms.
+pub fn showPacks(state: *State, r: *const Room) void {
+    state.packs_room = r.key;
+    state.touch();
+}
+
+pub fn closePacks(state: *State) void {
+    state.packs_room = null;
+    state.touch();
+}
+
+/// Closes the dialog of packs and drops what the editor holds, as a
+/// sign-out does.
+pub fn dropPacks(state: *State) void {
+    if (state.packs_room == null and state.pack_editor == null) return;
+    state.closePackEditor();
+    state.closePacks();
+}
+
+/// The rows of the dialog of packs: the account's own, those of `r`, and
+/// those of its other rooms. They hold until the next call.
+pub fn listPacks(state: *State, model: *const Model, r: *const Room) Allocator.Error![]const PackPage.Row {
+    state.pack_rows.clearRetainingCapacity();
+    // Only the account's own has no room.
+    for (model.packs) |*pack| if (pack.place.room_id.len == 0) try state.pack_rows.append(state.gpa, .{ .pack = .{ .pack = pack } });
+    if (r.packs.len != 0) try state.pack_rows.append(state.gpa, .{ .heading = "In this room" });
+    for (r.packs) |*pack| try state.pack_rows.append(state.gpa, .{ .pack = .{ .pack = pack } });
+    var has_heading = false;
+    for (model.joined.items) |other| {
+        if (other == r or other.packs.len == 0) continue;
+        if (!has_heading) try state.pack_rows.append(state.gpa, .{ .heading = "In your other rooms" });
+        has_heading = true;
+        for (other.packs) |*pack| try state.pack_rows.append(state.gpa, .{ .pack = .{ .pack = pack, .room_name = other.name } });
+    }
+    return state.pack_rows.items;
+}
+
+/// Opens the editor of a new pack for `r`.
+pub fn startPack(state: *State, model: *Model, r: *const Room) Allocator.Error!void {
+    state.openPackEditor(model, try .initNew(state.gpa, r.id));
+}
+
+/// Opens the editor of `pack`.
+pub fn editPack(state: *State, model: *Model, pack: *const Model.Pack) Allocator.Error!void {
+    state.openPackEditor(model, try .init(state.gpa, pack, &state.pack_pictures));
+}
+
+fn openPackEditor(state: *State, model: *Model, editor: PackEditor) void {
+    model.clearPackFailure();
+    state.closePackEditor();
+    state.pack_editor = editor;
+}
+
+/// Closes the editor, and forgets why its last save failed.
+pub fn leavePackEditor(state: *State, model: *Model) void {
+    model.clearPackFailure();
+    state.closePackEditor();
+}
+
+pub fn closePackEditor(state: *State) void {
+    if (state.pack_editor) |*editor| editor.deinit();
+    state.pack_editor = null;
+    state.touch();
+}
+
+/// Adds the picture at `path` to the pack being edited.
+pub fn addPicture(state: *State, path: []const u8) Allocator.Error!void {
+    const editor = if (state.pack_editor) |*editor| editor else return;
+    try editor.addFile(path, state.pack_pictures);
+    state.pack_pictures +%= 1;
+    state.touch();
+}
+
+/// Asks the model to save the pack being edited.
+pub fn savePack(state: *State, model: *Model) Allocator.Error!void {
+    const editor = if (state.pack_editor) |*editor| editor else return;
+    var scratch: std.heap.ArenaAllocator = .init(state.gpa);
+    defer scratch.deinit();
+    editor.asked = model.saving.done;
+    editor.is_deleting = false;
+    try model.savePack(.{
+        .place = editor.place,
+        .is_new = editor.is_new,
+        .edit = try editor.edit(scratch.allocator()),
+        .is_everywhere = editor.is_everywhere,
+    });
+    state.touch();
+}
+
+/// Asks the model to delete the pack being edited.
+pub fn deletePack(state: *State, model: *Model) Allocator.Error!void {
+    const editor = if (state.pack_editor) |*editor| editor else return;
+    editor.asked = model.saving.done;
+    editor.is_deleting = true;
+    try model.deletePack(editor.place);
     state.touch();
 }
 

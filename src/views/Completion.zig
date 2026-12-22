@@ -278,13 +278,13 @@ fn nextKey(text: []const u8, shortcode: []const u8) ?[]const u8 {
 
 const testing = std.testing;
 
-const cats: Pack = .{ .room_id = "!a:x", .state_key = "cats", .name = "Cats", .images = &.{
+const cats: Pack = .{ .place = .{ .room_id = "!a:x", .state_key = "cats" }, .name = "Cats", .images = &.{
     .{ .shortcode = "cat_wave", .source = "mxc://x/1", .body = "a waving cat" },
     .{ .shortcode = "big_cat", .source = "mxc://x/2" },
     .{ .shortcode = "party", .source = "mxc://x/3" },
     .{ .shortcode = "party_cat", .source = "mxc://x/6", .usages = .initOne(.sticker) },
 } };
-const club: Pack = .{ .room_id = "!a:x", .state_key = "", .name = "The Zig Club!", .images = &.{
+const club: Pack = .{ .place = .{ .room_id = "!a:x" }, .name = "The Zig Club!", .images = &.{
     .{ .shortcode = "party", .source = "mxc://x/4" },
     .{ .shortcode = "Zig", .source = "mxc://x/5" },
 } };

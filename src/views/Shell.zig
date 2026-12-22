@@ -21,6 +21,7 @@ const Members = @import("Members.zig");
 const viewer = @import("viewer.zig");
 const Theater = @import("Theater.zig");
 const PasteDialog = @import("PasteDialog.zig");
+const PackPage = @import("PackPage.zig");
 const TrustPage = @import("TrustPage.zig");
 const security_page = @import("security_page.zig");
 const verification = @import("verification.zig");
@@ -37,6 +38,7 @@ pub fn render(shell: *Shell, ui: *Ui, props: Props) !void {
     defer ui.close(page);
 
     if (model.session == null) {
+        state.dropPacks();
         _ = ui.mount(sign_in, .{ .model = model, .state = state, .revision = model.revision, .state_revision = state.revision }, .{
             .id = .named("sign-in"),
             .width = .fill,
@@ -100,6 +102,18 @@ fn dialogs(ui: *Ui, model: *Model, state: *State) !void {
         box.id = .named("paste");
         const name = if (model.room(pasted.room)) |r| r.name else "the room";
         _ = ui.mount(PasteDialog, .{ .state = state, .pasted = pasted, .room_name = name }, box);
+    };
+    if (state.packs_room) |key| if (model.room(key)) |r| {
+        var box = slot;
+        box.id = .named("packs");
+        _ = ui.mount(PackPage, .{
+            .model = model,
+            .state = state,
+            .room = r,
+            .packs_revision = model.packs_revision,
+            .state_revision = state.revision,
+            .saving = .of(&model.saving),
+        }, box);
     };
     if (state.is_security_shown) {
         var box = slot;
@@ -565,6 +579,129 @@ fn pasteFromClipboard(w: *zui.testing.Harness.Driver, offered: zui.desktop.Conte
     try w.act(&.{.{ .paste = .{ .selection = .clipboard, .text = if (content == .text) words else picture, .content = content } }});
 }
 
+/// Answers the file dialog that the window asked for with `paths`, each of
+/// which ends in a zero.
+fn chooseFiles(w: *zui.testing.Harness.Driver, paths: []const u8) !void {
+    const exchange = &w.window.core.exchange;
+    const asked = exchange.asked.items[exchange.asked.items.len - 1];
+    try std.testing.expect(asked.request == .file);
+    try w.window.answer(&.{ .view = asked.view, .id = asked.id, .answer = .{ .chosen = .{ .bytes = paths } } });
+    try w.settle();
+}
+
+test "a pack is made in a room, changed, used in every room, and deleted" {
+    var proof: Proof = undefined;
+    try proof.init(std.testing.allocator);
+    defer proof.deinit();
+    try proof.source.signInNow(&proof.model, proof.now_ms);
+    const model = &proof.model;
+    const r = model.roomById("!random:example.org").?;
+    const other = model.roomById("!ines:example.org").?;
+    proof.state.show(r);
+    try proof.open();
+    const w = proof.driver;
+    try proof.wait(16);
+    const delays = Proof.Source.delays;
+    const dialog: zui.Tape.Id = .named("card");
+
+    try w.click(.{ .id = .named("room-menu") });
+    try w.click(.{ .id = .named("packs"), .in = .named("menu") });
+    try w.expectText("In this room");
+    try w.expectText("In your other rooms");
+    // Only a moderator may change the pack of the other room.
+    try std.testing.expectError(error.TargetNotFound, w.find(.{ .id = .named("edit"), .in = .index(4) }));
+
+    // A new pack takes two files, and the name that one of them gives.
+    try w.click(.{ .id = .named("new-pack") });
+    try proof.wait(16);
+    try w.typeText("Birds");
+    try w.click(.{ .id = .named("save"), .in = dialog });
+    try std.testing.expect(!model.saving.is_pending);
+    try w.click(.{ .id = .named("add") });
+    try chooseFiles(w, "/tmp/blue tit.png\x00/tmp/crow.webp\x00");
+    const editor = &proof.state.pack_editor.?;
+    try std.testing.expectEqualStrings("blue_tit", editor.entries.items[0].shortcode.bytes.items);
+    const crow: zui.Tape.Id = .index(editor.entries.items[1].serial);
+    try w.click(.{ .id = .named("body"), .in = crow });
+    try w.typeText("a crow");
+    try w.click(.{ .id = .named("shortcode"), .in = crow });
+    try w.key("end");
+    try w.typeText(" 2");
+    try w.expectText("A name has only the letters A to Z, digits, hyphens and underscores.");
+    try w.key("backspace");
+    try w.key("backspace");
+    try w.click(.{ .id = .named("stickers"), .in = dialog });
+    try w.click(.{ .id = .named("save"), .in = dialog });
+    try w.expectText("0 of 2 new pictures are on the server.");
+    try proof.wait(delays.file);
+    try w.expectText("1 of 2 new pictures are on the server.");
+    try std.testing.expect(try w.isFocused(.{ .id = .named("close"), .in = dialog }));
+    // The dialog may close, and the save goes on.
+    try w.key("escape");
+    try std.testing.expectEqual(null, proof.state.packs_room);
+    try proof.wait(delays.file);
+    try proof.wait(delays.echo);
+    try std.testing.expectEqual(3, r.packs.len);
+    const birds = r.packs[2];
+    try std.testing.expectEqualStrings("Birds", birds.name);
+    try std.testing.expectEqualStrings("a crow", birds.images[1].body.?);
+    try std.testing.expect(birds.usages.eql(.initOne(.sticker)));
+    try std.testing.expect(birds.isIn(model.packs));
+
+    // It opens again from the picker, with the list, and leaves the other
+    // rooms at a click.
+    try w.click(.{ .id = .named("stickers-tool") });
+    try w.click(.{ .id = .named("packs"), .in = .named("stickers") });
+    try std.testing.expectEqual(null, proof.state.pack_editor);
+    try w.click(.{ .id = .named("everywhere"), .in = .index(3) });
+    try std.testing.expect(!birds.isIn(model.packs));
+
+    // Escape asks before it drops a change.
+    const questions = zui.dialog.ids;
+    try w.click(.{ .id = .named("edit"), .in = .index(3) });
+    try proof.wait(16);
+    try w.key("escape");
+    try std.testing.expectEqual(null, proof.state.pack_editor);
+    try w.click(.{ .id = .named("edit"), .in = .index(3) });
+    try proof.wait(16);
+    try w.key("end");
+    try w.typeText(" of town");
+    try w.key("escape");
+    try w.expectText("Discard your changes?");
+    try w.click(.{ .id = .index(0), .in = questions.answers });
+    try std.testing.expectEqualStrings("Birds of town", proof.state.pack_editor.?.name.bytes.items);
+    try w.click(.{ .id = .named("remove"), .in = .index(proof.state.pack_editor.?.entries.items[0].serial) });
+    try w.click(.{ .id = .named("save"), .in = dialog });
+    try proof.wait(delays.echo);
+    try std.testing.expectEqual(null, proof.state.pack_editor);
+    try w.expectText("Birds of town");
+    try w.expectText("1 sticker");
+    try std.testing.expectEqual(1, r.packs[2].images.len);
+
+    try w.click(.{ .id = .named("edit"), .in = .index(3) });
+    try w.click(.{ .id = .named("delete"), .in = dialog });
+    try w.click(.{ .id = .index(1), .in = questions.answers });
+    try w.expectText("Deleting the pack…");
+    try proof.wait(delays.echo);
+    try std.testing.expectEqual(2, r.packs.len);
+    try w.expectNoText("Birds of town");
+    try proof.wait(16);
+    try w.key("escape");
+    try std.testing.expectEqual(null, proof.state.packs_room);
+
+    // A room with no sticker offers the packs, and one whose settings the
+    // user may not change makes no pack.
+    try model.setPacks(&.{});
+    try proof.switchTo(other);
+    try proof.wait(16);
+    try w.click(.{ .id = .named("stickers-tool") });
+    try w.expectText("No stickers yet");
+    try w.click(.{ .id = .named("packs"), .in = .named("stickers") });
+    try w.expectText("In your other rooms");
+    try w.click(.{ .id = .named("new-pack") });
+    try std.testing.expectEqual(null, proof.state.pack_editor);
+}
+
 test "a picture pasted into the composer asks before it goes, and Ctrl+Shift+V pastes text where the clipboard has it" {
     var proof: Proof = undefined;
     try proof.init(std.testing.allocator);
@@ -690,7 +827,7 @@ test "the emoticon tool opens every emoticon, a click picks one, and a press out
     var images: [40]Model.Pack.Image = undefined;
     var names: [images.len][8]u8 = undefined;
     for (&images, &names, 0..) |*image, *name, i| image.* = .{ .shortcode = try std.mem.print(name, "many_{d:0>2}", .{i}), .source = "mxc://example.org/cat" };
-    try proof.model.setRoomPacks(r, &.{.{ .room_id = r.id, .name = "Many", .images = &images }});
+    try proof.model.setRoomPacks(r, &.{.{ .place = .{ .room_id = r.id }, .name = "Many", .images = &images }});
     try proof.switchTo(r);
     try proof.wait(16);
 
@@ -793,7 +930,7 @@ test "the sticker tool opens the stickers, which a click or the keys send, as a 
     // come stay inside the picker, four to a row. Nothing fetches here, so
     // no picture comes.
     const wordy: Model.Pack.Image = .{ .shortcode = "wordy", .source = "", .body = "a description that is much longer than the sticker is wide" };
-    try proof.model.setRoomPacks(r, &.{.{ .room_id = r.id, .name = "A pack whose name is a good deal longer than the picker is wide", .images = &@as([9]Model.Pack.Image, @splat(wordy)) }});
+    try proof.model.setRoomPacks(r, &.{.{ .place = .{ .room_id = r.id }, .name = "A pack whose name is a good deal longer than the picker is wide", .images = &@as([9]Model.Pack.Image, @splat(wordy)) }});
     w.window.invalidate();
     try w.settle();
     try w.click(tool);

@@ -11,6 +11,7 @@ const Allocator = std.mem.Allocator;
 const Model = @import("../Model.zig");
 const Formatted = Model.Formatted;
 const Room = Model.Room;
+const Pack = Model.Pack;
 const Cache = @import("../media.zig").Cache;
 const content = @import("content.zig");
 const pictures = @import("pictures.zig");
@@ -39,6 +40,8 @@ signed_in_ms: i64 = 0,
 next_event: u32 = 0,
 /// How many rooms the user made, which numbers the next one's id.
 next_room: u32 = 0,
+/// How many image packs the user made, which numbers the next one's key.
+next_pack: u32 = 0,
 
 /// The cats of the media repository, with the color of each and how many
 /// pixels wide it is.
@@ -98,6 +101,10 @@ const What = union(enum) {
     invited: struct { room: Room.Key, user_id: []const u8 },
     /// The room the user asked for, by its name, is made.
     created: []const u8,
+    /// The picture at `path`, which a pack being saved adds, went up.
+    picture: @FieldType(Model.Request, "upload_picture"),
+    save_pack: Model.PackSave.Save,
+    delete_pack: Pack.Place,
 };
 
 const History = struct {
@@ -158,16 +165,21 @@ pub fn fetch(source: *const Source, cache: *Cache) void {
     while (true) {
         const entry = (cache.next() catch return) orelse return;
         cache.io.sleep(.fromMilliseconds(delays.file), .awake) catch return;
-        cache.finish(entry, source.file(cache.gpa, entry.request) catch .failed);
+        cache.finish(entry, source.file(cache.gpa, cache.io, entry.request) catch .failed);
     }
 }
 
 /// The file `request` asks for, whatever its size, in a copy of its own.
-fn file(source: *const Source, gpa: Allocator, request: Cache.Request) Allocator.Error!Cache.Result {
+fn file(source: *const Source, gpa: Allocator, io: std.Io, request: Cache.Request) !Cache.Result {
     const uri = switch (request.source) {
         .url => |uri| uri,
-        .encrypted, .local => return .failed,
+        .local => |path| return readFile(gpa, io, path),
+        .encrypted => return .failed,
     };
+    if (std.mem.cutPrefix(u8, uri, uploads)) |name| {
+        var buffer: [std.Io.Dir.max_path_bytes]u8 = undefined;
+        return readFile(gpa, io, try std.fmt.hexToBytes(&buffer, name));
+    }
     const bytes = if (std.mem.eql(u8, uri, content.media.ridge))
         source.landscapes[1].bytes
     else for (cat_files, source.cats) |cat_file, cat| {
@@ -178,6 +190,14 @@ fn file(source: *const Source, gpa: Allocator, request: Cache.Request) Allocator
         .play, .save => .failed,
     };
 }
+
+fn readFile(gpa: Allocator, io: std.Io, path: []const u8) !Cache.Result {
+    return .{ .bytes = try std.Io.Dir.cwd().readFileAlloc(io, path, gpa, .limited(64 * 1024 * 1024)) };
+}
+
+/// Where the pictures that the user uploads are. Each is named by the
+/// digits of its path on this machine, where it stays.
+const uploads = "mxc://example.org/upload-";
 
 /// When the source next has something to do, in milliseconds since the
 /// epoch, or null when it waits only for the views.
@@ -190,8 +210,7 @@ pub fn nextDue(source: *const Source, model: *const Model) ?i64 {
 /// Takes what the views asked, and does what has come due by `now_ms`, in
 /// milliseconds since the epoch.
 pub fn serve(source: *Source, model: *Model, now_ms: i64) Allocator.Error!void {
-    try model.takeRequests(&source.requests);
-    for (source.requests.items) |request| try source.take(request, now_ms);
+    try source.takeRequests(model, now_ms);
     while (source.schedule.items.len != 0 and source.schedule.items[0].due_ms <= now_ms) {
         const scheduled = source.schedule.orderedRemove(0);
         try source.run(model, scheduled.what, now_ms);
@@ -200,6 +219,13 @@ pub fn serve(source: *Source, model: *Model, now_ms: i64) Allocator.Error!void {
         try source.tick(model, now_ms);
         source.next_tick_ms = now_ms + source.random().intRangeAtMost(i64, delays.tick_least, delays.tick_most);
     }
+    // The answer for one picture of a pack asks for the next.
+    try source.takeRequests(model, now_ms);
+}
+
+fn takeRequests(source: *Source, model: *Model, now_ms: i64) Allocator.Error!void {
+    try model.takeRequests(&source.requests);
+    for (source.requests.items) |request| try source.take(request, now_ms);
 }
 
 /// Signs the demo account in at once, as the command line's `--signed-in`
@@ -231,8 +257,11 @@ fn take(source: *Source, request: Model.Request, now_ms: i64) Allocator.Error!vo
         .join => |join| try source.later(now_ms + delays.membership, .{ .membership = .{ .room = join.room, .membership = .join } }),
         .invite => |invitation| try source.later(now_ms + delays.membership, .{ .invited = .{ .room = invitation.room, .user_id = invitation.user_id } }),
         .create => |create| try source.later(now_ms + delays.membership, .{ .created = create.name }),
+        .upload_picture => |upload| try source.later(now_ms + delays.file, .{ .picture = upload }),
+        .save_pack => |save| try source.later(now_ms + delays.echo, .{ .save_pack = save }),
+        .delete_pack => |deletion| try source.later(now_ms + delays.echo, .{ .delete_pack = deletion.place }),
         // The server takes these as they are, and the model shows them.
-        .edit, .react, .redact, .read, .typing => {},
+        .edit, .react, .redact, .read, .typing, .use_pack => {},
         // The demo encrypts nothing, so it sets no trust up and verifies
         // no one; its model shows no step that asks for a secret.
         .trust => {},
@@ -319,11 +348,37 @@ fn run(source: *Source, model: *Model, what: What, now_ms: i64) Allocator.Error!
             });
             try room.members.append(model.arena(), .{ .user_id = content.account.user_id, .display_name = content.account.display_name, .power_level = 100 });
             room.allowed.redact_other = true;
+            room.allowed.edit_packs = .full;
             room.joined_member_count = 1;
             room.has_more = false;
             room.latest_ts = now_ms;
             model.sortRooms(room);
             model.finishCreate(room);
+        },
+        .picture => |picture| {
+            try model.finishPicture(picture.serial, .{ .url = try model.arena().print(uploads ++ "{x}", .{picture.path}), .info = "{}" });
+        },
+        .save_pack => |save| {
+            var place = save.place;
+            if (save.is_new) {
+                source.next_pack += 1;
+                place.state_key = try model.arena().print("new{d}", .{source.next_pack});
+            }
+            const room = model.roomById(place.room_id) orelse return model.failPack(.unavailable, null);
+            const arena = model.arena();
+            const old = if (model.packAt(place)) |pack| try contentOf(arena, pack) else std.json.Value.null;
+            const new = save.edit.apply(arena, old) catch |err| switch (err) {
+                error.OutOfMemory => |e| return e,
+                error.ShortcodeTaken => return model.failPack(.shortcode_taken, null),
+            };
+            const pack = try Pack.parse(arena, new, .{ .place = place, .name = room.name });
+            try source.putPack(model, room, place, pack, save.is_new and save.is_everywhere);
+            model.finishPack();
+        },
+        .delete_pack => |place| {
+            const room = model.roomById(place.room_id) orelse return model.failPack(.unavailable, null);
+            try source.putPack(model, room, place, null, false);
+            model.finishPack();
         },
         .membership => |change| {
             const room = model.room(change.room) orelse return;
@@ -337,6 +392,55 @@ fn run(source: *Source, model: *Model, what: What, now_ms: i64) Allocator.Error!
             }
         },
     }
+}
+
+/// Puts `pack` in place of the one at `place`, or takes that one away, in
+/// `room` and among the packs used in every room.
+fn putPack(source: *Source, model: *Model, room: *Room, place: Pack.Place, pack: ?Pack, is_everywhere: bool) Allocator.Error!void {
+    var packs: std.ArrayList(Pack) = .empty;
+    defer packs.deinit(source.gpa);
+    try source.replacePack(&packs, room.packs, place, pack, true);
+    try model.setRoomPacks(room, packs.items);
+    try source.replacePack(&packs, model.packs, place, pack, is_everywhere);
+    try model.setPacks(packs.items);
+}
+
+/// Fills `out` with `packs`, where `pack` stands for the one at `place`, or
+/// comes last when there is none and it `is_added`.
+fn replacePack(source: *Source, out: *std.ArrayList(Pack), packs: []const Pack, place: Pack.Place, pack: ?Pack, is_added: bool) Allocator.Error!void {
+    out.clearRetainingCapacity();
+    for (packs) |each| if (!each.place.isSame(place)) {
+        try out.append(source.gpa, each);
+    } else if (pack) |new| try out.append(source.gpa, new);
+    if (is_added and Pack.find(packs, place) == null) if (pack) |new| try out.append(source.gpa, new);
+}
+
+/// The content of the event that holds `pack`.
+fn contentOf(arena: Allocator, pack: *const Pack) Allocator.Error!std.json.Value {
+    var images: std.json.ObjectMap = .empty;
+    for (pack.images) |image| {
+        var fields: std.json.ObjectMap = .empty;
+        try fields.put(arena, "url", .{ .string = image.source });
+        if (image.body) |body| try fields.put(arena, "body", .{ .string = body });
+        const info = std.json.parseFromSliceLeaky(std.json.Value, arena, image.info, .{}) catch |err| switch (err) {
+            error.OutOfMemory => |e| return e,
+            else => unreachable,
+        };
+        try fields.put(arena, "info", info);
+        try images.put(arena, image.shortcode, .{ .object = fields });
+    }
+    var about: std.json.ObjectMap = .empty;
+    if (pack.is_named) try about.put(arena, "display_name", .{ .string = pack.name });
+    if (!pack.usages.eql(.full)) {
+        var usage: std.json.Array = .empty;
+        var it = pack.usages.iterator();
+        while (it.next()) |each| try usage.append(arena, .{ .string = @tagName(each) });
+        try about.put(arena, "usage", .{ .array = usage });
+    }
+    var whole: std.json.ObjectMap = .empty;
+    try whole.put(arena, "images", .{ .object = images });
+    try whole.put(arena, "pack", .{ .object = about });
+    return .{ .object = whole };
 }
 
 /// The id of a new event, which lives as long as the model.
@@ -389,7 +493,9 @@ fn fill(source: *Source, model: *Model) Allocator.Error!void {
         }
         // The account's level reaches the default level of deleting the
         // messages of others when it moderates the room.
-        room.allowed.redact_other = std.mem.findScalar(u8, spec.admins, 0) != null or std.mem.findScalar(u8, spec.moderators, 0) != null;
+        const is_moderator = std.mem.findScalar(u8, spec.admins, 0) != null or std.mem.findScalar(u8, spec.moderators, 0) != null;
+        room.allowed.redact_other = is_moderator;
+        if (is_moderator) room.allowed.edit_packs = .full;
         room.joined_member_count = @intCast(spec.members.len - @intFromBool(spec.inviter != null));
         room.invited_member_count = @intFromBool(spec.inviter != null);
         for (spec.lines, 0..) |line, i| {
@@ -622,4 +728,32 @@ test "a lively source moves the unread counts of the rooms" {
     var after: u64 = 0;
     for (model.joined.items) |r| after += r.notification_count;
     try testing.expect(after > before);
+}
+
+test "a picture that the user uploads comes back from the demo's server" {
+    var source: Source = try .init(testing.allocator, .{ .is_lively = false });
+    defer source.deinit();
+    var model: Model = .init(testing.allocator);
+    defer model.deinit();
+    try source.signInNow(&model, 0);
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = "a b.png", .data = "picture" });
+    const path = try tmp.dir.realPathFileAlloc(testing.io, "a b.png", testing.allocator);
+    defer testing.allocator.free(path);
+    const room = model.roomById("!random:example.org").?;
+    try model.savePack(.{ .place = .{ .room_id = room.id }, .is_new = true, .edit = .{ .changes = &.{
+        .{ .add = .{ .serial = 0, .shortcode = "a_b", .picture = .{ .local = path } } },
+    } } });
+    try source.serve(&model, 0);
+    try source.serve(&model, delays.file);
+    try source.serve(&model, delays.file + delays.echo);
+    try testing.expectEqual(1, model.saving.done);
+    const image = room.packs[2].images[0];
+    const answer = try source.file(testing.allocator, testing.io, .{ .source = .{ .url = image.source }, .want = .whole });
+    defer testing.allocator.free(answer.bytes);
+    try testing.expectEqualStrings("picture", answer.bytes);
+    // A pack that is not for every room stays in its own, under its name.
+    try testing.expectEqual(content.packs.len, model.packs.len);
+    try testing.expectEqualStrings("Random", room.packs[2].name);
 }

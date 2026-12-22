@@ -291,16 +291,7 @@ pub fn nextDue(source: *const Source, model: *const Model) ?i64 {
 /// Hands the worker what the views asked, and writes what it answered into
 /// the model.
 pub fn serve(source: *Source, model: *Model, now_ms: i64) Allocator.Error!void {
-    try model.takeRequests(&source.requests);
-    if (source.requests.items.len != 0) {
-        source.jobs.clearRetainingCapacity();
-        for (source.requests.items) |request| {
-            if (request == .typing and !source.takesTyping(request.typing, now_ms)) continue;
-            const store = if (request == .sign_in) try source.prepareAccount() else null;
-            try source.jobs.append(source.gpa, .{ .request = request, .room_id = roomIdOf(model, request), .store = store });
-        }
-        try source.worker.hand(source.jobs.items);
-    }
+    try source.handRequests(model, now_ms);
     try source.worker.takeReady(&source.batches);
     defer {
         for (source.batches.items) |batch| batch.destroy(source.gpa);
@@ -316,6 +307,20 @@ pub fn serve(source: *Source, model: *Model, now_ms: i64) Allocator.Error!void {
             }
         }
     }
+    // The answer for one picture of a pack asks for the next.
+    try source.handRequests(model, now_ms);
+}
+
+fn handRequests(source: *Source, model: *Model, now_ms: i64) Allocator.Error!void {
+    try model.takeRequests(&source.requests);
+    if (source.requests.items.len == 0) return;
+    source.jobs.clearRetainingCapacity();
+    for (source.requests.items) |request| {
+        if (request == .typing and !source.takesTyping(request.typing, now_ms)) continue;
+        const store = if (request == .sign_in) try source.prepareAccount() else null;
+        try source.jobs.append(source.gpa, .{ .request = request, .room_id = roomIdOf(model, request), .store = store });
+    }
+    try source.worker.hand(source.jobs.items);
 }
 
 /// Whether the worker must hear of `typing`: the user started or stopped,
@@ -334,7 +339,8 @@ fn takesTyping(source: *Source, typing: @FieldType(Model.Request, "typing"), now
 /// The id of the room `request` names, or an empty one.
 fn roomIdOf(model: *const Model, request: Model.Request) []const u8 {
     const key = switch (request) {
-        .sign_in, .sign_out, .create, .trust => return "",
+        // A pack names its room by its id.
+        .sign_in, .sign_out, .create, .trust, .upload_picture, .save_pack, .delete_pack, .use_pack => return "",
         inline else => |named| named.room,
     };
     const r = model.room(key) orelse return "";
@@ -360,6 +366,13 @@ fn apply(model: *Model, update: Worker.Update) Allocator.Error!void {
         .signed_out => model.finishSignOut(),
         .room => |room_update| try applyRoom(model, room_update),
         .packs => |packs| try model.setPacks(packs),
+        .picture_uploaded => |uploaded| try model.finishPicture(uploaded.serial, .{
+            .url = try model.keep(uploaded.picture.url),
+            .info = try model.keep(uploaded.picture.info),
+        }),
+        .pack_saved => model.finishPack(),
+        .pack_failed => |failed| model.failPack(failed.failure, failed.picture),
+        .pack_use_failed => |failed| try model.failUsePack(failed.place, failed.is_on, failed.failure),
         .sent => |sent| {
             const r = model.roomById(sent.room_id) orelse return;
             if (sent.content) |content| model.setSentContent(r, sent.transaction_id, try keepContent(model, r, content));
@@ -955,6 +968,100 @@ test "alice's packs come with the first sync, follow their events, and open agai
     try model.signOut();
     try serveUntil(&source, &model, {}, isSignedOut);
     try testing.expectEqual(0, model.packs.len);
+}
+
+/// Whether the server took `done` changes of packs, or refused one.
+fn isPackAnswered(done: u32, model: *Model) bool {
+    return model.saving.failure != null or model.saving.done == done;
+}
+
+fn hasTwoPictures(_: void, model: *Model) bool {
+    return model.packs.len == 1 and model.packs[0].images.len == 2;
+}
+
+const Used = struct { *Server, []const u8 };
+
+/// Whether the server holds exactly the JSON of `expected` as the packs that
+/// alice uses in every room.
+fn hasUsed(expected: Used, _: *Model) bool {
+    const s, const content = expected;
+    const world = s.hs.lock();
+    defer s.hs.unlock();
+    const held = world.getAccountData("@alice:fake.local", "m.image_pack.rooms") orelse return false;
+    return std.mem.eql(u8, held, content);
+}
+
+test "a change of a pack keeps what the server holds beside it, and uploads its pictures" {
+    const s = try Server.start();
+    defer s.stop();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const png = try zui.image.encodePng(testing.allocator, 3, 2, &@as([3 * 2 * 4]u8, @splat(200)));
+    defer testing.allocator.free(png);
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = "grey.png", .data = png });
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = "notes.txt", .data = "hello" });
+    const picture_path = try tmp.dir.realPathFileAlloc(testing.io, "grey.png", testing.allocator);
+    defer testing.allocator.free(picture_path);
+    const notes_path = try tmp.dir.realPathFileAlloc(testing.io, "notes.txt", testing.allocator);
+    defer testing.allocator.free(notes_path);
+    try s.setAccountData("im.ponies.user_emotes",
+        \\{"images":{"me":{"url":"mxc://fake.local/me","since":1.50}},"pack":{"display_name":"Mine","attribution":"Ada"}}
+    );
+    try s.setState(garden_id, "@alice:fake.local", "m.room.image_pack",
+        \\{"images":{"rose":{"url":"mxc://fake.local/rose"}}}
+    );
+
+    var model: Model = .init(testing.allocator);
+    defer model.deinit();
+    var source: Source = try .init(testing.allocator, testing.io, .{ .timeout_ms = 60_000 });
+    defer source.deinit();
+    try signInAlice(&source, &model, s);
+    const garden = model.roomById(garden_id).?;
+    try testing.expect(garden.allowed.edit_packs.eql(.initMany(&.{ .image_pack, .room_emotes })));
+    try testing.expect(model.canEdit(&garden.packs[0]));
+
+    const mine: Model.Pack.Place = .{ .event = .user_emotes };
+    var changes = [_]Model.Pack.Edit.Change{
+        .{ .edit = .{ .was = "me", .shortcode = "myself", .body = "me" } },
+        .{ .add = .{ .serial = 1, .shortcode = "grey", .picture = .{ .local = picture_path } } },
+        .{ .add = .{ .serial = 2, .shortcode = "notes", .picture = .{ .local = notes_path } } },
+    };
+    try model.savePack(.{ .place = mine, .edit = .{ .changes = &changes } });
+    try serveUntil(&source, &model, @as(u32, 1), isPackAnswered);
+    try testing.expectEqual(Model.Pack.Failure.picture_unreadable, model.saving.failure.?);
+    try testing.expectEqual(2, model.saving.failed_picture.?);
+
+    try model.savePack(.{ .place = mine, .edit = .{ .changes = changes[0..2] } });
+    try serveUntil(&source, &model, @as(u32, 1), isPackAnswered);
+    try testing.expectEqual(null, model.saving.failure);
+    try serveUntil(&source, &model, {}, hasTwoPictures);
+    const grey = model.packs[0].images[1];
+    try testing.expectEqual(3, grey.width);
+    {
+        const world = s.hs.lock();
+        defer s.hs.unlock();
+        var buffer: [512]u8 = undefined;
+        // The picture that went up before the failure did not go again.
+        try testing.expectEqual(1, world.upload_count);
+        try testing.expectEqualStrings(
+            std.mem.print(&buffer, "{{\"images\":{{\"myself\":{{\"url\":\"mxc://fake.local/me\",\"since\":1.50,\"body\":\"me\"}},\"grey\":{{\"url\":\"{s}\",\"info\":{{\"w\":3,\"h\":2,\"mimetype\":\"image/png\",\"size\":{d}}}}}}},\"pack\":{{\"display_name\":\"Mine\",\"attribution\":\"Ada\"}}}}", .{ grey.source, png.len }) catch unreachable,
+            world.getAccountData("@alice:fake.local", "im.ponies.user_emotes").?,
+        );
+    }
+
+    // The specification's account data takes a pack, and both lose it.
+    try s.setAccountData("im.ponies.emote_rooms", "{\"rooms\":{\"!garden:fake.local\":{\"\":{}},\"!chat:fake.local\":{\"\":{}}}}");
+    try model.usePack(&garden.packs[0], true);
+    try serveUntil(&source, &model, Used{ s, "{\"rooms\":{\"!garden:fake.local\":{\"\":{}}}}" }, hasUsed);
+    try model.usePack(&garden.packs[0], false);
+    try serveUntil(&source, &model, Used{ s, "{\"rooms\":{}}" }, hasUsed);
+    try model.deletePack(mine);
+    try serveUntil(&source, &model, @as(u32, 2), isPackAnswered);
+    try testing.expectEqual(null, model.saving.failure);
+    const world = s.hs.lock();
+    defer s.hs.unlock();
+    try testing.expectEqualStrings("{\"rooms\":{\"!chat:fake.local\":{\"\":{}}}}", world.getAccountData("@alice:fake.local", "im.ponies.emote_rooms").?);
+    try testing.expectEqualStrings("{}", world.getAccountData("@alice:fake.local", "im.ponies.user_emotes").?);
 }
 
 /// Whether the newest message of `r` is a sticker that the server took.

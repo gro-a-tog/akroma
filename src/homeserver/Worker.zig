@@ -177,6 +177,16 @@ pub const Update = union(enum) {
     room: RoomUpdate,
     /// The image packs that the account uses in every room.
     packs: []const Pack,
+    /// The server holds the picture that a pack being saved adds as
+    /// `serial`.
+    picture_uploaded: struct { serial: u32, picture: Pack.Edit.Uploaded },
+    /// The server took the change of a pack.
+    pack_saved,
+    /// The server did not take it, or not `picture`, which it adds.
+    pack_failed: struct { failure: Pack.Failure, picture: ?u32 = null },
+    /// The server did not take the pack into those used in every room, or
+    /// out of them.
+    pack_use_failed: struct { place: Pack.Place, is_on: bool, failure: Pack.Failure },
     /// The server took the message the model sends as `transaction_id`.
     /// With a file, `content` is what the message shows of it.
     sent: struct { room_id: []const u8, transaction_id: []const u8, event_id: []const u8, ts: i64, content: ?Room.Content = null },
@@ -493,8 +503,30 @@ fn runJob(w: *Worker, batch: *Batch, job: Job) !void {
             try batch.add(.{ .invited = null });
         },
         .create => |creation| try w.createRoom(batch, creation.name),
+        .upload_picture => |upload| {
+            const picture = packs.upload(w, batch, upload.path) catch |err| {
+                log.info("could not upload {s} for a pack: {t}", .{ upload.path, err });
+                return batch.add(.{ .pack_failed = .{ .failure = packs.failureOf(w, err), .picture = upload.serial } });
+            };
+            try batch.add(.{ .picture_uploaded = .{ .serial = upload.serial, .picture = picture } });
+        },
+        .save_pack => |save| try w.tellSaved(batch, packs.save(w, batch, save)),
+        .delete_pack => |deletion| try w.tellSaved(batch, packs.delete(w, batch, deletion.place)),
+        .use_pack => |using| packs.use(w, batch, using.place, using.is_on) catch |err| {
+            log.info("could not use a pack in every room: {t}", .{err});
+            try batch.add(.{ .pack_use_failed = .{ .place = try using.place.clone(batch.arena()), .is_on = using.is_on, .failure = packs.failureOf(w, err) } });
+        },
         .trust => |request| try trust.runJob(w, batch, request),
     }
+}
+
+/// Tells the model how the change of a pack went.
+fn tellSaved(w: *Worker, batch: *Batch, result: anyerror!void) Allocator.Error!void {
+    result catch |err| {
+        log.info("could not change a pack: {t}", .{err});
+        return batch.add(.{ .pack_failed = .{ .failure = packs.failureOf(w, err) } });
+    };
+    try batch.add(.pack_saved);
 }
 
 /// What a form says of `err`, which a request of matrix-sdk returned.
@@ -1042,6 +1074,7 @@ fn roomUpdateOf(w: *Worker, batch: *Batch, change: matrix.Changes.Change) !RoomU
             .react = levels.allows(me, .{ .send_message = "m.reaction" }),
             .redact_own = levels.allows(me, .redact_own),
             .redact_other = levels.allows(me, .redact_other),
+            .edit_packs = packs.editable(levels, me),
         };
     }
     if (r.membership == .join and (is_new or what.other_state)) {

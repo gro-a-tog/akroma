@@ -155,9 +155,9 @@ fn rowOf(picker: *const StickerPicker, at: usize) usize {
 }
 
 /// Declares the tool that opens the picker, and the picker over it while it
-/// is open. Declares nothing where a message to `r` may be no sticker.
+/// is open. Declares nothing where the account may send `r` no sticker.
 pub fn render(picker: *StickerPicker, ui: *Ui, model: *Model, state: *State, r: *Room) !void {
-    if (!r.allowed.send_sticker or !model.hasImages(r, .sticker)) return picker.close();
+    if (!r.allowed.send_sticker) return picker.close();
     const tool = look.tool(ui, .named("stickers-tool"), icons.sticker, "Stickers", .icon, if (picker.is_open) look.classes.tool_icon_on else look.classes.tool_icon);
     if (ui.wasClicked(tool)) picker.is_open = true;
     if (!picker.is_open) return;
@@ -177,7 +177,9 @@ pub fn render(picker: *StickerPicker, ui: *Ui, model: *Model, state: *State, r: 
     ui.describe(popover, .{ .role = .dialog, .name = "Stickers" });
     if (ui.wasDismissed(popover) or ui.takeAction(popover) == zui.input.actions.dismiss) return state.closeStickers();
 
-    const finder = ui.open(.{ .width = .fill, .key_context = .named("stickers") });
+    if (!model.hasImages(r, .sticker)) return offerPacks(ui, state, r);
+
+    const finder = ui.open(.{ .direction = .row, .width = .fill, .align_cross = .center, .gap = 4, .key_context = .named("stickers") });
     const field = ui.textField(.named("find"), &picker.query.field, .{
         .text = &picker.query.bytes,
         .gpa = picker.gpa,
@@ -185,7 +187,9 @@ pub fn render(picker: *StickerPicker, ui: *Ui, model: *Model, state: *State, r: 
         .classes = look.classes.field,
     });
     ui.describe(field.node, .{ .role = .text_input, .name = "Find a sticker" });
+    const packs = look.tool(ui, .named("packs"), icons.settings, "Packs of stickers and emoticons", .icon, look.classes.tool_icon);
     ui.close(finder);
+    if (ui.wasClicked(packs)) return openPacks(state, r);
     if (field.changed) picker.lookAgain();
     try picker.update(model, r);
     const moved = picker.takeKeys(ui);
@@ -207,6 +211,25 @@ pub fn render(picker: *StickerPicker, ui: *Ui, model: *Model, state: *State, r: 
 
     const chosen = clicked orelse if (field.submitted) picker.selected else null;
     if (chosen) |at| try state.sendSticker(model, r, picker.stickers.items[at].*);
+}
+
+/// What the picker says where no pack has a sticker: how to get one.
+fn offerPacks(ui: *Ui, state: *State, r: *const Room) void {
+    const box = ui.open(.{ .width = .fill, .padding = .all(10), .gap = 10, .align_cross = .center });
+    defer ui.close(box);
+    look.text(ui, "No stickers yet", look.classes.strong, .{});
+    look.text(ui, "Stickers come in packs, which a room holds.", look.classes.caption, .{ .wrap = .words });
+    const open = ui.open(.{ .id = .named("packs"), .clickable = true, .focusable = true, .key_context = look.button_context, .classes = look.classes.droplet });
+    ui.write("Packs…", .{});
+    ui.describe(open, .{ .role = .button });
+    ui.close(open);
+    if (ui.wasClicked(open)) openPacks(state, r);
+}
+
+/// Closes the picker, and shows the packs in its stead.
+fn openPacks(state: *State, r: *const Room) void {
+    state.stickers.close();
+    state.showPacks(r);
 }
 
 /// Takes the arrow keys, and returns where they moved the selection.
@@ -311,8 +334,8 @@ test "the picker lists the stickers of each pack, finds them by name or words, a
     const cat: Pack.Image = .{ .shortcode = "cat", .source = "mxc://x/1", .body = "a ginger one" };
     var inline_only = cat;
     inline_only.usages = .initOne(.emoticon);
-    try model.setPacks(&.{ .{ .name = "Cats", .images = &(@as([6]Pack.Image, @splat(cat))) }, .{ .state_key = "tiny", .name = "Tiny", .images = &.{inline_only} } });
-    try model.setRoomPacks(r, &.{.{ .room_id = "!a:x", .name = "Dogs", .images = &.{
+    try model.setPacks(&.{ .{ .name = "Cats", .images = &(@as([6]Pack.Image, @splat(cat))) }, .{ .place = .{ .state_key = "tiny" }, .name = "Tiny", .images = &.{inline_only} } });
+    try model.setRoomPacks(r, &.{.{ .place = .{ .room_id = "!a:x" }, .name = "Dogs", .images = &.{
         .{ .shortcode = "dog", .source = "mxc://x/2" },
         .{ .shortcode = "Big_Dog", .source = "mxc://x/3" },
     } }});

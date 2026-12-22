@@ -30,11 +30,12 @@ pub const media = struct {
     pub const midnight_sticker = "mxc://example.org/midnight_sticker";
 };
 
-/// The image packs that the account uses in every room: one of emoticons
-/// that go as stickers too, and one of stickers alone.
+/// The image packs of the room "Random", which the account uses in every
+/// room: one of emoticons that go as stickers too, and one of stickers
+/// alone.
 pub const packs = [_]Pack{
     .{
-        .room_id = "!cats:example.org",
+        .place = .{ .room_id = "!random:example.org" },
         .name = "Cats",
         .images = &.{
             .{ .shortcode = "cat", .source = media.cat, .body = "a ginger cat" },
@@ -42,7 +43,7 @@ pub const packs = [_]Pack{
             .{ .shortcode = "cat_gray", .source = media.gray_cat, .body = "a gray cat" },
         },
     },
-    .{ .room_id = "!cats:example.org", .state_key = "big", .name = "Big cats", .images = &big_cats },
+    .{ .place = .{ .room_id = "!random:example.org", .state_key = "big" }, .name = "Big cats", .images = &big_cats },
 };
 
 pub const big_cats = [_]Pack.Image{
@@ -308,7 +309,7 @@ pub const rooms = [_]RoomSpec{
         .members = &.{ 0, 1, 5, 9 },
         .unread = 12,
         // Its cat shares its shortcode with one of the account's.
-        .packs = &.{.{ .room_id = "!wayland:example.org", .name = "Wayland dev", .images = &.{
+        .packs = &.{.{ .place = .{ .room_id = "!wayland:example.org" }, .name = "Wayland dev", .images = &.{
             .{ .shortcode = "cat", .source = media.gray_cat, .body = "the compositor's cat" },
             .{ .shortcode = "mountains", .source = media.ridge },
         } }},
@@ -381,7 +382,7 @@ pub const rooms = [_]RoomSpec{
         },
     },
     .{ .id = "!infra:example.org", .name = "Infrastructure", .members = &.{ 0, 5, 9 }, .lines = &.{.{ .who = 9, .minutes_ago = 330, .text = "The disk on the build machine is at 91%." }} },
-    .{ .id = "!random:example.org", .name = "Random", .members = &.{ 0, 1, 2, 3, 4, 5, 6, 7 }, .lines = &.{.{ .who = 7, .minutes_ago = 75, .text = "Anyone else's cat sit exactly on the keyboard during calls?" }} },
+    .{ .id = "!random:example.org", .name = "Random", .members = &.{ 0, 1, 2, 3, 4, 5, 6, 7 }, .admins = &.{0}, .packs = &packs, .lines = &.{.{ .who = 7, .minutes_ago = 75, .text = "Anyone else's cat sit exactly on the keyboard during calls?" }} },
     .{ .id = "!announce:example.org", .name = "Announcements", .members = &.{ 0, 4 }, .admins = &.{4}, .lines = &.{.{ .who = 4, .minutes_ago = 10000, .text = "Welcome to the example.org community! Read the rules in the topic of each room." }} },
     .{ .id = "!help:example.org", .name = "Help desk", .members = &.{ 0, 1, 11 }, .lines = &.{.{ .who = 11, .minutes_ago = 1440, .text = "How do I export my keys?" }} },
     .{ .id = "!offtopic:example.org", .name = "Off-topic", .members = &.{ 0, 2, 7 }, .lines = &.{.{ .who = 2, .minutes_ago = 1600, .text = "The cherry blossoms are early this year 🌸" }} },

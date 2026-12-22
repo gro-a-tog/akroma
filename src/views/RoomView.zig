@@ -107,6 +107,7 @@ pub fn render(view: *RoomView, ui: *Ui, props: Props) !void {
 
 fn header(view: *RoomView, ui: *Ui, props: Props) !void {
     const r = props.room;
+    const state = props.state;
     const bar = ui.open(.{
         .id = .named("header"),
         .direction = .row,
@@ -157,7 +158,7 @@ fn header(view: *RoomView, ui: *Ui, props: Props) !void {
         .dismiss = .outside_press,
         .key_context = .named("menu"),
         .autofocus = true,
-        .width = .{ .fixed = 220 },
+        .width = .{ .fixed = 236 },
         .padding = .all(5),
         .classes = comptime &.{.named("frost")},
     });
@@ -173,6 +174,10 @@ fn header(view: *RoomView, ui: *Ui, props: Props) !void {
         view.is_invite_open = true;
         view.is_invite_sent = false;
         props.model.clearFailure(&props.model.inviting);
+        is_done = true;
+    }
+    if (RoomList.menuItem(ui, .named("packs"), icons.sticker, "Stickers and emoticons…", false)) {
+        state.showPacks(r);
         is_done = true;
     }
     ui.close(ui.open(.{ .width = .fill, .classes = comptime &.{.named("menu-separator")} }));

@@ -60,6 +60,8 @@ media: ?*Cache = null,
 trust: Trust = .{},
 /// The image packs that the account uses in every room.
 packs: []const Pack = &.{},
+/// The pack that the user saves or deletes, while the source answers.
+saving: PackSave = .{},
 /// Moves when the packs of the account or of a room change.
 packs_revision: u64 = 0,
 /// Moves with every change of the model.
@@ -158,6 +160,46 @@ pub const Form = struct {
     };
 };
 
+/// The change of a pack that the user asked for, one at a time. The pictures
+/// go to the server first, one by one, and then the pack that names them.
+pub const PackSave = struct {
+    is_pending: bool = false,
+    failure: ?Pack.Failure = null,
+    /// The number of the picture that would not go up, where that is why it
+    /// failed.
+    failed_picture: ?u32 = null,
+    /// How many changes the server took, which a view compares with the
+    /// count it knew to see that its own went through.
+    done: u32 = 0,
+    save: Save = .{},
+    /// The pictures that went up, by the number that `Pack.Edit.Added`
+    /// gives each. They stay after a save that failed, so that the next one
+    /// sends only the rest.
+    uploaded: std.hash_map.Auto(u32, Pack.Edit.Uploaded) = .empty,
+
+    pub const Save = struct {
+        /// Where the pack goes. A new one has no state key yet, and the
+        /// source gives it one.
+        place: Pack.Place = .{},
+        is_new: bool = false,
+        edit: Pack.Edit = .{},
+        /// Whether a new pack goes to every room.
+        is_everywhere: bool = false,
+    };
+
+    /// How many of the pictures it adds the server holds, of how many.
+    pub fn progress(saving: *const PackSave) struct { u32, u32 } {
+        var count: u32 = 0;
+        var total: u32 = 0;
+        for (saving.save.edit.changes) |change| {
+            if (change != .add) continue;
+            total += 1;
+            if (change.add.picture == .uploaded or saving.uploaded.contains(change.add.serial)) count += 1;
+        }
+        return .{ count, total };
+    }
+};
+
 /// What a view asked of the source. Each names a room by its key, which
 /// outlives any reordering, and a message by its event id.
 pub const Request = union(enum) {
@@ -197,6 +239,17 @@ pub const Request = union(enum) {
     invite: struct { room: Room.Key, user_id: []const u8 },
     /// `Client.createRoom` of a private room, which matrix-sdk encrypts.
     create: struct { name: []const u8 },
+    /// `Client.upload` of the picture at `path`, which the pack being saved
+    /// adds under the number `serial`.
+    upload_picture: struct { serial: u32, path: []const u8 },
+    /// Changes a pack as the server holds it now. Every picture that it
+    /// adds is uploaded.
+    save_pack: PackSave.Save,
+    /// Empties the event of a pack, since Matrix takes no state away, and
+    /// takes the pack out of those used in every room.
+    delete_pack: struct { place: Pack.Place },
+    /// Uses a pack in every room, or no longer.
+    use_pack: struct { place: Pack.Place, is_on: bool },
     /// Cross-signing, verification, secret storage and key backup.
     trust: Trust.Request,
 };
@@ -215,6 +268,7 @@ pub fn deinit(model: *Model) void {
     model.requests.deinit(model.gpa);
     model.uploads.deinit(model.gpa);
     model.alerts.deinit(model.gpa);
+    model.saving.uploaded.deinit(model.gpa);
     model.trust.deinit(model.gpa);
     model.arena_state.deinit();
     model.* = undefined;
@@ -555,6 +609,78 @@ pub fn createRoom(model: *Model, name: []const u8) Allocator.Error!void {
     model.creating = .{ .is_pending = true };
 }
 
+/// Asks the source to change a pack, or to make a new one, after it uploads
+/// the pictures that the edit adds. One change goes at a time. The model
+/// copies what it keeps.
+pub fn savePack(model: *Model, save: PackSave.Save) Allocator.Error!void {
+    if (model.saving.is_pending) return;
+    model.saving.save = .{
+        .place = try save.place.clone(model.arena()),
+        .is_new = save.is_new,
+        .edit = try save.edit.clone(model.arena()),
+        .is_everywhere = save.is_everywhere,
+    };
+    model.touch();
+    try model.continueSave();
+    model.saving.is_pending = true;
+    model.saving.failure = null;
+    model.saving.failed_picture = null;
+}
+
+/// Asks for the next picture of the pack being saved, or for the pack when
+/// the server holds them all.
+fn continueSave(model: *Model) Allocator.Error!void {
+    const save = model.saving.save;
+    const changes = try model.arena().dupe(Pack.Edit.Change, save.edit.changes);
+    for (changes) |*change| {
+        if (change.* != .add or change.add.picture == .uploaded) continue;
+        const serial = change.add.serial;
+        const picture = model.saving.uploaded.get(serial) orelse
+            return model.queue(.{ .upload_picture = .{ .serial = serial, .path = change.add.picture.local } });
+        change.add.picture = .{ .uploaded = picture };
+    }
+    var ready = save;
+    ready.edit.changes = changes;
+    try model.queue(.{ .save_pack = ready });
+}
+
+/// Asks the source to delete the pack at `place`.
+pub fn deletePack(model: *Model, place: Pack.Place) Allocator.Error!void {
+    if (model.saving.is_pending) return;
+    model.touch();
+    try model.queue(.{ .delete_pack = .{ .place = try place.clone(model.arena()) } });
+    model.saving.save = .{};
+    model.saving.is_pending = true;
+    model.saving.failure = null;
+    model.saving.failed_picture = null;
+}
+
+/// Uses `pack` in every room, or in its own alone, which shows at once.
+pub fn usePack(model: *Model, pack: *const Pack, is_on: bool) Allocator.Error!void {
+    const place = try pack.place.clone(model.arena());
+    model.saving.failure = null;
+    try model.showPackUsed(pack.*, is_on);
+    try model.queue(.{ .use_pack = .{ .place = place, .is_on = is_on } });
+}
+
+fn showPackUsed(model: *Model, pack: Pack, is_on: bool) Allocator.Error!void {
+    var packs: std.ArrayList(Pack) = .empty;
+    defer packs.deinit(model.gpa);
+    for (model.packs) |used| {
+        if (!used.place.isSame(pack.place)) try packs.append(model.gpa, used);
+    }
+    if (is_on) try packs.append(model.gpa, pack);
+    try model.setPacks(packs.items);
+}
+
+/// Forgets why the last change of a pack failed.
+pub fn clearPackFailure(model: *Model) void {
+    if (model.saving.failure == null) return;
+    model.saving.failure = null;
+    model.saving.failed_picture = null;
+    model.touch();
+}
+
 /// Forgets why `form` failed, as when the user edits or closes it.
 pub fn clearFailure(model: *Model, form: *Form) void {
     if (form.failure == null) return;
@@ -682,6 +808,8 @@ pub fn finishSignOut(model: *Model) void {
     model.creating = .{};
     model.inviting = .{};
     model.created = null;
+    model.saving.uploaded.clearRetainingCapacity();
+    model.saving = .{ .done = model.saving.done, .uploaded = model.saving.uploaded };
     model.trust.reset(model.gpa);
     model.packs = &.{};
     model.packs_revision +%= 1;
@@ -718,6 +846,59 @@ fn replacePacks(model: *Model, held: *[]const Pack, packs: []const Pack) Allocat
     held.* = kept;
     model.packs_revision +%= 1;
     model.touch();
+}
+
+/// Says that the server holds the picture that the pack being saved adds as
+/// `serial`, and asks for the next one, or for the pack once it has them
+/// all. The strings must outlive the model.
+pub fn finishPicture(model: *Model, serial: u32, picture: Pack.Edit.Uploaded) Allocator.Error!void {
+    if (!model.saving.is_pending) return;
+    try model.saving.uploaded.put(model.gpa, serial, picture);
+    model.touch();
+    try model.continueSave();
+}
+
+/// Says that the server took the change of the pack.
+pub fn finishPack(model: *Model) void {
+    const saving = &model.saving;
+    saving.is_pending = false;
+    saving.failure = null;
+    saving.failed_picture = null;
+    saving.done +%= 1;
+    saving.uploaded.clearRetainingCapacity();
+    model.touch();
+}
+
+/// Says why the server did not take the change of the pack. `picture` is
+/// the number of the one that would not go up, where that is why.
+pub fn failPack(model: *Model, failure: Pack.Failure, picture: ?u32) void {
+    model.saving.is_pending = false;
+    model.saving.failure = failure;
+    model.saving.failed_picture = picture;
+    model.touch();
+}
+
+/// Says that the server did not take what `usePack` asked for the pack at
+/// `place`, and shows it as it was.
+pub fn failUsePack(model: *Model, place: Pack.Place, is_on: bool, failure: Pack.Failure) Allocator.Error!void {
+    if (model.packAt(place)) |pack| try model.showPackUsed(pack.*, !is_on);
+    model.saving.failure = failure;
+    model.touch();
+}
+
+/// The pack at `place`, or null where the model has none.
+pub fn packAt(model: *const Model, place: Pack.Place) ?*const Pack {
+    if (Pack.find(model.packs, place)) |pack| return pack;
+    const r = model.roomById(place.room_id) orelse return null;
+    return Pack.find(r.packs, place);
+}
+
+/// Whether the account may change `pack`, by its power level in the room
+/// that holds it.
+pub fn canEdit(model: *const Model, pack: *const Pack) bool {
+    if (pack.place.room_id.len == 0) return true;
+    const r = model.roomById(pack.place.room_id) orelse return false;
+    return r.allowed.edit_packs.contains(pack.place.event);
 }
 
 /// Whether a message to `r` may use an image of a pack as `usage`.
@@ -1052,8 +1233,8 @@ test "the packs of a room come after the account's, and one of both comes once" 
     var model: Model = .init(testing.allocator);
     defer model.deinit();
     const r = try model.addRoom(.{ .id = "!a:x", .name = "A" });
-    const cats: Pack = .{ .room_id = "!a:x", .state_key = "cats", .name = "Cats", .images = &.{.{ .shortcode = "cat", .source = "mxc://x/1" }} };
-    const dogs: Pack = .{ .room_id = "!a:x", .state_key = "dogs", .name = "Dogs", .images = &.{.{ .shortcode = "dog", .source = "mxc://x/2" }} };
+    const cats: Pack = .{ .place = .{ .room_id = "!a:x", .state_key = "cats" }, .name = "Cats", .images = &.{.{ .shortcode = "cat", .source = "mxc://x/1" }} };
+    const dogs: Pack = .{ .place = .{ .room_id = "!a:x", .state_key = "dogs" }, .name = "Dogs", .images = &.{.{ .shortcode = "dog", .source = "mxc://x/2" }} };
     try model.setPacks(&.{dogs});
     try model.setRoomPacks(r, &.{ cats, dogs });
     var it = model.packsFor(r);
@@ -1076,7 +1257,7 @@ test "a room offers the packs of its spaces, nearest first, that the user is in"
     var rooms: [names.len]*Room = undefined;
     for (names, &rooms) |id, *r| {
         r.* = try model.addRoom(.{ .id = id, .name = id });
-        try model.setRoomPacks(r.*, &.{.{ .room_id = id, .name = id, .images = &.{.{ .shortcode = "a", .source = "mxc://x/1" }} }});
+        try model.setRoomPacks(r.*, &.{.{ .place = .{ .room_id = id }, .name = id, .images = &.{.{ .shortcode = "a", .source = "mxc://x/1" }} }});
     }
     // The company's own space is the team, which ends there.
     try model.setSpace(rooms[0], names[1]);
@@ -1139,4 +1320,77 @@ test "a sticker shows at once and asks the source to send it, again after it fai
     inline_only.usages = .initOne(.emoticon);
     try model.setPacks(&.{.{ .name = "Cats", .images = &.{inline_only} }});
     try testing.expect(!model.hasImages(r, .sticker));
+}
+
+test "a pack saves once its pictures went up, and one that failed sends only the rest" {
+    var model: Model = .init(testing.allocator);
+    defer model.deinit();
+    const r = try model.addRoom(.{ .id = "!a:example.org", .name = "A" });
+    var requests: std.ArrayList(Request) = .empty;
+    defer requests.deinit(testing.allocator);
+    const save: PackSave.Save = .{ .place = .{ .room_id = r.id }, .is_new = true, .is_everywhere = true, .edit = .{ .name = "Cats", .changes = &.{
+        .{ .add = .{ .serial = 7, .shortcode = "a", .picture = .{ .local = "/a.png" } } },
+        .{ .add = .{ .serial = 9, .shortcode = "b", .picture = .{ .local = "/b.png" } } },
+    } } };
+    try model.savePack(save);
+    // A second change waits for the first.
+    try model.savePack(save);
+    try model.deletePack(.{ .room_id = r.id });
+    try model.takeRequests(&requests);
+    try testing.expectEqual(1, requests.items.len);
+    try testing.expectEqual(7, requests.items[0].upload_picture.serial);
+    try testing.expectEqualStrings("/a.png", requests.items[0].upload_picture.path);
+    try model.finishPicture(7, .{ .url = "mxc://x/a", .info = "{}" });
+    try testing.expectEqual(.{ 1, 2 }, model.saving.progress());
+    try model.takeRequests(&requests);
+    try testing.expectEqual(9, requests.items[0].upload_picture.serial);
+    model.failPack(.picture_too_large, 9);
+    try testing.expectEqual(9, model.saving.failed_picture.?);
+
+    try model.savePack(save);
+    try testing.expectEqual(null, model.saving.failure);
+    try model.takeRequests(&requests);
+    try testing.expectEqual(1, requests.items.len);
+    try testing.expectEqual(9, requests.items[0].upload_picture.serial);
+    try model.finishPicture(9, .{ .url = "mxc://x/b", .info = "{}" });
+    try model.takeRequests(&requests);
+    const ready = requests.items[0].save_pack;
+    try testing.expect(ready.is_new and ready.is_everywhere);
+    try testing.expectEqualStrings("Cats", ready.edit.name.?);
+    try testing.expectEqualStrings("mxc://x/a", ready.edit.changes[0].add.picture.uploaded.url);
+    try testing.expectEqualStrings("mxc://x/b", ready.edit.changes[1].add.picture.uploaded.url);
+    model.finishPack();
+    try testing.expectEqual(1, model.saving.done);
+    try testing.expectEqual(0, model.saving.uploaded.count());
+    try testing.expect(!model.saving.is_pending);
+}
+
+test "a pack is used in every room at once, and goes back when the server refuses" {
+    var model: Model = .init(testing.allocator);
+    defer model.deinit();
+    const r = try model.addRoom(.{ .id = "!a:example.org", .name = "A" });
+    const other = try model.addRoom(.{ .id = "!b:example.org", .name = "B" });
+    const place: Pack.Place = .{ .room_id = r.id, .state_key = "cats" };
+    try model.setRoomPacks(r, &.{.{ .place = place, .name = "Cats", .images = &.{.{ .shortcode = "cat", .source = "mxc://x/cat" }} }});
+    const cats = model.packAt(place).?;
+    try testing.expect(!model.canEdit(cats));
+    r.allowed.edit_packs.insert(.room_emotes);
+    try testing.expect(!model.canEdit(cats));
+    r.allowed.edit_packs.insert(.image_pack);
+    try testing.expect(model.canEdit(cats));
+
+    try testing.expect(!model.hasImages(other, .sticker));
+    try model.usePack(cats, true);
+    try testing.expect(model.hasImages(other, .sticker));
+    try model.failUsePack(place, true, .unavailable);
+    try testing.expect(!model.hasImages(other, .sticker));
+    try testing.expectEqual(Pack.Failure.unavailable, model.saving.failure.?);
+    try model.usePack(cats, true);
+    try model.usePack(&model.packs[0], false);
+    try testing.expectEqual(0, model.packs.len);
+    var requests: std.ArrayList(Request) = .empty;
+    defer requests.deinit(testing.allocator);
+    try model.takeRequests(&requests);
+    try testing.expectEqual(3, requests.items.len);
+    try testing.expect(!requests.items[2].use_pack.is_on);
 }

@@ -202,11 +202,13 @@ fn tagOf(kind: Kind) []const u8 {
 }
 
 /// Writes the tree's text with no formatting, each block on a line of
-/// its own, as a quote of the message shows it. A writer of a fixed buffer
-/// that fills ends it with `error.WriteFailed`, and keeps what fit.
+/// its own, and `spoiler_text` in place of a spoiler. A writer of a fixed
+/// buffer that fills ends it with `error.WriteFailed`, and keeps what fit.
 pub fn writePlain(formatted: Formatted, w: *Writer) Writer.Error!void {
     var is_line_start = true;
-    for (formatted.nodes) |node| {
+    var i: usize = 0;
+    while (i < formatted.nodes.len) {
+        const node = formatted.nodes[i];
         if (node.kind.isBlock() and !is_line_start) {
             try w.writeByte('\n');
             is_line_start = true;
@@ -220,10 +222,20 @@ pub fn writePlain(formatted: Formatted, w: *Writer) Writer.Error!void {
                 try w.writeByte('\n');
                 is_line_start = true;
             },
+            .spoiler => {
+                try w.writeAll(spoiler_text);
+                is_line_start = false;
+                i = node.end;
+                continue;
+            },
             else => {},
         }
+        i += 1;
     }
 }
+
+/// What plain text shows of a spoiler, which it must not give away.
+pub const spoiler_text = "(spoiler)";
 
 /// Writes `text` with the characters that HTML reads as markup written as
 /// references.
@@ -358,6 +370,11 @@ test writePlain {
     var w: Writer = .fixed(&buffer);
     try tree.writePlain(&w);
     try testing.expectEqualStrings("Try this:\nls\n-l\none\ntwo\nthree", w.buffered());
+
+    const hidden = try html.parse(arena_state.allocator(), "It was <span data-mx-spoiler>the <em>butler</em></span>!");
+    w = .fixed(&buffer);
+    try hidden.writePlain(&w);
+    try testing.expectEqualStrings("It was (spoiler)!", w.buffered());
 }
 
 test "a builder keeps nothing deeper than max_depth" {

@@ -266,11 +266,16 @@ pub fn preview(buffer: []u8, r: *const Room, user_id: []const u8) []const u8 {
             .invited => "You were invited",
         };
     }
-    const what = newest.summary();
+    var plain: [256]u8 = undefined;
+    const what = newest.summary(&plain);
     const is_own = std.mem.eql(u8, newest.sender, user_id);
-    if (r.is_direct and !is_own and !newest.hasFile()) return what;
-    const who = if (is_own) "You" else firstName(r.displayName(newest.sender));
-    return std.mem.print(buffer, "{s}: {s}", .{ who, what }) catch what;
+    var w: std.Io.Writer = .fixed(buffer);
+    if (!r.is_direct or is_own or newest.hasFile()) {
+        const who = if (is_own) "You" else firstName(r.displayName(newest.sender));
+        w.print("{s}: ", .{who}) catch {};
+    }
+    w.writeAll(what) catch {};
+    return Room.wholeCharacters(w.buffered());
 }
 
 /// The first word of a display name, as a preview shows its sender.
@@ -294,6 +299,21 @@ test "a room's preview names who sent its last message" {
     try std.testing.expectEqualStrings("No messages yet", preview(&buffer, r, "@me:example.org"));
     _ = try r.append(model.arena(), .{ .serial = 0, .event_id = "$1", .sender = "@ada:example.org", .ts = 1, .content = .{ .text = .{ .body = "Hello\nthere" } } });
     try std.testing.expectEqualStrings("Ada: Hello", preview(&buffer, r, "@me:example.org"));
+}
+
+test "a room's preview shows a formatted message without its markup, and cuts at a character" {
+    var model: Model = .init(std.testing.allocator);
+    defer model.deinit();
+    const r = try model.addRoom(.{ .id = "!a:example.org", .name = "A", .is_direct = true });
+    const markdown = "**Look** at `zig build` and ||not this||\nsecond line";
+    const tree = try Model.Formatted.html.parse(model.arena(), "<strong>Look</strong> at <code>zig build</code> and <span data-mx-spoiler>not this</span><br>second line");
+    _ = try r.append(model.arena(), .{ .serial = 0, .event_id = "$1", .sender = "@ada:example.org", .ts = 1, .content = .{ .text = .{ .body = markdown, .formatted = tree } } });
+    var buffer: [64]u8 = undefined;
+    try std.testing.expectEqualStrings("Look at zig build and (spoiler)", preview(&buffer, r, "@me:example.org"));
+
+    _ = try r.append(model.arena(), .{ .serial = 1, .event_id = "$2", .sender = "@me:example.org", .ts = 2, .content = .{ .text = .{ .body = "ééééé" } } });
+    var small: [10]u8 = undefined;
+    try std.testing.expectEqualStrings("You: éé", preview(&small, r, "@me:example.org"));
 }
 
 test "a room's preview says who joined or left, by the name they had" {

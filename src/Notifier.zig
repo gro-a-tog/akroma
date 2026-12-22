@@ -193,16 +193,16 @@ const default_action = "default";
 /// The notification of `item` in `r`: the room's name above, and the
 /// message below, after its sender's name in a room of more than two, with
 /// the sender's avatar beside them. `buffer` holds the body.
-fn notificationOf(r: *const Room, item: *const Room.Item, is_highlight: bool, picture: Picture, buffer: []u8) Notification {
-    const text = cut(if (item.isText()) item.body().? else item.summary(), body_max / 2);
-    const body = if (r.is_direct)
-        text
-    else
-        std.mem.print(buffer, "{s}: {s}", .{ cut(r.displayName(item.sender), body_max / 2 - 2), text }) catch text;
+fn notificationOf(r: *const Room, item: *const Room.Item, is_highlight: bool, picture: Picture, buffer: *[body_max]u8) Notification {
+    var plain: [body_max / 2]u8 = undefined;
+    const text = if (item.isText()) item.plainText(&plain).? else item.summary(&plain);
+    var w: std.Io.Writer = .fixed(buffer);
+    if (!r.is_direct) w.print("{s}: ", .{cut(r.displayName(item.sender), body_max / 2 - 2)}) catch unreachable;
+    w.writeAll(cut(text, body_max / 2)) catch unreachable;
     return .{
         .id = r.id,
         .title = r.name,
-        .body = body,
+        .body = w.buffered(),
         .picture = switch (picture) {
             .bytes => |bytes| .{ .encoded = bytes },
             .none, .waiting => null,
@@ -359,6 +359,24 @@ test "a notification waits for its sender's avatar, and shows without it once th
     try testing.expectEqual(2, desktop.asked.items.len);
     try testing.expectEqualStrings("Grace Hopper: Me too", desktop.asked.items[1].body);
     try testing.expectEqualStrings("", desktop.asked.items[1].picture);
+}
+
+test "a formatted message notifies as its plain text, with its spoiler hidden" {
+    var model: Model = .init(testing.allocator);
+    defer model.deinit();
+    var desktop: Desktop = .{ .arena = .init(testing.allocator) };
+    defer desktop.arena.deinit();
+    var notifier: Notifier = .init(testing.allocator, null);
+    defer notifier.deinit();
+    const garden = try testRoom(&model, "!garden:example.org", "Garden", false);
+    const tree = try Model.Formatted.html.parse(model.arena(), "<p>The <em>roses</em> are out</p><ul><li>by <span data-mx-spoiler>the shed</span></li></ul>");
+    const index = try garden.append(model.arena(), .{ .serial = 0, .event_id = "$e", .sender = "@ada:example.org", .ts = 0, .content = .{ .text = .{ .body = "The *roses* are out\n\n- by ||the shed||", .formatted = tree } } });
+    garden.setUnread(1, 0);
+    try model.alerts.append(model.gpa, .{ .room = garden.key, .serial = garden.items.items[index].serial, .is_highlight = false });
+
+    try notifier.update(&model, null, &desktop, 0);
+    try testing.expectEqual(1, desktop.asked.items.len);
+    try testing.expectEqualStrings("Ada Lovelace: The roses are out\nby (spoiler)", desktop.asked.items[0].body);
 }
 
 test "a long message is cut at the start of a character" {

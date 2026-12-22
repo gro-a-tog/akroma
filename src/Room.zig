@@ -176,10 +176,25 @@ pub const Item = struct {
         };
     }
 
-    /// What the item says in a line, as a preview or a notification
-    /// shows it: the first line of its text, or what it holds.
-    pub fn summary(item: Item) []const u8 {
-        const first_line = if (item.body()) |text| text[0 .. std.mem.findScalar(u8, text, '\n') orelse text.len] else "";
+    /// The item's text without markup, or null for one with none. A
+    /// formatted text is written into `buffer` and cut where it fills.
+    pub fn plainText(item: Item, buffer: []u8) ?[]const u8 {
+        switch (item.content) {
+            .text, .emote, .notice => |text| {
+                const tree = text.formatted orelse return text.body;
+                var w: std.Io.Writer = .fixed(buffer);
+                tree.writePlain(&w) catch {};
+                return wholeCharacters(w.buffered());
+            },
+            else => return item.body(),
+        }
+    }
+
+    /// What the item says in a line, as a preview shows it: the first line
+    /// of its plain text, or what it holds. `buffer` is as `plainText` takes it.
+    pub fn summary(item: Item, buffer: []u8) []const u8 {
+        const text = item.plainText(buffer) orelse "";
+        const first_line = text[0 .. std.mem.findScalar(u8, text, '\n') orelse text.len];
         return switch (item.content) {
             .text, .emote, .notice => first_line,
             .image => "sent a picture",
@@ -218,6 +233,24 @@ pub const Item = struct {
         };
     }
 };
+
+/// `bytes` less a character that a full buffer cut short at its end.
+pub fn wholeCharacters(bytes: []const u8) []const u8 {
+    var start = bytes.len;
+    while (start > 0 and start > bytes.len -| 4) {
+        start -= 1;
+        const length = std.unicode.utf8ByteSequenceLength(bytes[start]) catch continue;
+        return if (start + length <= bytes.len) bytes else bytes[0..start];
+    }
+    return bytes;
+}
+
+test wholeCharacters {
+    try std.testing.expectEqualStrings("ab", wholeCharacters("ab"));
+    try std.testing.expectEqualStrings("a😀", wholeCharacters("a😀"));
+    try std.testing.expectEqualStrings("a", wholeCharacters("a\xf0\x9f\x98"));
+    try std.testing.expectEqualStrings("aé", wholeCharacters("aé"));
+}
 
 /// What an item shows, by its `msgtype` or its event type.
 pub const Content = union(enum) {

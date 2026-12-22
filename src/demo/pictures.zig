@@ -83,14 +83,14 @@ pub fn rgb(hex: u24) Rgb {
     };
 }
 
-/// The face of a cat, `size` square, in a new PNG file whose bytes the
-/// caller owns.
-pub fn drawCat(gpa: Allocator, size: u32) Allocator.Error![]u8 {
+/// The face of a cat of color `fur`, `size` square, in a new PNG file whose
+/// bytes the caller owns.
+pub fn drawCat(gpa: Allocator, size: u32, fur: Rgb) Allocator.Error![]u8 {
     const pixels = try gpa.alloc([4]u8, @as(usize, size) * size);
     defer gpa.free(pixels);
     const s: f32 = @floatFromInt(size);
-    const fur = rgb(0xf0a04b);
-    const ink = rgb(0x3b2a20);
+    // Dark fur has light eyes.
+    const ink = if (fur[0] < 0.4) rgb(0xf2d15c) else rgb(0x3b2a20);
     for (pixels, 0..) |*pixel, i| {
         const x = (@as(f32, @floatFromInt(i % size)) + 0.5) / s;
         const y = (@as(f32, @floatFromInt(i / size)) + 0.5) / s;

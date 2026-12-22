@@ -10,13 +10,21 @@ const Builder = Formatted.Builder;
 const Kind = Formatted.Kind;
 const isAllowedLink = Formatted.html.isAllowedLink;
 
-/// Reads `source`, or returns null when it has no formatting. Every node
-/// and text of the tree `allocator` holds.
-pub fn parse(allocator: Allocator, source: []const u8) Allocator.Error!?Formatted {
+/// A picture that goes into the text wherever its key stands between two
+/// colons, as `:cat_wave:`.
+pub const Emoticon = struct {
+    key: []const u8,
+    image: Formatted.Image,
+};
+
+/// Reads `source`, with a picture for each of `emoticons` it names, or
+/// returns null when it has no formatting. `allocator` holds the nodes and
+/// texts of the tree, and the strings of a picture stay the caller's.
+pub fn parse(allocator: Allocator, source: []const u8, emoticons: []const Emoticon) Allocator.Error!?Formatted {
     var lines: std.ArrayList([]const u8) = .empty;
     var it = std.mem.splitScalar(u8, source, '\n');
     while (it.next()) |line| try lines.append(allocator, std.mem.cutSuffix(u8, line, "\r") orelse line);
-    var parser: Parser = .{ .b = .init(allocator) };
+    var parser: Parser = .{ .b = .init(allocator), .emoticons = emoticons };
     try parser.blocks(lines.items);
     if (!parser.is_formatted) return null;
     // A message of one paragraph sends it as its text alone, as Element
@@ -186,6 +194,7 @@ fn interrupts(line: []const u8) bool {
 
 const Parser = struct {
     b: Builder,
+    emoticons: []const Emoticon,
     /// Whether anything but paragraphs came.
     is_formatted: bool = false,
     /// For each delimiter, whether no closer was found after an opener, so
@@ -350,6 +359,13 @@ const Parser = struct {
                 '~' => p.strike(text, i),
                 '[' => p.link(text, i),
                 '<' => autolink(text, i),
+                ':' => if (p.emoticonAt(text, i)) |emoticon| {
+                    p.is_formatted = true;
+                    if (plain.items.len != 0) try p.b.leaf(.text, try plain.toOwnedSlice(allocator));
+                    try p.b.addImage(emoticon.image);
+                    i += emoticon.key.len + 2;
+                    continue;
+                } else null,
                 'h' => if (bareLinkEnd(text, i)) |end| {
                     // An address keeps its stars and lines as they are.
                     try plain.appendSlice(allocator, text[i..end]);
@@ -374,6 +390,17 @@ const Parser = struct {
             i = span.end;
         }
         if (plain.items.len != 0) try p.b.leaf(.text, plain.items);
+    }
+
+    /// The emoticon whose key stands between the colon at `start` and
+    /// another.
+    fn emoticonAt(p: *const Parser, text: []const u8, start: usize) ?Emoticon {
+        const rest = text[start + 1 ..];
+        for (p.emoticons) |emoticon| {
+            const after = std.mem.cutPrefix(u8, rest, emoticon.key) orelse continue;
+            if (std.mem.startsWith(u8, after, ":")) return emoticon;
+        }
+        return null;
     }
 
     /// A construct found in a line: the nodes that open around its inside,
@@ -438,7 +465,7 @@ const Parser = struct {
         };
         if (p.unclosed.contains(delimiter)) return null;
         if (!opens(text, start, length)) return null;
-        const close = findCloser(text, start + length, char, length) orelse {
+        const close = p.findCloser(text, start + length, char, length) orelse {
             p.unclosed.insert(delimiter);
             return null;
         };
@@ -455,7 +482,7 @@ const Parser = struct {
         const length = std.mem.findNone(u8, text[start..], "~") orelse (text.len - start);
         if (length != 2 or p.unclosed.contains(.tilde2)) return null;
         if (!opens(text, start, length)) return null;
-        const close = findCloser(text, start + length, '~', length) orelse {
+        const close = p.findCloser(text, start + length, '~', length) orelse {
             p.unclosed.insert(.tilde2);
             return null;
         };
@@ -489,6 +516,52 @@ const Parser = struct {
         if (!isAllowedLink(target) or label_end == start + 1) return null;
         return .{ .kinds = .{ .link, null }, .address = target, .inside = text[start + 1 .. label_end], .end = close + 1 };
     }
+
+    /// The start of the first run of exactly `length` of `char` from `from`
+    /// that may close: it follows text that is no space, and an `_` comes
+    /// before no letter or digit. Code spans and emoticons between are skipped,
+    /// as their text is no emphasis.
+    fn findCloser(p: *const Parser, text: []const u8, from: usize, char: u8, length: usize) ?usize {
+        var i = from;
+        while (i < text.len) {
+            const c = text[i];
+            if (c == '\\') {
+                i += 2;
+                continue;
+            }
+            if (c == '`') {
+                const run = std.mem.findNone(u8, text[i..], "`") orelse (text.len - i);
+                i += run;
+                var j = i;
+                while (std.mem.findScalarPos(u8, text, j, '`')) |at| {
+                    const closing = std.mem.findNone(u8, text[at..], "`") orelse (text.len - at);
+                    j = at + closing;
+                    if (closing == run) {
+                        i = j;
+                        break;
+                    }
+                }
+                continue;
+            }
+            if (c == ':') if (p.emoticonAt(text, i)) |emoticon| {
+                i += emoticon.key.len + 2;
+                continue;
+            };
+            if (c != char) {
+                i += 1;
+                continue;
+            }
+            const run = std.mem.findNone(u8, text[i..], &.{char}) orelse (text.len - i);
+            const after = i + run;
+            if (run == length and i > from and !std.ascii.isWhitespace(text[i - 1]) and
+                !(char == '_' and after < text.len and std.ascii.isAlphanumeric(text[after])))
+            {
+                return i;
+            }
+            i = after;
+        }
+        return null;
+    }
 };
 
 /// A link between `<` and `>`: an address that shows as itself.
@@ -518,57 +591,20 @@ fn opens(text: []const u8, start: usize, length: usize) bool {
     return true;
 }
 
-/// The start of the first run of exactly `length` of `char` from `from`
-/// that may close: it follows text that is no space, and an `_` comes
-/// before no letter or digit. Code spans between are skipped, as their
-/// text is no emphasis.
-fn findCloser(text: []const u8, from: usize, char: u8, length: usize) ?usize {
-    var i = from;
-    while (i < text.len) {
-        const c = text[i];
-        if (c == '\\') {
-            i += 2;
-            continue;
-        }
-        if (c == '`') {
-            const run = std.mem.findNone(u8, text[i..], "`") orelse (text.len - i);
-            i += run;
-            var j = i;
-            while (std.mem.findScalarPos(u8, text, j, '`')) |at| {
-                const closing = std.mem.findNone(u8, text[at..], "`") orelse (text.len - at);
-                j = at + closing;
-                if (closing == run) {
-                    i = j;
-                    break;
-                }
-            }
-            continue;
-        }
-        if (c != char) {
-            i += 1;
-            continue;
-        }
-        const run = std.mem.findNone(u8, text[i..], &.{char}) orelse (text.len - i);
-        const after = i + run;
-        if (run == length and i > from and !std.ascii.isWhitespace(text[i - 1]) and
-            !(char == '_' and after < text.len and std.ascii.isAlphanumeric(text[after])))
-        {
-            return i;
-        }
-        i = after;
-    }
-    return null;
-}
-
 const testing = std.testing;
 
 /// Expects `source` to read as the HTML `expected`, or as no formatting
 /// for null.
 fn expectHtml(source: []const u8, expected: ?[]const u8) !void {
+    return expectHtmlWith(&.{}, source, expected);
+}
+
+/// As `expectHtml`, where the text may name `emoticons`.
+fn expectHtmlWith(emoticons: []const Emoticon, source: []const u8, expected: ?[]const u8) !void {
     var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena_state.deinit();
     const arena = arena_state.allocator();
-    const tree = try parse(arena, source) orelse {
+    const tree = try parse(arena, source, emoticons) orelse {
         if (expected) |html| {
             std.debug.print("expected {s}, got no formatting\n", .{html});
             return error.TestExpectedEqual;
@@ -602,6 +638,25 @@ test "a line's runs" {
     try expectHtml("`` a`b ``", "<code>a`b</code>");
 }
 
+test "an emoticon stands where its key does, and only there" {
+    const emoticons = [_]Emoticon{
+        .{ .key = "cat", .image = .{ .source = "mxc://a/1", .alt = "a cat", .title = "cat", .height = 32, .is_emoticon = true } },
+        .{ .key = "_nap_", .image = .{ .source = "mxc://a/2", .is_emoticon = true } },
+        .{ .key = "cat/my_pack", .image = .{ .source = "mxc://a/3", .is_emoticon = true } },
+    };
+    const cat = "<img data-mx-emoticon src=\"mxc://a/1\" alt=\"a cat\" title=\"cat\" height=\"32\" />";
+    const nap = "<img data-mx-emoticon src=\"mxc://a/2\" />";
+    try expectHtmlWith(&emoticons, "hi :cat: there", "hi " ++ cat ++ " there");
+    try expectHtmlWith(&emoticons, ":cat::cat:", cat ++ cat);
+    try expectHtmlWith(&emoticons, ":cat/my_pack:", "<img data-mx-emoticon src=\"mxc://a/3\" />");
+    try expectHtmlWith(&emoticons, "**so :cat:** _and :_nap_: too_", "<strong>so " ++ cat ++ "</strong> <em>and " ++ nap ++ " too</em>");
+    try expectHtmlWith(&emoticons, "- :cat:\n- `:cat:`", "<ul><li>" ++ cat ++ "</li><li><code>:cat:</code></li></ul>");
+    // Neither a name that nothing stands for, nor one without both its
+    // colons, nor a part of an address or of code is an emoticon.
+    try expectHtmlWith(&emoticons, ":dog: :cat cat: :Cat: \\:cat: https://example.org/:cat:", ":dog: :cat cat: :Cat: :cat: https://example.org/:cat:");
+    try expectHtmlWith(&emoticons, ":dog: :cat cat: :Cat: https://example.org/:cat:", null);
+}
+
 test "lines in a formatted paragraph break" {
     try expectHtml("*one*\ntwo", "<em>one</em><br />two");
 }
@@ -624,7 +679,7 @@ test "a run that never closes reads in time that grows with the line" {
     const arena = arena_state.allocator();
     const line = try arena.alloc(u8, 3 * 20_000);
     for (0..20_000) |n| @memcpy(line[n * 3 ..][0..3], "*a ");
-    try testing.expectEqual(null, try parse(arena, line));
+    try testing.expectEqual(null, try parse(arena, line, &.{}));
 }
 
 test "nesting past the tree's depth shows as text" {
@@ -632,6 +687,6 @@ test "nesting past the tree's depth shows as text" {
     defer arena_state.deinit();
     const arena = arena_state.allocator();
     const source = try std.mem.concat(arena, u8, &.{ &@as([100]u8, @splat('>')), " deep" });
-    const tree = (try parse(arena, source)).?;
+    const tree = (try parse(arena, source, &.{})).?;
     try testing.expect(tree.nodes.len <= Formatted.max_depth + 2);
 }

@@ -11,6 +11,7 @@ const Allocator = std.mem.Allocator;
 const media = @import("media.zig");
 const Trust = @import("Trust.zig");
 const Formatted = @import("Formatted.zig");
+const Pack = @import("Pack.zig");
 
 /// Names a room for as long as the program runs, so that a view or an
 /// action can name it while rooms come and go and the list reorders.
@@ -45,6 +46,12 @@ typing: std.ArrayList([]const u8) = .empty,
 inviter: ?Member = null,
 /// What the account may do in the room, as its power levels allow.
 allowed: Allowed = .{},
+/// The room's image packs. `Model.packsFor` gives all that its messages may
+/// take emoticons from.
+packs: []const Pack = &.{},
+/// The id of the space the room belongs to first, its canonical parent,
+/// whether the user is in it or not.
+space: ?[]const u8 = null,
 /// The messages the app holds, oldest first.
 items: std.ArrayList(Item) = .empty,
 /// How many messages were put in front of the first one since the room

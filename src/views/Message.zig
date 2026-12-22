@@ -271,7 +271,10 @@ fn menu(message: *Message, ui: *Ui, props: Props, item: *const Room.Item, anchor
         is_done = true;
     }
     if (is_sending_allowed and is_own and body != null and item.isText() and RoomList.menuItem(ui, .named("edit"), icons.pencil, "Edit", false)) {
-        try props.state.startEdit(item.event_id, body.?);
+        try props.state.startEdit(item.event_id, switch (item.content) {
+            .text, .emote, .notice => |text| text,
+            else => unreachable,
+        });
         is_done = true;
     }
     if (body) |text| if (RoomList.menuItem(ui, .named("copy"), icons.copy, "Copy the text", false)) {

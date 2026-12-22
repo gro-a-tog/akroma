@@ -710,7 +710,7 @@ fn isBackedUp(b: Backed) bool {
 /// in the backup.
 fn sendBackedUp(d: *Device, s: *Server) !void {
     const vault = d.model.roomById(vault_id).?;
-    try d.model.sendText(vault, "before the new device", null);
+    try d.model.sendText(vault, "before the new device", .{});
     try serveUntil(&.{d}, d, isSent);
     try serveUntil(&.{d}, Backed{ .s = s, .d = d }, isBackedUp);
 }
@@ -1054,7 +1054,7 @@ test "a sign-out goes at once when the backup holds every key, and warns when it
     defer second.close();
     try signIn(&second, s, isUnverifiedAsked);
     second.model.trust.show(.none);
-    try second.model.sendText(second.model.roomById(vault_id).?, "from the new device", null);
+    try second.model.sendText(second.model.roomById(vault_id).?, "from the new device", .{});
     try serveUntil(&.{&second}, &second, struct {
         fn f(d: *Device) bool {
             const newest = d.model.roomById(vault_id).?.latest() orelse return false;

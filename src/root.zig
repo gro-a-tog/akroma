@@ -4,6 +4,7 @@
 pub const Model = @import("Model.zig");
 pub const Room = @import("Room.zig");
 pub const Formatted = @import("Formatted.zig");
+pub const Pack = @import("Pack.zig");
 pub const media = @import("media.zig");
 pub const Notifier = @import("Notifier.zig");
 pub const Trust = @import("Trust.zig");
@@ -30,6 +31,7 @@ test {
     _ = Formatted;
     _ = Formatted.html;
     _ = Formatted.markdown;
+    _ = Pack;
     _ = media;
     _ = Notifier;
     _ = Trust;
@@ -38,6 +40,7 @@ test {
     _ = homeserver.Source;
     _ = homeserver.Accounts;
     _ = @import("homeserver/Worker.zig");
+    _ = @import("homeserver/packs.zig");
     _ = @import("homeserver/media_content.zig");
     _ = @import("homeserver/media_test.zig");
     _ = demo.pictures;
@@ -45,6 +48,7 @@ test {
     _ = views.Zone;
     _ = @import("views/look.zig");
     _ = @import("views/State.zig");
+    _ = @import("views/Completion.zig");
     _ = @import("views/sign_in.zig");
     _ = @import("views/RoomList.zig");
     _ = @import("views/Timeline.zig");

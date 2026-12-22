@@ -19,6 +19,8 @@ const media_content = @import("media_content.zig");
 const send_media = @import("send_media.zig");
 pub const Fetcher = @import("Fetcher.zig");
 const trust = @import("trust.zig");
+const packs = @import("packs.zig");
+const Pack = Model.Pack;
 
 const log = std.log.scoped(.homeserver);
 
@@ -173,6 +175,8 @@ pub const Update = union(enum) {
     profile: struct { display_name: []const u8, avatar: ?Room.Picture },
     signed_out,
     room: RoomUpdate,
+    /// The image packs that the account uses in every room.
+    packs: []const Pack,
     /// The server took the message the model sends as `transaction_id`.
     /// With a file, `content` is what the message shows of it.
     sent: struct { room_id: []const u8, transaction_id: []const u8, event_id: []const u8, ts: i64, content: ?Room.Content = null },
@@ -200,6 +204,9 @@ pub const RoomUpdate = struct {
     inviter: ?Room.Member = null,
     /// What the account may do, for a room it joined.
     allowed: ?Room.Allowed = null,
+    /// Its image packs, and the space whose packs it offers too, for a room
+    /// the user is in.
+    packs: ?Packs = null,
     typing: ?[]const []const u8 = null,
     receipts: ?[]const Receipt = null,
     unread: ?Unread = null,
@@ -220,6 +227,8 @@ pub const RoomUpdate = struct {
         /// member's.
         avatar: ?Room.Picture = null,
     };
+
+    pub const Packs = struct { own: []const Pack, space: ?[]const u8 };
 
     pub const Receipt = struct { user_id: []const u8, event_id: []const u8 };
 
@@ -600,6 +609,7 @@ fn restore(w: *Worker, batch: *Batch, store: Store) !void {
         }
         try batch.add(.{ .room = try w.roomUpdateOf(batch, change) });
     }
+    try batch.add(.{ .packs = try packs.ofAccount(w, batch) });
 }
 
 /// Answers a sign-in or a restore with the client's session.
@@ -874,11 +884,15 @@ fn fillSync(w: *Worker, batch: *Batch, changes: *const matrix.Changes) !void {
             .avatar = try pictureOf(batch, own.avatar_url),
         } });
     }
+    // A pack of a room may be one that the account uses in every room.
+    var has_packs_changed = changes.has_account_data or changes.is_initial;
     for (changes.rooms.items) |change| {
         var update = try w.roomUpdateOf(batch, change);
+        if (update.packs != null) has_packs_changed = true;
         update.is_live = w.has_synced and !(change.what.joined or change.what.invited);
         try batch.add(.{ .room = update });
     }
+    if (has_packs_changed) try batch.add(.{ .packs = try packs.ofAccount(w, batch) });
     w.has_synced = true;
     // Last, since a restore of the key backup makes changes of its own.
     try trust.afterSync(w, batch, changes);
@@ -983,6 +997,9 @@ fn roomUpdateOf(w: *Worker, batch: *Batch, change: matrix.Changes.Change) !RoomU
             .redact_own = levels.allows(me, .redact_own),
             .redact_other = levels.allows(me, .redact_other),
         };
+    }
+    if (r.membership == .join and (is_new or what.other_state)) {
+        update.packs = .{ .own = try packs.ofRoom(w, batch, r), .space = try packs.spaceOf(w, batch, r) };
     }
     if (is_new or what.typing) {
         const typing = try arena.alloc([]const u8, r.typing.items.len);

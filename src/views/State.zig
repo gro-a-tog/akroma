@@ -12,6 +12,7 @@ const Model = @import("../Model.zig");
 const Room = Model.Room;
 const playing = @import("playing.zig");
 const Zone = @import("Zone.zig");
+const Completion = @import("Completion.zig");
 
 gpa: Allocator,
 revision: u64 = 0,
@@ -52,6 +53,8 @@ matches: std.ArrayList(*Room) = .empty,
 draft: Text = .{},
 reply_to: ?[]const u8 = null,
 editing: ?[]const u8 = null,
+/// The emoticons that the draft names, and those the composer offers.
+emoticons: Completion,
 /// The room whose draft it is, so that another room starts empty.
 draft_room: ?Room.Key = null,
 /// An element that should take the focus at the next frame, which only
@@ -145,7 +148,7 @@ pub const Watching = struct {
 };
 
 pub fn init(gpa: Allocator) Allocator.Error!State {
-    var state: State = .{ .gpa = gpa };
+    var state: State = .{ .gpa = gpa, .emoticons = .init(gpa) };
     errdefer state.deinit();
     try state.homeserver.set(gpa, "example.org");
     return state;
@@ -163,6 +166,7 @@ pub fn deinit(state: *State) void {
     state.filter.deinit(state.gpa);
     state.matches.deinit(state.gpa);
     state.draft.deinit(state.gpa);
+    state.emoticons.deinit();
     // A video that no view took back. The window that showed it is gone.
     if (state.watching) |watching| watching.deinit();
     state.dropPaste();
@@ -178,7 +182,7 @@ pub fn touch(state: *State) void {
 pub fn show(state: *State, r: *const Room) void {
     if (state.shown == r.key) return;
     state.shown = r.key;
-    state.draft.clear();
+    state.clearDraft();
     state.cancelDraft();
     state.focus = .composer;
     state.touch();
@@ -243,25 +247,34 @@ pub fn toggleMembers(state: *State) void {
 
 /// Makes the draft a reply to the message with `event_id`.
 pub fn replyTo(state: *State, event_id: []const u8) void {
-    if (state.editing != null) state.draft.clear();
+    if (state.editing != null) state.clearDraft();
     state.editing = null;
     state.reply_to = event_id;
     state.focus = .composer;
     state.touch();
 }
 
-/// Puts the text of the message with `event_id` in the draft to edit it.
-pub fn startEdit(state: *State, event_id: []const u8, body: []const u8) Allocator.Error!void {
+/// Empties the draft and forgets the emoticons it named.
+fn clearDraft(state: *State) void {
+    state.draft.clear();
+    state.emoticons.clear();
+}
+
+/// Puts the text of the message with `event_id` in the draft to edit it,
+/// where the names of its emoticons stand for them again.
+pub fn startEdit(state: *State, event_id: []const u8, text: Room.Content.Text) Allocator.Error!void {
     state.reply_to = null;
     state.editing = event_id;
-    try state.draft.set(state.gpa, body);
+    state.clearDraft();
+    try state.draft.set(state.gpa, text.body);
+    if (text.formatted) |formatted| try state.emoticons.recall(text.body, formatted);
     state.focus = .composer;
     state.touch();
 }
 
 /// Drops the reply or the edit and empties the draft.
 pub fn cancelDraft(state: *State) void {
-    if (state.editing != null) state.draft.clear();
+    if (state.editing != null) state.clearDraft();
     state.reply_to = null;
     state.editing = null;
     state.touch();
@@ -271,11 +284,11 @@ pub fn cancelDraft(state: *State) void {
 /// and empties the composer. A draft of nothing sends nothing.
 pub fn sendDraft(state: *State, model: *Model, r: *Room) Allocator.Error!void {
     if (state.editing) |event_id| {
-        if (r.findItem(event_id)) |index| try model.editText(r, index, state.draft.bytes.items);
+        if (r.findItem(event_id)) |index| try model.editText(r, index, state.draft.bytes.items, state.emoticons.picks.items);
     } else {
-        try model.sendText(r, state.draft.bytes.items, state.reply_to);
+        try model.sendText(r, state.draft.bytes.items, .{ .reply_to = state.reply_to, .emoticons = state.emoticons.picks.items });
     }
-    state.draft.clear();
+    state.clearDraft();
     state.reply_to = null;
     state.editing = null;
     state.touch();
@@ -387,7 +400,7 @@ test "the filter keeps the rooms whose names hold it, whatever the case" {
 test "an edit takes the message's text into the draft, and a cancel empties it" {
     var state: State = try .init(testing.allocator);
     defer state.deinit();
-    try state.startEdit("$1", "hello");
+    try state.startEdit("$1", .{ .body = "hello" });
     try testing.expectEqualStrings("hello", state.draft.bytes.items);
     state.replyTo("$2");
     try testing.expectEqual(0, state.draft.bytes.items.len);

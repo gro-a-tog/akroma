@@ -325,6 +325,19 @@
   background-color: var(--well);
 }
 
+/* A custom emoticon on offer. The one that Enter picks has the look of a
+   menu's item with the focus, which the draft keeps, and the one under the
+   pointer a weaker one, so that the two are told apart. */
+.offer:hover {
+  background-color: color-mix(in srgb, var(--frost-hover) 40%, transparent);
+  color: var(--ink);
+}
+
+.offer.selected {
+  background-color: var(--frost-hover);
+  color: var(--accent-ink);
+}
+
 .emoticon.coming {
   width: 1.5em;
   border-radius: 4px;

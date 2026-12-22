@@ -4,6 +4,7 @@
 
 const Room = @import("../Room.zig");
 const Trust = @import("../Trust.zig");
+const Pack = @import("../Pack.zig");
 
 /// The one account the demo signs in.
 pub const account = struct {
@@ -19,8 +20,21 @@ pub const account = struct {
 /// The addresses of the files in the demo's media repository.
 pub const media = struct {
     pub const cat = "mxc://example.org/cat";
+    pub const black_cat = "mxc://example.org/black_cat";
+    pub const gray_cat = "mxc://example.org/gray_cat";
     pub const ridge = "mxc://example.org/ridge";
 };
+
+/// The image packs that the account uses in every room.
+pub const packs = [_]Pack{.{
+    .room_id = "!cats:example.org",
+    .name = "Cats",
+    .images = &.{
+        .{ .shortcode = "cat", .source = media.cat, .body = "a ginger cat" },
+        .{ .shortcode = "cat_black", .source = media.black_cat, .body = "a black cat" },
+        .{ .shortcode = "cat_gray", .source = media.gray_cat, .body = "a gray cat" },
+    },
+}};
 
 pub const Person = struct {
     user_id: []const u8,
@@ -89,6 +103,8 @@ pub const RoomSpec = struct {
     lines: []const Line = &.{},
     unread: u32 = 0,
     highlights: u32 = 0,
+    /// The image packs of the room's state.
+    packs: []const Pack = &.{},
     /// The member who invited the account, for an invite.
     inviter: ?u8 = null,
     /// A picture for the room, by its place in the source's landscapes.
@@ -268,6 +284,11 @@ pub const rooms = [_]RoomSpec{
         .name = "Wayland dev",
         .members = &.{ 0, 1, 5, 9 },
         .unread = 12,
+        // Its cat shares its shortcode with one of the account's.
+        .packs = &.{.{ .room_id = "!wayland:example.org", .name = "Wayland dev", .images = &.{
+            .{ .shortcode = "cat", .source = media.gray_cat, .body = "the compositor's cat" },
+            .{ .shortcode = "mountains", .source = media.ridge },
+        } }},
         // Messages formatted as Element sends them: the Markdown as the
         // body, and its HTML.
         .lines = &.{

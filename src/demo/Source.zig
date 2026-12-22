@@ -23,8 +23,8 @@ is_lively: bool,
 /// keep them by address, so the source outlives both.
 landscapes: [3]Room.Picture,
 faces: [content.people.len]?Room.Picture,
-/// The file at `content.media.cat`.
-cat: []const u8,
+/// The files at the addresses of `cat_files`.
+cats: [cat_files.len][]const u8,
 /// What the source will do, soonest first.
 schedule: std.ArrayList(Scheduled) = .empty,
 /// The requests of the last `serve`, kept for their capacity.
@@ -39,6 +39,13 @@ signed_in_ms: i64 = 0,
 next_event: u32 = 0,
 /// How many rooms the user made, which numbers the next one's id.
 next_room: u32 = 0,
+
+/// The cats of the media repository, and the color of each.
+const cat_files = [_]struct { []const u8, u24 }{
+    .{ content.media.cat, 0xf0a04b },
+    .{ content.media.black_cat, 0x33303a },
+    .{ content.media.gray_cat, 0xa3aab5 },
+};
 
 pub const Options = struct {
     /// Whether messages, reactions and typing arrive on their own.
@@ -100,10 +107,15 @@ pub fn init(gpa: Allocator, options: Options) Allocator.Error!Source {
         .is_lively = options.is_lively,
         .landscapes = undefined,
         .faces = @splat(null),
-        .cat = try pictures.drawCat(gpa, 96),
+        .cats = undefined,
     };
-    errdefer gpa.free(source.cat);
     const rgb = pictures.rgb;
+    var cats: usize = 0;
+    errdefer for (source.cats[0..cats]) |cat| gpa.free(cat);
+    for (cat_files, &source.cats) |cat_file, *cat| {
+        cat.* = try pictures.drawCat(gpa, 96, rgb(cat_file[1]));
+        cats += 1;
+    }
     var drawn: usize = 0;
     errdefer for (source.landscapes[0..drawn]) |picture| gpa.free(picture.bytes);
     const scenes = [_]pictures.Landscape{
@@ -127,7 +139,7 @@ pub fn init(gpa: Allocator, options: Options) Allocator.Error!Source {
 pub fn deinit(source: *Source) void {
     for (source.landscapes) |picture| source.gpa.free(picture.bytes);
     for (source.faces) |face| if (face) |picture| source.gpa.free(picture.bytes);
-    source.gpa.free(source.cat);
+    for (source.cats) |cat| source.gpa.free(cat);
     source.schedule.deinit(source.gpa);
     source.requests.deinit(source.gpa);
     source.histories.deinit(source.gpa);
@@ -150,12 +162,11 @@ fn file(source: *const Source, gpa: Allocator, request: Cache.Request) Allocator
         .url => |uri| uri,
         .encrypted, .local => return .failed,
     };
-    const bytes = if (std.mem.eql(u8, uri, content.media.cat))
-        source.cat
-    else if (std.mem.eql(u8, uri, content.media.ridge))
+    const bytes = if (std.mem.eql(u8, uri, content.media.ridge))
         source.landscapes[1].bytes
-    else
-        return .failed;
+    else for (cat_files, source.cats) |cat_file, cat| {
+        if (std.mem.eql(u8, uri, cat_file[0])) break cat;
+    } else return .failed;
     return switch (request.want) {
         .thumbnail, .whole => .{ .bytes = try gpa.dupe(u8, bytes) },
         .play, .save => .failed,
@@ -345,6 +356,7 @@ fn someone(source: *Source, room: *const Room) ?[]const u8 {
 /// Adds every room of the account with its recent messages, as the first
 /// sync brings them.
 fn fill(source: *Source, model: *Model) Allocator.Error!void {
+    try model.setPacks(&content.packs);
     for (&content.rooms) |*spec| {
         const room = try model.addRoom(.{
             .id = spec.id,
@@ -356,6 +368,7 @@ fn fill(source: *Source, model: *Model) Allocator.Error!void {
             .encryption = if (spec.is_encrypted) "m.megolm.v1.aes-sha2" else null,
             .inviter = if (spec.inviter) |who| .{ .user_id = content.people[who].user_id, .display_name = content.people[who].name, .avatar = source.faces[who] } else null,
         });
+        try model.setRoomPacks(room, spec.packs);
         for (spec.members) |who| {
             const person = content.people[who];
             const is_account = who == 0;
@@ -573,7 +586,7 @@ test "a sent message is echoed, and another member answers it" {
     try source.signInNow(&model, 0);
     const room = model.roomById("!ines:example.org").?;
     const before = room.items.items.len;
-    try model.sendText(room, "See you there", null);
+    try model.sendText(room, "See you there", .{});
     try source.serve(&model, 10);
     try source.serve(&model, 10 + delays.echo);
     try testing.expectEqual(Room.SendState.remote, room.items.items[before].send_state);

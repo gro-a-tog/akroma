@@ -1,5 +1,7 @@
 //! The composer: a text area where Enter sends and Shift+Enter breaks the
 //! line, the send button, and a banner while the draft replies or edits.
+//! A colon and the first letters of a custom emoticon open the list of those
+//! that match, over the text area, and the emoticon tool opens all of them.
 //! It tells the room when the account types. Ctrl+V pastes text, a picture
 //! or files, by `zui.desktop.paste_order`, and Ctrl+Shift+V pastes the
 //! clipboard's text alone where it has text.
@@ -15,6 +17,7 @@ const Room = Model.Room;
 const State = @import("State.zig");
 const keys = @import("keys.zig");
 const look = @import("look.zig");
+const pictures = @import("pictures.zig");
 
 /// Whether the room was last told the account types.
 is_typing: bool = false,
@@ -24,6 +27,8 @@ pub const Props = struct {
     state: *State,
     room: *Room,
     name: []const u8,
+    /// `Model.packs_revision`, whose packs give the emoticons.
+    packs_revision: u64,
     reply_to: ?[]const u8,
     editing: ?[]const u8,
     wants_focus: bool,
@@ -49,7 +54,18 @@ pub fn render(composer: *Composer, ui: *Ui, props: Props) !void {
         banner(ui, state, "Replying to", event_id, r);
     }
 
-    const row = ui.open(.{ .id = .named("entry"), .direction = .row, .width = .fill, .gap = 8, .align_cross = .end });
+    const emoticons = &state.emoticons;
+    try emoticons.update(props.model, r, &state.draft);
+    const picked = try takeKeys(ui, state);
+
+    const row = ui.open(.{
+        .id = .named("entry"),
+        .direction = .row,
+        .width = .fill,
+        .gap = 8,
+        .align_cross = .end,
+        .key_context = if (emoticons.isOpen()) .named("emoticons") else .none,
+    });
     defer ui.close(row);
     try attach(ui, props);
     var buffer: [128]u8 = undefined;
@@ -62,6 +78,7 @@ pub fn render(composer: *Composer, ui: *Ui, props: Props) !void {
         .rows = .{ .least = 1, .most = 6 },
         .pastes = pastes,
     });
+    if (result.changed) emoticons.selected = 0;
     // A picture asks before it goes; files go as the chooser's do.
     if (result.picture) |picture| try state.holdPaste(r.key, picture);
     if (result.files) |paths| {
@@ -74,6 +91,16 @@ pub fn render(composer: *Composer, ui: *Ui, props: Props) !void {
         state.focus = .none;
     }
 
+    var packs = props.model.packsFor(r);
+    if (packs.next() != null) {
+        const tool = look.tool(ui, .named("emoticons-tool"), icons.smile, "Custom emoticons", .icon, if (emoticons.asked_at != null) look.classes.tool_icon_on else look.classes.tool_icon);
+        if (ui.wasClicked(tool)) {
+            emoticons.ask(&state.draft);
+            ui.focus(result.node);
+        }
+    }
+    const is_clicked = try emoticonList(ui, props, result.node, picked == .moved or result.changed);
+
     const send = ui.open(.{ .id = .named("send"), .clickable = true, .focusable = true, .classes = comptime &.{ .named("droplet"), .named("send") } });
     ui.icon(if (props.editing != null) icons.check else icons.send, .{ .size = 16 });
     ui.write(if (props.editing != null) "Save" else "Send", .{});
@@ -85,10 +112,113 @@ pub fn render(composer: *Composer, ui: *Ui, props: Props) !void {
         ui.focus(result.node);
     }
     const is_typing = std.mem.trim(u8, state.draft.bytes.items, " \n").len != 0 and props.editing == null;
-    if (is_typing != composer.is_typing or (is_typing and result.changed)) {
+    const is_changed = result.changed or is_clicked or picked == .inserted;
+    if (is_typing != composer.is_typing or (is_typing and is_changed)) {
         composer.is_typing = is_typing;
         try props.model.setTyping(r, is_typing);
     }
+}
+
+/// What a key did in the list of emoticons.
+const Key = enum { none, moved, inserted, closed };
+
+/// Takes the keys of the list while it shows.
+fn takeKeys(ui: *Ui, state: *State) !Key {
+    const emoticons = &state.emoticons;
+    if (!emoticons.isOpen()) return .none;
+    if (ui.wasAction(keys.actions.next_emoticon)) {
+        emoticons.move(.next);
+        return .moved;
+    }
+    if (ui.wasAction(keys.actions.previous_emoticon)) {
+        emoticons.move(.previous);
+        return .moved;
+    }
+    if (ui.wasAction(keys.actions.pick_emoticon)) {
+        try emoticons.pick(&state.draft, emoticons.selected);
+        return .inserted;
+    }
+    if (ui.wasAction(keys.actions.close_emoticons)) {
+        emoticons.close();
+        return .closed;
+    }
+    return .none;
+}
+
+const emoticon_row_height = 36;
+/// How many rows of the list show at once.
+const emoticon_rows = 7;
+
+/// The list of the emoticons on offer, over the text area `anchor`, which
+/// keeps the focus. Scrolls to the one selected when `is_moved`. Returns
+/// whether a click put one in the draft.
+fn emoticonList(ui: *Ui, props: Props, anchor: zui.Tape.Node, is_moved: bool) !bool {
+    const emoticons = &props.state.emoticons;
+    if (!emoticons.isOpen()) return false;
+    const offers = emoticons.offers.items;
+    const popover = ui.open(.{
+        .id = .named("emoticons"),
+        .position = .{ .anchored = .{ .to = anchor, .side = .top, .alignment = .start, .gap = 6 } },
+        .dismiss = .outside_press,
+        .width = .{ .fixed = 340 },
+        .padding = .all(5),
+        .classes = comptime &.{.named("frost")},
+    });
+    defer ui.close(popover);
+    ui.describe(popover, .{ .role = .list, .name = "Custom emoticons" });
+
+    const shown: f32 = @floatFromInt(@min(offers.len, emoticon_rows));
+    const rows = ui.scrollList(.named("rows"), .{
+        .count = offers.len,
+        .row_height = emoticon_row_height,
+        .box = .{ .width = .fill, .height = .{ .fixed = shown * emoticon_row_height } },
+    });
+    var clicked: ?usize = null;
+    for (offers[rows.first..rows.end], rows.first..) |offer, i| {
+        const row = ui.open(.{
+            .id = .index(i),
+            .direction = .row,
+            .width = .fill,
+            .height = .{ .fixed = emoticon_row_height },
+            .align_cross = .center,
+            .clickable = true,
+            .classes = if (i == emoticons.selected) comptime &.{ .named("menu-item"), .named("offer"), .named("selected") } else comptime &.{ .named("menu-item"), .named("offer") },
+        });
+        defer ui.close(row);
+        ui.describe(row, .{ .role = .list_item, .name = offer.image.shortcode });
+        if (ui.wasClicked(row)) clicked = i;
+        const picture = ui.open(.{ .width = .{ .fixed = 24 }, .height = .{ .fixed = 24 } });
+        _ = try pictures.image(
+            ui,
+            props.model.media,
+            .{ .source = .{ .url = offer.image.source }, .width = 0, .height = 0 },
+            pictures.emoticon,
+            .{ .width = .{ .fixed = 24 }, .height = .{ .fixed = 24 } },
+            .{ .fit = .contain },
+        );
+        ui.close(picture);
+        ui.print(":{s}:", .{offer.image.shortcode}, .{ .width = .fill, .overflow = .ellipsis, .max_lines = 1 });
+        // The pack's name gives way to the shortcode.
+        const pack = ui.open(.{ .max_width = .{ .fixed = 110 }, .classes = look.classes.caption });
+        ui.write(offer.pack.name, .{ .overflow = .ellipsis, .max_lines = 1 });
+        ui.close(pack);
+    }
+    ui.close(rows.node);
+    if (is_moved) ui.scrollToRow(rows, emoticons.selected);
+
+    if (props.room.encryption != null) {
+        const note = ui.open(.{ .width = .fill, .padding = .{ .left = 10, .right = 10, .top = 7, .bottom = 5 }, .classes = look.classes.caption });
+        ui.write("Emoticons are not encrypted: your homeserver can see which ones you use.", .{ .width = .fill, .wrap = .words });
+        ui.close(note);
+    }
+
+    const index = clicked orelse {
+        if (ui.wasDismissed(popover)) emoticons.close();
+        return false;
+    };
+    try emoticons.pick(&props.state.draft, index);
+    ui.focus(anchor);
+    return true;
 }
 
 /// What a paste into the draft may bring: text, a picture, as a screenshot

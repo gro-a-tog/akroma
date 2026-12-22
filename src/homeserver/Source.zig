@@ -359,6 +359,7 @@ fn apply(model: *Model, update: Worker.Update) Allocator.Error!void {
         },
         .signed_out => model.finishSignOut(),
         .room => |room_update| try applyRoom(model, room_update),
+        .packs => |packs| try model.setPacks(packs),
         .sent => |sent| {
             const r = model.roomById(sent.room_id) orelse return;
             if (sent.content) |content| model.setSentContent(r, sent.transaction_id, try keepContent(model, r, content));
@@ -432,6 +433,10 @@ fn applyRoom(model: *Model, update: Worker.RoomUpdate) Allocator.Error!void {
     }
     if (update.inviter) |inviter| r.inviter = try keepMember(model, inviter);
     if (update.allowed) |allowed| r.allowed = allowed;
+    if (update.packs) |packs| {
+        try model.setRoomPacks(r, packs.own);
+        try model.setSpace(r, packs.space);
+    }
     if (update.is_reset) r.reset();
     const first_new = r.items.items.len;
     for (update.happenings) |happening| try applyHappening(model, r, happening, .append);
@@ -647,11 +652,22 @@ const Server = struct {
         try world.setProfile(user_id, display_name, null);
     }
 
-    /// Sends the state event of `event_type` with an empty state key.
-    fn setState(s: *Server, room_id: []const u8, sender: []const u8, event_type: []const u8, content: []const u8) !void {
+    /// Sets the account data `event_type` of alice.
+    fn setAccountData(s: *Server, event_type: []const u8, content: []const u8) !void {
         const world = s.hs.lock();
         defer s.hs.unlock();
-        _ = try world.addEvent(world.findRoom(room_id).?, .{ .type = event_type, .sender = sender, .state_key = "", .content = content });
+        try world.setAccountData(null, "@alice:fake.local", event_type, content);
+    }
+
+    /// Sends the state event of `event_type` with an empty state key.
+    fn setState(s: *Server, room_id: []const u8, sender: []const u8, event_type: []const u8, content: []const u8) !void {
+        return s.setKeyedState(room_id, sender, event_type, "", content);
+    }
+
+    fn setKeyedState(s: *Server, room_id: []const u8, sender: []const u8, event_type: []const u8, state_key: []const u8, content: []const u8) !void {
+        const world = s.hs.lock();
+        defer s.hs.unlock();
+        _ = try world.addEvent(world.findRoom(room_id).?, .{ .type = event_type, .sender = sender, .state_key = state_key, .content = content });
     }
 };
 
@@ -843,6 +859,98 @@ test "the garden's power levels say what alice may do, and who leads it" {
     try testing.expectEqualStrings("Moderator", garden.member("@carol:fake.local").?.role().?);
 }
 
+/// The names of the packs that a message to the garden may use, in order.
+fn packNames(model: *Model, buffer: *[8][]const u8) []const []const u8 {
+    const garden = model.roomById(garden_id) orelse return &.{};
+    var it = model.packsFor(garden);
+    var len: usize = 0;
+    while (it.next()) |pack| : (len += 1) buffer[len] = pack.name;
+    return buffer[0..len];
+}
+
+fn hasPacks(names: []const []const u8, model: *Model) bool {
+    var buffer: [8][]const u8 = undefined;
+    const found = packNames(model, &buffer);
+    if (found.len != names.len) return false;
+    for (found, names) |a, b| if (!std.mem.eql(u8, a, b)) return false;
+    return true;
+}
+
+test "alice's packs come with the first sync, follow their events, and open again from the store" {
+    const s = try Server.start();
+    defer s.stop();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const data_home = try tmp.dir.realPathFileAlloc(testing.io, ".", testing.allocator);
+    defer testing.allocator.free(data_home);
+    var accounts: Accounts = try .open(testing.allocator, testing.io, .{ .data_home = data_home });
+    defer accounts.close(testing.allocator);
+
+    // The chat's pack is used everywhere, and the garden's only there. A
+    // pack with no name goes by the room's. The vault stands for a space
+    // that holds the garden.
+    try s.setState(garden_id, "@alice:fake.local", "m.room.image_pack",
+        \\{"images":{"rose":{"url":"mxc://fake.local/rose"}}}
+    );
+    try s.setState(chat_id, "@bob:fake.local", "im.ponies.room_emotes",
+        \\{"images":{"wave":{"url":"mxc://fake.local/wave","body":"bob waves"}},"pack":{"display_name":"Bob"}}
+    );
+    try s.setAccountData("im.ponies.emote_rooms",
+        \\{"rooms":{"!elsewhere:fake.local":{"":{}},"!chat:fake.local":{"":{},"none":{}}}}
+    );
+    try s.setKeyedState(garden_id, "@alice:fake.local", "m.room.image_pack", "herbs",
+        \\{"images":{"mint":{"url":"mxc://fake.local/mint"}},"pack":{"display_name":"Herbs"}}
+    );
+    try s.setKeyedState(garden_id, "@alice:fake.local", "m.space.parent", "!vault:fake.local",
+        \\{"canonical":true,"via":["fake.local"]}
+    );
+    const all = [_][]const u8{ "Mine", "Roses", "Bob", "Herbs", "Shed" };
+    {
+        var model: Model = .init(testing.allocator);
+        defer model.deinit();
+        var source: Source = try .init(testing.allocator, testing.io, .{ .timeout_ms = 60_000 });
+        defer source.deinit();
+        try source.keepAccounts(&model, &accounts);
+        try signInAlice(&source, &model, s);
+        try source.answerSecret(&model, .{ .id = key_store, .result = .{ .failed = error.NoSessionBus } });
+        source.asks.clearRetainingCapacity();
+        const first = [_][]const u8{ "Bob", "The Garden", "Herbs" };
+        try serveUntil(&source, &model, @as([]const []const u8, &first), hasPacks);
+        try testing.expectEqualStrings("bob waves", model.packs[0].images[0].body.?);
+
+        // The garden's pack takes a name while alice listens, the space
+        // gets a pack, and her account data puts the garden's before bob's.
+        try s.setState(garden_id, "@alice:fake.local", "m.room.image_pack",
+            \\{"images":{"rose":{"url":"mxc://fake.local/rose"}},"pack":{"display_name":"Roses"}}
+        );
+        try s.setKeyedState("!vault:fake.local", "@alice:fake.local", "m.room.image_pack", "shed",
+            \\{"images":{"spade":{"url":"mxc://fake.local/spade"}},"pack":{"display_name":"Shed"}}
+        );
+        const renamed = [_][]const u8{ "Bob", "Roses", "Herbs", "Shed" };
+        try serveUntil(&source, &model, @as([]const []const u8, &renamed), hasPacks);
+        try s.setAccountData("m.image_pack.rooms",
+            \\{"rooms":{"!garden:fake.local":{"":{}}}}
+        );
+        try s.setAccountData("im.ponies.user_emotes",
+            \\{"images":{"me":{"url":"mxc://fake.local/me"}},"pack":{"display_name":"Mine"}}
+        );
+        try serveUntil(&source, &model, @as([]const []const u8, &all), hasPacks);
+    }
+
+    // The packs show again from the store, and go with the account.
+    var model: Model = .init(testing.allocator);
+    defer model.deinit();
+    var source: Source = try .init(testing.allocator, testing.io, .{ .timeout_ms = 200 });
+    defer source.deinit();
+    try source.keepAccounts(&model, &accounts);
+    source.asks.clearRetainingCapacity();
+    try source.answerSecret(&model, .{ .id = key_lookup, .result = .{ .failed = error.NoSessionBus } });
+    try serveUntil(&source, &model, @as([]const []const u8, &all), hasPacks);
+    try model.signOut();
+    try serveUntil(&source, &model, {}, isSignedOut);
+    try testing.expectEqual(0, model.packs.len);
+}
+
 fn isRefused(_: void, model: *Model) bool {
     return model.sign_in.failure != null;
 }
@@ -891,7 +999,7 @@ test "a message sent while the sync waits is confirmed once, and an answer comes
     try signInAlice(&source, &model, s);
     const chat = model.roomById(chat_id).?;
     const before = chat.items.items.len;
-    try model.sendText(chat, "hello bob", null);
+    try model.sendText(chat, "hello bob", .{});
     try serveUntil(&source, &model, chat, isSent);
     try testing.expect(std.mem.startsWith(u8, chat.items.items[before].event_id, "$"));
 

@@ -131,6 +131,7 @@ fn panes(ui: *Ui, model: *Model, state: *State, shown: ?*Room) !void {
             .state = state,
             .room = r,
             .revision = r.revision,
+            .packs_revision = model.packs_revision,
             .is_members_shown = state.is_members_shown,
             .reply_to = state.reply_to,
             .editing = state.editing,
@@ -569,6 +570,124 @@ test "a picture pasted into the composer asks before it goes, and Ctrl+Shift+V p
     try pasteFromClipboard(w, .init(.{ .png = true, .text = true }), png, "plain words");
     try std.testing.expectEqual(null, proof.state.pasted);
     try std.testing.expectEqualStrings("plain words", proof.state.draft.bytes.items);
+}
+
+test "a colon and a name offer custom emoticons, which the keys pick, and the message shows the picture" {
+    var proof: Proof = undefined;
+    try proof.init(std.testing.allocator);
+    defer proof.deinit();
+    try proof.source.signInNow(&proof.model, proof.now_ms);
+    try proof.open();
+    const w = proof.driver;
+    const r = proof.model.roomById("!wayland:example.org").?;
+    try proof.switchTo(r);
+    try proof.wait(16);
+    const draft = &proof.state.draft;
+    const before = r.items.items.len;
+
+    // Down goes past the account's cat to the room's, and the list says
+    // which pack each is of.
+    try w.typeText("so :ca");
+    try w.expectText(":cat_black:");
+    const list = (try w.find(.{ .id = .named("emoticons") })).rect;
+    try std.testing.expect(list.y + list.h <= (try w.find(.{ .id = .named("draft") })).rect.y);
+    try w.key("down");
+    try w.key("down");
+    try w.key("down");
+    try w.key("enter");
+    try std.testing.expectEqualStrings("so :cat: ", draft.bytes.items);
+    try w.expectNoText(":cat_black:");
+    try std.testing.expect(try w.isFocused(.{ .id = .named("draft") }));
+
+    // The account's cat has the same shortcode, so the draft names its
+    // pack. Up from the first goes to the last, and Tab picks as Enter does.
+    try w.typeText(":cat");
+    try w.key("down");
+    try w.key("up");
+    try w.key("tab");
+    try std.testing.expectEqualStrings("so :cat: :cat/cats: ", draft.bytes.items);
+
+    // Escape closes the list and leaves the reply, which the next drops.
+    proof.state.reply_to = r.items.items[0].event_id;
+    try w.typeText(":mo");
+    try w.expectText(":mountains:");
+    try w.key("escape");
+    try w.expectNoText(":mountains:");
+    try std.testing.expect(proof.state.reply_to != null);
+    try w.key("escape");
+    try std.testing.expectEqual(null, proof.state.reply_to);
+
+    // Enter sends again, with a picture for each name picked and none for
+    // the one that was only typed.
+    try w.key("enter");
+    try std.testing.expectEqual(before + 1, r.items.items.len);
+    const sent = r.items.items[before].content.text;
+    try std.testing.expectEqualStrings("so :cat: :cat/cats: :mo", sent.body);
+    try std.testing.expectEqual(2, sent.formatted.?.images.len);
+    try std.testing.expectEqualStrings("mxc://example.org/gray_cat", sent.formatted.?.images[0].source);
+    try std.testing.expectEqualStrings("mxc://example.org/cat", sent.formatted.?.images[1].source);
+
+    // An edit finds both again.
+    try proof.state.startEdit(r.items.items[before].event_id, sent);
+    w.window.invalidate();
+    try w.settle();
+    try w.typeText("!");
+    try w.key("enter");
+    const edited = r.items.items[before].content.text;
+    try std.testing.expectEqualStrings("so :cat: :cat/cats: :mo!", edited.body);
+    try std.testing.expectEqual(2, edited.formatted.?.images.len);
+}
+
+test "the emoticon tool opens every emoticon, a click picks one, and a press outside closes the list" {
+    var proof: Proof = undefined;
+    try proof.init(std.testing.allocator);
+    defer proof.deinit();
+    try proof.source.signInNow(&proof.model, proof.now_ms);
+    try proof.open();
+    const w = proof.driver;
+    const r = proof.model.roomById("!wayland:example.org").?;
+    var images: [40]Model.Pack.Image = undefined;
+    var names: [images.len][8]u8 = undefined;
+    for (&images, &names, 0..) |*image, *name, i| image.* = .{ .shortcode = try std.mem.print(name, "many_{d:0>2}", .{i}), .source = "mxc://example.org/cat" };
+    try proof.model.setRoomPacks(r, &.{.{ .room_id = r.id, .name = "Many", .images = &images }});
+    try proof.switchTo(r);
+    try proof.wait(16);
+
+    const tool: zui.testing.Harness.Target = .{ .id = .named("emoticons-tool") };
+    try w.click(tool);
+    try std.testing.expect(try w.isFocused(.{ .id = .named("draft") }));
+    try w.expectText(":cat_gray:");
+    // Only the rows near those that show are declared.
+    try w.expectNoText(":many_39:");
+    try w.key("up");
+    try w.expectText(":many_39:");
+    const last = (try w.find(.{ .id = .index(42), .in = .named("rows") })).rect;
+    const rows = (try w.find(.{ .id = .named("rows"), .in = .named("emoticons") })).rect;
+    try std.testing.expect(last.y >= rows.y and last.y + last.h <= rows.y + rows.h);
+
+    // What is typed narrows the list, from its top.
+    try w.typeText("many_1");
+    try w.expectNoText(":cat_gray:");
+    try w.click(.{ .id = .index(2), .in = .named("rows") });
+    try std.testing.expectEqualStrings(":many_12: ", proof.state.draft.bytes.items);
+    try std.testing.expect(try w.isFocused(.{ .id = .named("draft") }));
+    try w.expectNoText(":many_13:");
+
+    // The tool closes the list it opened, and so does a press elsewhere.
+    try w.click(tool);
+    try w.expectText(":cat_gray:");
+    try w.click(tool);
+    try w.expectNoText(":cat_gray:");
+    try w.click(tool);
+    try w.click(.{ .id = .named("header") });
+    try w.expectNoText(":cat_gray:");
+
+    // A room with no pack, for an account with none, has no tool.
+    try proof.model.setPacks(&.{});
+    try proof.model.setRoomPacks(r, &.{});
+    w.window.invalidate();
+    try w.settle();
+    try std.testing.expectError(error.TargetNotFound, w.find(tool));
 }
 
 test "a video goes over the whole window in fullscreen and back to its message, the same player throughout" {

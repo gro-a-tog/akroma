@@ -17,6 +17,12 @@ pub const actions = struct {
     pub const back: Action = .named("chat.back");
     /// Drops the reply or the edit of the composer.
     pub const cancel_draft: Action = .named("chat.cancel_draft");
+    /// Move through the emoticons the composer offers, put the one chosen
+    /// in the draft, and close the list.
+    pub const next_emoticon: Action = .named("chat.next_emoticon");
+    pub const previous_emoticon: Action = .named("chat.previous_emoticon");
+    pub const pick_emoticon: Action = .named("chat.pick_emoticon");
+    pub const close_emoticons: Action = .named("chat.close_emoticons");
     /// Opens the menu of the message that has the focus.
     pub const message_menu: Action = .named("chat.message_menu");
     pub const show_keys: Action = .named("chat.show_keys");
@@ -52,6 +58,13 @@ pub const keymap = zui.input.default_keymap ++ zui.field.keymap ++ zui.field.are
     .{ "alt+left", actions.back },
     .{ "ctrl+/", actions.show_keys },
     .{ "escape", actions.cancel_draft, "composer" },
+    // The draft keeps the focus while the composer offers emoticons, so
+    // these stand at the text area's own level, where the later wins.
+    .{ "down", actions.next_emoticon, "emoticons zui.text_area" },
+    .{ "up", actions.previous_emoticon, "emoticons zui.text_area" },
+    .{ "enter", actions.pick_emoticon, "emoticons zui.text_area" },
+    .{ "tab", actions.pick_emoticon, "emoticons zui.text_area" },
+    .{ "escape", actions.close_emoticons, "emoticons zui.text_area" },
     .{ "shift+f10", actions.message_menu, "message" },
     .{ "enter", actions.message_menu, "message" },
     // A button or a menu inside a message, such as its picture, an offer
@@ -78,6 +91,7 @@ pub const help = [_][2][]const u8{
     .{ "Alt+←", "Back to the list (narrow window)" },
     .{ "Enter", "Send, or open a message's menu" },
     .{ "Shift+Enter", "New line" },
+    .{ ":name", "Find a custom emoticon" },
     .{ "Escape", "Stop replying or editing" },
     .{ "Ctrl+V", "Paste text, a picture or files" },
     .{ "Ctrl+Shift+V", "Paste without formatting" },

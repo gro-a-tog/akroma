@@ -10,6 +10,8 @@ const std = @import("std");
 const Allocator = std.mem.Allocator;
 pub const Room = @import("Room.zig");
 pub const Formatted = @import("Formatted.zig");
+pub const Pack = @import("Pack.zig");
+const Emoticon = Formatted.markdown.Emoticon;
 // The model's field `media` holds the cache, so the parts of the media
 // namespace come by their own names.
 const Attachment = @import("media.zig").Attachment;
@@ -56,6 +58,10 @@ alerts: std.ArrayList(Alert) = .empty,
 media: ?*Cache = null,
 /// The account's security, the verifications, and whom it trusts.
 trust: Trust = .{},
+/// The image packs that the account uses in every room.
+packs: []const Pack = &.{},
+/// Moves when the packs of the account or of a room change.
+packs_revision: u64 = 0,
 /// Moves with every change of the model.
 revision: u64 = 0,
 next_key: u32 = 0,
@@ -268,22 +274,29 @@ pub fn requestSignIn(model: *Model, homeserver: []const u8, user: []const u8, pa
     model.sign_in.failure = null;
 }
 
-/// Sends `body` to `r`, quoting the message with `reply_to`, and shows it
-/// at once as being sent. Its Markdown sends as the HTML of a
-/// `formatted_body`, and the echo shows it so.
-pub fn sendText(model: *Model, r: *Room, body: []const u8, reply_to: ?[]const u8) Allocator.Error!void {
+pub const TextOptions = struct {
+    /// The event id of the message it quotes.
+    reply_to: ?[]const u8 = null,
+    /// The custom emoticons that the text names, which it sends as
+    /// pictures. The model copies what it keeps.
+    emoticons: []const Emoticon = &.{},
+};
+
+/// Sends `body` to `r`, and shows it at once as being sent. Its Markdown
+/// sends as the HTML of a `formatted_body`, and the echo shows it so.
+pub fn sendText(model: *Model, r: *Room, body: []const u8, options: TextOptions) Allocator.Error!void {
     const trimmed = std.mem.trim(u8, body, " \n");
     if (trimmed.len == 0) return;
     const transaction_id = try model.nextTransaction();
     const kept = try model.keep(trimmed);
-    const formatted = try model.readMarkdown(kept);
+    const formatted = try model.readMarkdown(kept, options.emoticons);
     _ = try r.append(model.arena(), .{
         .serial = 0,
         .event_id = transaction_id,
         .sender = model.userId(),
         .ts = r.latest_ts + 1,
         .content = .{ .text = .{ .body = kept, .formatted = formatted } },
-        .reply_to = reply_to,
+        .reply_to = options.reply_to,
         .send_state = .sending,
     });
     model.sortRooms(r);
@@ -292,16 +305,16 @@ pub fn sendText(model: *Model, r: *Room, body: []const u8, reply_to: ?[]const u8
         .transaction_id = transaction_id,
         .body = kept,
         .formatted_body = try model.htmlOf(formatted),
-        .reply_to = reply_to,
+        .reply_to = options.reply_to,
     } });
 }
 
 /// How the Markdown of `body` formats it, kept in the model, or null for
 /// text with no formatting. The reading's own memory goes when it ends.
-fn readMarkdown(model: *Model, body: []const u8) Allocator.Error!?Formatted {
+fn readMarkdown(model: *Model, body: []const u8, emoticons: []const Emoticon) Allocator.Error!?Formatted {
     var scratch: std.heap.ArenaAllocator = .init(model.gpa);
     defer scratch.deinit();
-    const tree = try Formatted.markdown.parse(scratch.allocator(), body) orelse return null;
+    const tree = try Formatted.markdown.parse(scratch.allocator(), body, emoticons) orelse return null;
     return try tree.clone(model.arena());
 }
 
@@ -386,12 +399,12 @@ pub fn retrySend(model: *Model, r: *Room, index: usize) Allocator.Error!void {
 }
 
 /// Replaces the body of the message at `index` of `r` with `body`, shown
-/// at once.
-pub fn editText(model: *Model, r: *Room, index: usize, body: []const u8) Allocator.Error!void {
+/// at once, where `emoticons` are those of `TextOptions`.
+pub fn editText(model: *Model, r: *Room, index: usize, body: []const u8, emoticons: []const Emoticon) Allocator.Error!void {
     const trimmed = std.mem.trim(u8, body, " \n");
     if (trimmed.len == 0) return;
     const kept = try model.keep(trimmed);
-    const formatted = try model.readMarkdown(kept);
+    const formatted = try model.readMarkdown(kept, emoticons);
     r.edit(index, kept, formatted);
     model.touch();
     try model.queue(.{ .edit = .{
@@ -633,8 +646,88 @@ pub fn finishSignOut(model: *Model) void {
     model.inviting = .{};
     model.created = null;
     model.trust.reset(model.gpa);
+    model.packs = &.{};
+    model.packs_revision +%= 1;
     model.touch();
 }
+
+/// Sets the image packs that the account uses in every room, in the order
+/// they are offered. The model copies them when they are not those it has.
+pub fn setPacks(model: *Model, packs: []const Pack) Allocator.Error!void {
+    return model.replacePacks(&model.packs, packs);
+}
+
+/// As `setPacks`, for the packs of `r`.
+pub fn setRoomPacks(model: *Model, r: *Room, packs: []const Pack) Allocator.Error!void {
+    return model.replacePacks(&r.packs, packs);
+}
+
+/// Sets the space whose packs the messages of `r` may use too, by its id.
+pub fn setSpace(model: *Model, r: *Room, space: ?[]const u8) Allocator.Error!void {
+    if (r.space) |old| if (space) |new| if (std.mem.eql(u8, old, new)) return;
+    if (r.space == null and space == null) return;
+    r.space = if (space) |id| try model.keep(id) else null;
+    model.packs_revision +%= 1;
+    model.touch();
+}
+
+fn replacePacks(model: *Model, held: *[]const Pack, packs: []const Pack) Allocator.Error!void {
+    const is_same = held.len == packs.len and for (held.*, packs) |a, b| {
+        if (!a.eql(b)) break false;
+    } else true;
+    if (is_same) return;
+    const kept = try model.arena().alloc(Pack, packs.len);
+    for (kept, packs) |*copy, pack| copy.* = try pack.clone(model.arena());
+    held.* = kept;
+    model.packs_revision +%= 1;
+    model.touch();
+}
+
+/// The packs whose emoticons a message to `r` may hold, in the order the
+/// specification gives: the account's, the room's, and those of the space it
+/// belongs to, of that space's own, and so on, as far as the user is in
+/// them. One of the account's comes once.
+pub fn packsFor(model: *const Model, r: *const Room) PackIterator {
+    return .{ .model = model, .packs = model.packs, .next_room = r };
+}
+
+pub const PackIterator = struct {
+    model: *const Model,
+    /// The packs it is at: the account's, and then those of each room.
+    packs: []const Pack,
+    index: usize = 0,
+    /// The room whose packs come next.
+    next_room: ?*const Room,
+    /// The rooms it was at, so that spaces that hold each other end.
+    seen: [max_spaces]Room.Key = undefined,
+    seen_len: usize = 0,
+
+    /// The most rooms it looks at, from the room up.
+    const max_spaces = 8;
+
+    pub fn next(it: *PackIterator) ?*const Pack {
+        while (true) {
+            while (it.index < it.packs.len) {
+                const pack = &it.packs[it.index];
+                it.index += 1;
+                if (it.seen_len == 0 or !pack.isIn(it.model.packs)) return pack;
+            }
+            const r = it.next_room orelse return null;
+            it.packs = r.packs;
+            it.index = 0;
+            it.seen[it.seen_len] = r.key;
+            it.seen_len += 1;
+            it.next_room = it.spaceOf(r);
+        }
+    }
+
+    fn spaceOf(it: *const PackIterator, r: *const Room) ?*const Room {
+        if (it.seen_len == max_spaces) return null;
+        const space = it.model.roomById(r.space orelse return null) orelse return null;
+        if (space.membership != .join) return null;
+        return if (std.mem.findScalar(Room.Key, it.seen[0..it.seen_len], space.key) == null) space else null;
+    }
+};
 
 /// What `addRoom` takes: the room's state as a sync's `state` and summary
 /// give it.
@@ -776,8 +869,8 @@ test "Markdown sends as HTML beside its body, shows formatted at once, and text 
     defer model.deinit();
     model.finishSignIn(.{ .homeserver = "https://example.org", .user_id = "@me:example.org", .device_id = "D", .display_name = "Me" });
     const r = try model.addRoom(.{ .id = "!a:example.org", .name = "A" });
-    try model.sendText(r, "run `zig build` **now**", null);
-    try model.sendText(r, "plain words", null);
+    try model.sendText(r, "run `zig build` **now**", .{});
+    try model.sendText(r, "plain words", .{});
     const formatted = r.items.items[0].content.text.formatted.?;
     try testing.expectEqual(Formatted.Kind.code, formatted.nodes[1].kind);
     try testing.expectEqual(null, r.items.items[1].content.text.formatted);
@@ -788,7 +881,7 @@ test "Markdown sends as HTML beside its body, shows formatted at once, and text 
     try testing.expectEqualStrings("run `zig build` **now**", requests.items[0].send.body);
     try testing.expectEqualStrings("run <code>zig build</code> <strong>now</strong>", requests.items[0].send.formatted_body.?);
     try testing.expectEqual(null, requests.items[1].send.formatted_body);
-    try model.editText(r, 1, "*plain* words");
+    try model.editText(r, 1, "*plain* words", &.{});
     try model.takeRequests(&requests);
     try testing.expectEqualStrings("<em>plain</em> words", requests.items[requests.items.len - 1].edit.formatted_body.?);
     try testing.expectEqual(Formatted.Kind.italic, r.items.items[1].content.text.formatted.?.nodes[0].kind);
@@ -799,7 +892,7 @@ test "a message sent shows at once and asks the source to send it" {
     defer model.deinit();
     model.finishSignIn(.{ .homeserver = "https://example.org", .user_id = "@me:example.org", .device_id = "D", .display_name = "Me" });
     const r = try model.addRoom(.{ .id = "!a:example.org", .name = "A" });
-    try model.sendText(r, "  hello  \n", null);
+    try model.sendText(r, "  hello  \n", .{});
     try testing.expectEqual(1, r.items.items.len);
     try testing.expectEqual(Room.SendState.sending, r.items.items[0].send_state);
     try testing.expectEqualStrings("hello", r.items.items[0].body().?);
@@ -908,4 +1001,63 @@ test "an invite joined moves to the list, and a room left goes" {
     try model.setMembership(r, .leave);
     try testing.expectEqual(0, model.joined.items.len);
     try testing.expectEqual(0, model.rooms.items.len);
+}
+
+test "the packs of a room come after the account's, and one of both comes once" {
+    var model: Model = .init(testing.allocator);
+    defer model.deinit();
+    const r = try model.addRoom(.{ .id = "!a:x", .name = "A" });
+    const cats: Pack = .{ .room_id = "!a:x", .state_key = "cats", .name = "Cats", .images = &.{.{ .shortcode = "cat", .source = "mxc://x/1" }} };
+    const dogs: Pack = .{ .room_id = "!a:x", .state_key = "dogs", .name = "Dogs", .images = &.{.{ .shortcode = "dog", .source = "mxc://x/2" }} };
+    try model.setPacks(&.{dogs});
+    try model.setRoomPacks(r, &.{ cats, dogs });
+    var it = model.packsFor(r);
+    try testing.expectEqualStrings("Dogs", it.next().?.name);
+    try testing.expectEqualStrings("Cats", it.next().?.name);
+    try testing.expectEqual(null, it.next());
+
+    // The same packs again change nothing, and leave the copies in place.
+    const before = .{ model.packs_revision, model.packs.ptr };
+    try model.setPacks(&.{dogs});
+    try testing.expectEqual(before, .{ model.packs_revision, model.packs.ptr });
+    try model.setPacks(&.{});
+    try testing.expectEqual(before[0] + 1, model.packs_revision);
+}
+
+test "a room offers the packs of its spaces, nearest first, that the user is in" {
+    var model: Model = .init(testing.allocator);
+    defer model.deinit();
+    const names = [_][]const u8{ "!room:x", "!team:x", "!company:x", "!elsewhere:x" };
+    var rooms: [names.len]*Room = undefined;
+    for (names, &rooms) |id, *r| {
+        r.* = try model.addRoom(.{ .id = id, .name = id });
+        try model.setRoomPacks(r.*, &.{.{ .room_id = id, .name = id, .images = &.{.{ .shortcode = "a", .source = "mxc://x/1" }} }});
+    }
+    // The company's own space is the team, which ends there.
+    try model.setSpace(rooms[0], names[1]);
+    try model.setSpace(rooms[1], names[2]);
+    try model.setSpace(rooms[2], names[1]);
+    var it = model.packsFor(rooms[0]);
+    for (names[0..3]) |name| try testing.expectEqualStrings(name, it.next().?.name);
+    try testing.expectEqual(null, it.next());
+
+    const before = model.packs_revision;
+    try model.setSpace(rooms[0], names[1]);
+    try testing.expectEqual(before, model.packs_revision);
+    try model.setMembership(rooms[1], .leave);
+    it = model.packsFor(rooms[0]);
+    try testing.expectEqualStrings(names[0], it.next().?.name);
+    try testing.expectEqual(null, it.next());
+}
+
+test "an emoticon that a message names sends as its picture, and its body names it" {
+    var model: Model = .init(testing.allocator);
+    defer model.deinit();
+    const r = try model.addRoom(.{ .id = "!a:x", .name = "A" });
+    const image: Pack.Image = .{ .shortcode = "cat_wave", .source = "mxc://example.org/abc123", .body = "a waving cat" };
+    try model.sendText(r, ":cat_wave: hi ", .{ .emoticons = &.{.{ .key = "cat_wave", .image = image.emoticon() }} });
+    const sent = model.requests.items[0].send;
+    try testing.expectEqualStrings(":cat_wave: hi", sent.body);
+    try testing.expectEqualStrings("<img data-mx-emoticon src=\"mxc://example.org/abc123\" alt=\"a waving cat\" title=\"cat_wave\" height=\"32\" /> hi", sent.formatted_body.?);
+    try testing.expectEqual(1, r.items.items[0].content.text.formatted.?.images.len);
 }

@@ -440,6 +440,38 @@ test "a new device offers another device or the recovery key, and the passphrase
     try w.expectText("Asking your other devices…");
 }
 
+test "the keyboard still drives the page that took the place of the button the user pressed" {
+    var proof: Shell.Proof = undefined;
+    try proof.init(testing.allocator);
+    defer proof.deinit();
+    try proof.source.signInNow(&proof.model, proof.now_ms);
+    proof.model.trust.setSecurity(.{ .has_identity = true }, &.{});
+    proof.model.trust.setStep(.unverified, null);
+    try proof.open();
+    const w = proof.driver;
+    const card: zui.Tape.Id = .named("card");
+    const flow: Trust.Flow = .{ .id = "tx", .other_user = proof.model.userId(), .is_ours = true, .state = .requested };
+
+    try w.click(.{ .id = .named("other-device") });
+    try proof.model.trust.setFlows(&.{flow}, "tx");
+    try redraw(&proof);
+    try w.expectText("Verify your device");
+    try testing.expectError(error.TargetNotFound, w.find(.{ .id = .named("other-device") }));
+    try w.key("tab");
+    try testing.expect(try w.isFocused(.{ .id = .named("cancel"), .in = card }));
+
+    // The page changes again, under Cancel this time.
+    var next = flow;
+    next.state = .comparing;
+    next.emoji = emoji;
+    try proof.model.trust.setFlows(&.{next}, null);
+    try redraw(&proof);
+    try testing.expectError(error.TargetNotFound, w.find(.{ .id = .named("cancel"), .in = card }));
+    try w.key("escape");
+    try testing.expectEqualStrings("tx", lastRequest(&proof.model).?.dismiss);
+    try w.expectNoText("Verify your device");
+}
+
 const emoji: [7]Trust.Emoji = .{
     .{ .symbol = "🐶", .description = "Dog" },
     .{ .symbol = "🔑", .description = "Key" },

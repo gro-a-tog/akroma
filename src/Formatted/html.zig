@@ -96,6 +96,16 @@ pub fn isAllowedLink(address: []const u8) bool {
     return false;
 }
 
+/// The color `value` names, as `0xRRGGBB`, or null for one not written as
+/// the specification has it: a `#` and six hexadecimal digits.
+fn parseColor(value: []const u8) ?u24 {
+    const digits = std.mem.cutPrefix(u8, value, "#") orelse return null;
+    if (digits.len != 6) return null;
+    var bytes: [3]u8 = undefined;
+    _ = std.fmt.hexToBytes(&bytes, digits) catch return null;
+    return std.mem.readInt(u24, &bytes, .big);
+}
+
 const Tag = struct {
     name: []const u8,
     is_end: bool,
@@ -300,7 +310,13 @@ const Reader = struct {
                     _ = try r.b.open(.link, trimmed, 0);
                 } else _ = try r.b.open(.span, "", 0);
             },
-            .span => _ = try r.b.open(if (tag.attribute("data-mx-spoiler") != null) .spoiler else .span, "", 0),
+            .span => {
+                if (!try r.b.open(if (tag.attribute("data-mx-spoiler") != null) .spoiler else .span, "", 0)) return;
+                const node = &r.b.nodes.items[r.b.nodes.items.len - 1];
+                node.color = parseColor(tag.attribute("data-mx-color") orelse "") orelse
+                    if (std.ascii.eqlIgnoreCase(tag.name, "font")) parseColor(tag.attribute("color") orelse "") else null;
+                node.background = parseColor(tag.attribute("data-mx-bg-color") orelse "");
+            },
             .ordered_list => {
                 const start = std.fmt.parseInt(u32, std.mem.trim(u8, tag.attribute("start") orelse "1", " "), 10) catch 1;
                 try r.openBlock(.ordered_list, "", start);
@@ -574,6 +590,28 @@ test "a spoiler and a picture's words" {
         .{ .text, 2, "end" },
         .{ .text, 3, ":party:" },
     });
+}
+
+test "a span and a font take the colors the specification writes, and no other" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const cases = [_]struct { []const u8, ?u24, ?u24 }{
+        .{ "<span data-mx-color=\"#Ff8000\">a</span>", 0xff8000, null },
+        .{ "<span data-mx-bg-color='#000001' data-mx-color=#123456>a</span>", 0x123456, 0x000001 },
+        .{ "<span data-mx-spoiler data-mx-color=\"#ff8000\">a</span>", 0xff8000, null },
+        .{ "<font color=\"#00ff00\">a</font>", 0x00ff00, null },
+        .{ "<font color=\"#00ff00\" data-mx-color=\"#0000ff\">a</font>", 0x0000ff, null },
+        .{ "<span color=\"#00ff00\" style=\"color: #00ff00\">a</span>", null, null },
+        .{ "<span data-mx-color=\"#fff\" data-mx-bg-color=\"#1_2_3_\">a</span>", null, null },
+        .{ "<span data-mx-color=\"red; background: url(x)\" data-mx-bg-color=\"\">a</span>", null, null },
+    };
+    for (cases) |case| {
+        errdefer std.debug.print("{s}\n", .{case[0]});
+        const tree = try parse(arena_state.allocator(), case[0]);
+        try testing.expectEqual(2, tree.nodes.len);
+        try testing.expectEqual(case[1], tree.nodes[0].color);
+        try testing.expectEqual(case[2], tree.nodes[0].background);
+    }
 }
 
 test "a block starts a line, and a lone < stays" {

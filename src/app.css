@@ -262,7 +262,35 @@
 .heading-5,
 .heading-6 { font-size: var(--type-body); font-weight: 700; }
 
-/* A spoiler is a bar of the ink until the pointer is on it. */
+/* The colors a sender gave a run of text. On the paper a color keeps its
+   hue and moves only as far as it must to be read. On a background the
+   sender chose it stays as it is, and a run with no color of its own takes
+   black or white. */
+.colored {
+  color: oklch(from var(--sender-color) min(l, 0.53) c h);
+}
+
+@media (prefers-color-scheme: dark) {
+  .colored {
+    color: oklch(from var(--sender-color) max(l, 0.68) c h);
+  }
+}
+
+.marked {
+  color: contrast-color(var(--sender-background));
+  background-color: var(--sender-background);
+  border-radius: 3px;
+  padding: 0 2px;
+}
+
+.colored.marked,
+.colored .marked,
+.marked .colored {
+  color: var(--sender-color);
+}
+
+/* A spoiler is a bar of the ink until the pointer is on it, whatever
+   colors what it holds has. */
 .spoiler {
   color: transparent;
   background-color: var(--ink-tertiary);
@@ -272,6 +300,10 @@
 .spoiler:hover {
   color: inherit;
   background-color: var(--code-well);
+}
+
+.spoiler:not(:hover) > * {
+  opacity: 0;
 }
 
 /* A picture has no face of its own, so that its transparent parts show

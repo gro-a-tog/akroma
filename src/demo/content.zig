@@ -284,6 +284,12 @@ pub const rooms = [_]RoomSpec{
                 .text = "### What changed\n1. **Explicit sync** by default\n2. _Fractional scale_ on every output\n3. ~~The old blur~~ Background effects\n\nNotes on [the Wayland site](https://wayland.freedesktop.org/), and the release date is next week.",
                 .html = "<h3>What changed</h3>\n<ol>\n<li><strong>Explicit sync</strong> by default</li>\n<li><em>Fractional scale</em> on every output</li>\n<li><del>The old blur</del> Background effects</li>\n</ol>\n<p>Notes on <a href=\"https://wayland.freedesktop.org/\">the Wayland site</a>, and the release date is <span data-mx-spoiler>next week</span>.</p>\n",
             },
+            .{
+                .who = 1,
+                .minutes_ago = 42,
+                .text = "CI: 142 passed, 1 failed, 2 skipped",
+                .html = "CI: <span data-mx-color=\"#2ea043\">142 passed</span>, <span data-mx-color=\"#8b0000\">1 failed</span>, <span data-mx-bg-color=\"#ffd54f\">2 skipped</span>",
+            },
             .{ .who = 5, .minutes_ago = 40, .text = "Background effects landed in the staging protocols." },
         },
     },

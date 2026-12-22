@@ -30,6 +30,11 @@ pub const Node = struct {
     /// The level of a `heading`, from 1 to 6, or the number of the first
     /// item of an `ordered_list`.
     number: u32 = 0,
+    /// The color of the text of a `span` or a `spoiler`, as `0xRRGGBB`, or
+    /// null where the sender chose none (`data-mx-color`).
+    color: ?u24 = null,
+    /// The color behind it (`data-mx-bg-color`).
+    background: ?u24 = null,
 };
 
 pub const Kind = enum(u8) {
@@ -143,7 +148,12 @@ fn writeOpen(w: *Writer, node: Node) Writer.Error!void {
             try writeEscaped(w, node.text);
             try w.writeAll("\">");
         },
-        .spoiler => try w.writeAll("<span data-mx-spoiler>"),
+        .span, .spoiler => {
+            try w.writeAll(if (node.kind == .spoiler) "<span data-mx-spoiler" else "<span");
+            if (node.color) |color| try w.print(" data-mx-color=\"#{x:0>6}\"", .{color});
+            if (node.background) |color| try w.print(" data-mx-bg-color=\"#{x:0>6}\"", .{color});
+            try w.writeByte('>');
+        },
         else => try w.print("<{s}>", .{tagOf(node.kind)}),
     }
 }
@@ -155,7 +165,7 @@ fn writeClose(w: *Writer, node: Node) Writer.Error!void {
         .heading => try w.print("</h{d}>", .{node.number}),
         .code_block => try w.writeAll("</code></pre>"),
         .link => try w.writeAll("</a>"),
-        .spoiler => try w.writeAll("</span>"),
+        .span, .spoiler => try w.writeAll("</span>"),
         else => try w.print("</{s}>", .{tagOf(node.kind)}),
     }
 }
@@ -183,8 +193,7 @@ fn tagOf(kind: Kind) []const u8 {
         .code => "code",
         .superscript => "sup",
         .subscript => "sub",
-        .span => "span",
-        .heading, .code_block, .text, .link, .spoiler => unreachable,
+        .heading, .code_block, .text, .link, .spoiler, .span => unreachable,
     };
 }
 
@@ -331,12 +340,12 @@ test "a tree writes the HTML that reads back as it" {
     var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena_state.deinit();
     const arena = arena_state.allocator();
-    const source = "<p>Run <code>zig build</code> &amp; <strong>then</strong>:</p><pre><code class=\"language-sh\">ls -l\n</code></pre><ol start=\"3\"><li>three</li><li><a href=\"https://ziglang.org/\">four</a></li></ol><hr /><p>a<br />b <span data-mx-spoiler>hid</span></p>";
+    const source = "<p>Run <code>zig build</code> &amp; <strong>then</strong>:</p><pre><code class=\"language-sh\">ls -l\n</code></pre><ol start=\"3\"><li>three</li><li><a href=\"https://ziglang.org/\">four</a></li></ol><hr /><p>a<br />b <span data-mx-spoiler data-mx-color=\"#00ff7f\">hid</span> <span data-mx-color=\"#0a0B0c\" data-mx-bg-color=\"#ffffff\">ink</span></p>";
     const tree = try html.parse(arena, source);
     var written: Writer.Allocating = .init(arena);
     try tree.format(&written.writer);
     try testing.expectEqualStrings(
-        "<p>Run <code>zig build</code> &amp; <strong>then</strong>:</p><pre><code class=\"language-sh\">ls -l</code></pre><ol start=\"3\"><li>three</li><li><a href=\"https://ziglang.org/\">four</a></li></ol><hr /><p>a<br />b <span data-mx-spoiler>hid</span></p>",
+        "<p>Run <code>zig build</code> &amp; <strong>then</strong>:</p><pre><code class=\"language-sh\">ls -l</code></pre><ol start=\"3\"><li>three</li><li><a href=\"https://ziglang.org/\">four</a></li></ol><hr /><p>a<br />b <span data-mx-spoiler data-mx-color=\"#00ff7f\">hid</span> <span data-mx-color=\"#0a0b0c\" data-mx-bg-color=\"#ffffff\">ink</span></p>",
         written.written(),
     );
     const again = try html.parse(arena, written.written());
@@ -345,6 +354,8 @@ test "a tree writes the HTML that reads back as it" {
         try testing.expectEqual(a.kind, b.kind);
         try testing.expectEqual(a.end, b.end);
         try testing.expectEqualStrings(a.text, b.text);
+        try testing.expectEqual(a.color, b.color);
+        try testing.expectEqual(a.background, b.background);
     }
 }
 

@@ -199,13 +199,13 @@ const Writer = struct {
             .strike => w.span(at, comptime &.{.named("strike")}),
             .superscript => w.span(at, comptime &.{.named("superscript")}),
             .subscript => w.span(at, comptime &.{.named("subscript")}),
-            .span => w.span(at, &.{}),
+            .span => w.colored(at),
             .spoiler => {
                 // It shows while the pointer is on it, as the sheet's
                 // `:hover` gives it.
                 const box = ui.open(.{ .id = .index(at), .cursor = .pointer, .classes = comptime &.{.named("spoiler")} });
                 defer ui.close(box);
-                w.runs(at + 1, node.end);
+                w.colored(at);
             },
             .code => {
                 const box = ui.open(.{ .id = .index(at), .classes = comptime &.{ .named("code"), .named("type-code") } });
@@ -228,6 +228,26 @@ const Writer = struct {
             .code_block, .paragraph, .heading, .quote, .list, .ordered_list, .list_item, .division, .table, .row, .cell, .header_cell => w.runs(at + 1, node.end),
             .rule => {},
         }
+    }
+
+    /// Writes what the node at `at` holds in the colors its sender gave it,
+    /// which the sheet reads from custom properties.
+    fn colored(w: *Writer, at: u32) void {
+        const ui = w.ui;
+        const node = w.formatted.nodes[at];
+        const classes: []const Class = if (node.color != null and node.background != null)
+            comptime &.{ .named("colored"), .named("marked") }
+        else if (node.color != null)
+            comptime &.{.named("colored")}
+        else if (node.background != null)
+            comptime &.{.named("marked")}
+        else
+            return w.runs(at + 1, node.end);
+        const box = ui.open(.{ .id = .index(at), .classes = classes });
+        defer ui.close(box);
+        if (node.color) |color| ui.printCustom(box, "--sender-color", "#{x:0>6}", .{color});
+        if (node.background) |color| ui.printCustom(box, "--sender-background", "#{x:0>6}", .{color});
+        w.runs(at + 1, node.end);
     }
 
     fn span(w: *Writer, at: u32, classes: []const Class) void {

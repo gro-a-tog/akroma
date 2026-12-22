@@ -14,6 +14,9 @@ pub const html = @import("Formatted/html.zig");
 pub const markdown = @import("Formatted/markdown.zig");
 
 nodes: []const Node,
+/// The pictures of the `image` nodes, each of which names its own by
+/// `number`.
+images: []const Image = &.{},
 
 /// The most nodes that nest. A node opened deeper is not kept, and what it
 /// holds goes to the node around it.
@@ -27,14 +30,38 @@ pub const Node = struct {
     /// The text of a `text`, the address of a `link`, or the language of a
     /// `code_block`, which is empty when the sender named none.
     text: []const u8 = "",
-    /// The level of a `heading`, from 1 to 6, or the number of the first
-    /// item of an `ordered_list`.
+    /// The level of a `heading`, from 1 to 6, the number of the first item of
+    /// an `ordered_list`, or the place of an `image` in `images`.
     number: u32 = 0,
     /// The color of the text of a `span` or a `spoiler`, as `0xRRGGBB`, or
     /// null where the sender chose none (`data-mx-color`).
     color: ?u24 = null,
     /// The color behind it (`data-mx-bg-color`).
     background: ?u24 = null,
+};
+
+/// A picture in a line of text.
+pub const Image = struct {
+    /// Its `mxc://` URI, which `html.isAllowedPicture` accepts.
+    source: []const u8,
+    /// What it shows, in words (`alt`).
+    alt: []const u8 = "",
+    /// Its name (`title`), which for an emoticon is its shortcode.
+    title: []const u8 = "",
+    /// The size the sender asks for, in CSS pixels, or null for a side with
+    /// none.
+    width: ?u32 = null,
+    height: ?u32 = null,
+    /// Whether it is a custom emoticon (`data-mx-emoticon`), which shows as
+    /// tall as the text around it, whatever its size says.
+    is_emoticon: bool = false,
+
+    /// The words that stand for the picture where it does not show.
+    pub fn words(image: Image) []const u8 {
+        if (image.alt.len != 0) return image.alt;
+        if (image.title.len != 0) return image.title;
+        return "(picture)";
+    }
 };
 
 pub const Kind = enum(u8) {
@@ -70,6 +97,8 @@ pub const Kind = enum(u8) {
     spoiler,
     /// A run that only holds others, such as a `span` or a `font`.
     span,
+    /// A picture, which `images` describes.
+    image,
 
     /// Whether a node of the kind lays out as a block, where the others
     /// lay out in a line of text.
@@ -100,13 +129,19 @@ pub const Children = struct {
     }
 };
 
-/// A copy whose nodes and texts `allocator` holds.
+/// A copy whose nodes, texts and images `allocator` holds.
 pub fn clone(formatted: Formatted, allocator: Allocator) Allocator.Error!Formatted {
     const nodes = try allocator.dupe(Node, formatted.nodes);
     for (nodes) |*node| {
         if (node.text.len != 0) node.text = try allocator.dupe(u8, node.text);
     }
-    return .{ .nodes = nodes };
+    const images = try allocator.dupe(Image, formatted.images);
+    for (images) |*image| {
+        image.source = try allocator.dupe(u8, image.source);
+        image.alt = try allocator.dupe(u8, image.alt);
+        image.title = try allocator.dupe(u8, image.title);
+    }
+    return .{ .nodes = nodes, .images = images };
 }
 
 /// Writes the HTML of the tree, as a `formatted_body` sends it, in the
@@ -120,7 +155,7 @@ pub fn format(formatted: Formatted, w: *Writer) Writer.Error!void {
             depth -= 1;
             try writeClose(w, nodes[open[depth]]);
         }
-        try writeOpen(w, node);
+        if (node.kind == .image) try writeImage(w, formatted.images[node.number]) else try writeOpen(w, node);
         if (node.end > i + 1) {
             assert(depth < max_depth);
             open[depth] = @intCast(i);
@@ -158,10 +193,25 @@ fn writeOpen(w: *Writer, node: Node) Writer.Error!void {
     }
 }
 
+fn writeImage(w: *Writer, image: Image) Writer.Error!void {
+    try w.writeAll(if (image.is_emoticon) "<img data-mx-emoticon src=\"" else "<img src=\"");
+    try writeEscaped(w, image.source);
+    try w.writeByte('"');
+    const names = [_]struct { []const u8, []const u8 }{ .{ "alt", image.alt }, .{ "title", image.title } };
+    for (names) |name| if (name[1].len != 0) {
+        try w.print(" {s}=\"", .{name[0]});
+        try writeEscaped(w, name[1]);
+        try w.writeByte('"');
+    };
+    if (image.width) |width| try w.print(" width=\"{d}\"", .{width});
+    if (image.height) |height| try w.print(" height=\"{d}\"", .{height});
+    try w.writeAll(" />");
+}
+
 fn writeClose(w: *Writer, node: Node) Writer.Error!void {
     switch (node.kind) {
         .text => {},
-        .rule, .line_break => {},
+        .rule, .line_break, .image => {},
         .heading => try w.print("</h{d}>", .{node.number}),
         .code_block => try w.writeAll("</code></pre>"),
         .link => try w.writeAll("</a>"),
@@ -193,12 +243,12 @@ fn tagOf(kind: Kind) []const u8 {
         .code => "code",
         .superscript => "sup",
         .subscript => "sub",
-        .heading, .code_block, .text, .link, .spoiler, .span => unreachable,
+        .heading, .code_block, .text, .link, .spoiler, .span, .image => unreachable,
     };
 }
 
-/// Writes the tree's text with no formatting, each block on a line of
-/// its own, and `spoiler_text` in place of a spoiler. A writer of a fixed
+/// Writes the tree's text with no formatting, each block on a line of its
+/// own, a picture as its words and a spoiler as `spoiler_text`. A writer of a fixed
 /// buffer that fills ends it with `error.WriteFailed`, and keeps what fit.
 pub fn writePlain(formatted: Formatted, w: *Writer) Writer.Error!void {
     var is_line_start = true;
@@ -223,6 +273,10 @@ pub fn writePlain(formatted: Formatted, w: *Writer) Writer.Error!void {
                 is_line_start = false;
                 i = node.end;
                 continue;
+            },
+            .image => {
+                try w.writeAll(formatted.images[node.number].words());
+                is_line_start = false;
             },
             else => {},
         }
@@ -258,6 +312,7 @@ pub fn writeEscaped(w: *Writer, text: []const u8) Writer.Error!void {
 pub const Builder = struct {
     allocator: Allocator,
     nodes: std.ArrayList(Node) = .empty,
+    images: std.ArrayList(Image) = .empty,
     /// The open nodes by index, outermost first.
     stack: [max_depth]u32 = undefined,
     depth: u8 = 0,
@@ -289,6 +344,13 @@ pub const Builder = struct {
     pub fn leaf(b: *Builder, kind: Kind, text: []const u8) Allocator.Error!void {
         const at: u32 = @intCast(b.nodes.items.len);
         try b.nodes.append(b.allocator, .{ .kind = kind, .end = at + 1, .text = text });
+    }
+
+    /// Adds a picture, whose strings the caller keeps as long as the tree.
+    pub fn addImage(b: *Builder, image: Image) Allocator.Error!void {
+        const at: u32 = @intCast(b.nodes.items.len);
+        try b.images.append(b.allocator, image);
+        try b.nodes.append(b.allocator, .{ .kind = .image, .end = at + 1, .number = @intCast(b.images.items.len - 1) });
     }
 
     /// The kind of the innermost open node, or null at the top.
@@ -326,11 +388,11 @@ pub const Builder = struct {
         }
     }
 
-    /// Closes every open node and returns the tree, whose nodes the
-    /// allocator holds.
+    /// Closes every open node and returns the tree, whose nodes and images
+    /// the allocator holds.
     pub fn finish(b: *Builder) Allocator.Error!Formatted {
         while (b.depth > 0) b.close();
-        return .{ .nodes = try b.nodes.toOwnedSlice(b.allocator) };
+        return .{ .nodes = try b.nodes.toOwnedSlice(b.allocator), .images = try b.images.toOwnedSlice(b.allocator) };
     }
 };
 
@@ -340,12 +402,12 @@ test "a tree writes the HTML that reads back as it" {
     var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
     defer arena_state.deinit();
     const arena = arena_state.allocator();
-    const source = "<p>Run <code>zig build</code> &amp; <strong>then</strong>:</p><pre><code class=\"language-sh\">ls -l\n</code></pre><ol start=\"3\"><li>three</li><li><a href=\"https://ziglang.org/\">four</a></li></ol><hr /><p>a<br />b <span data-mx-spoiler data-mx-color=\"#00ff7f\">hid</span> <span data-mx-color=\"#0a0B0c\" data-mx-bg-color=\"#ffffff\">ink</span></p>";
+    const source = "<p>Run <code>zig build</code> &amp; <strong>then</strong>:</p><pre><code class=\"language-sh\">ls -l\n</code></pre><ol start=\"3\"><li>three</li><li><a href=\"https://ziglang.org/\">four</a></li></ol><hr /><p>a<br />b <span data-mx-spoiler data-mx-color=\"#00ff7f\">hid</span> <span data-mx-color=\"#0a0B0c\" data-mx-bg-color=\"#ffffff\">ink</span></p><p><img height=\"32\" title=\"cat_wave\" alt=\"a &quot;cat&quot;\" src=\"mxc://example.org/abc123\" data-mx-emoticon=\"\"><img src=\"mxc://example.org/d-4\" width=\"120\"></p>";
     const tree = try html.parse(arena, source);
     var written: Writer.Allocating = .init(arena);
     try tree.format(&written.writer);
     try testing.expectEqualStrings(
-        "<p>Run <code>zig build</code> &amp; <strong>then</strong>:</p><pre><code class=\"language-sh\">ls -l</code></pre><ol start=\"3\"><li>three</li><li><a href=\"https://ziglang.org/\">four</a></li></ol><hr /><p>a<br />b <span data-mx-spoiler data-mx-color=\"#00ff7f\">hid</span> <span data-mx-color=\"#0a0b0c\" data-mx-bg-color=\"#ffffff\">ink</span></p>",
+        "<p>Run <code>zig build</code> &amp; <strong>then</strong>:</p><pre><code class=\"language-sh\">ls -l</code></pre><ol start=\"3\"><li>three</li><li><a href=\"https://ziglang.org/\">four</a></li></ol><hr /><p>a<br />b <span data-mx-spoiler data-mx-color=\"#00ff7f\">hid</span> <span data-mx-color=\"#0a0b0c\" data-mx-bg-color=\"#ffffff\">ink</span></p><p><img data-mx-emoticon src=\"mxc://example.org/abc123\" alt=\"a &quot;cat&quot;\" title=\"cat_wave\" height=\"32\" /><img src=\"mxc://example.org/d-4\" width=\"120\" /></p>",
         written.written(),
     );
     const again = try html.parse(arena, written.written());
@@ -356,7 +418,22 @@ test "a tree writes the HTML that reads back as it" {
         try testing.expectEqualStrings(a.text, b.text);
         try testing.expectEqual(a.color, b.color);
         try testing.expectEqual(a.background, b.background);
+        try testing.expectEqual(a.number, b.number);
     }
+    try testing.expectEqualDeep(tree.images, again.images);
+}
+
+test "a clone keeps its pictures when what it copied goes" {
+    var source_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    const tree = html.parse(source_state.allocator(), "<img data-mx-emoticon src=\"mxc://x/y\" alt=\"a cat\" title=\"cat\">") catch |err| {
+        source_state.deinit();
+        return err;
+    };
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const copy = tree.clone(arena_state.allocator());
+    source_state.deinit();
+    try testing.expectEqualDeep(&[_]Image{.{ .source = "mxc://x/y", .alt = "a cat", .title = "cat", .is_emoticon = true }}, (try copy).images);
 }
 
 test writePlain {
@@ -372,6 +449,11 @@ test writePlain {
     w = .fixed(&buffer);
     try hidden.writePlain(&w);
     try testing.expectEqualStrings("It was (spoiler)!", w.buffered());
+
+    const pictured = try html.parse(arena_state.allocator(), "Hi <img data-mx-emoticon src=\"mxc://x/y\" title=\":wave:\"> <img src=\"mxc://x/z\">");
+    w = .fixed(&buffer);
+    try pictured.writePlain(&w);
+    try testing.expectEqualStrings("Hi :wave: (picture)", w.buffered());
 }
 
 test "a builder keeps nothing deeper than max_depth" {

@@ -1,9 +1,11 @@
 //! The demo's pictures, drawn when the source starts: landscapes of a sky, a
-//! sun and hills, and abstract patterns for avatars. Each is a binary PPM
-//! (netpbm `P6`), which zui's image decoder reads.
+//! sun and hills, and abstract patterns for avatars, each a binary PPM
+//! (netpbm `P6`), and a cat for a custom emoticon, a PNG with transparent
+//! parts. zui's image decoder reads both.
 
 const std = @import("std");
 const Allocator = std.mem.Allocator;
+const zui = @import("zui");
 const Picture = @import("../Room.zig").Picture;
 
 const Rgb = [3]f32;
@@ -79,6 +81,36 @@ pub fn rgb(hex: u24) Rgb {
         @as(f32, @floatFromInt((hex >> 8) & 0xff)) / 255.0,
         @as(f32, @floatFromInt(hex & 0xff)) / 255.0,
     };
+}
+
+/// The face of a cat, `size` square, in a new PNG file whose bytes the
+/// caller owns.
+pub fn drawCat(gpa: Allocator, size: u32) Allocator.Error![]u8 {
+    const pixels = try gpa.alloc([4]u8, @as(usize, size) * size);
+    defer gpa.free(pixels);
+    const s: f32 = @floatFromInt(size);
+    const fur = rgb(0xf0a04b);
+    const ink = rgb(0x3b2a20);
+    for (pixels, 0..) |*pixel, i| {
+        const x = (@as(f32, @floatFromInt(i % size)) + 0.5) / s;
+        const y = (@as(f32, @floatFromInt(i / size)) + 0.5) / s;
+        // The face is even about its middle, but for where it looks.
+        const side = @abs(x - 0.5);
+        const head = 0.4 - distance(x, y, 0.5, 0.58);
+        const ear = @min(y - 0.06, 0.4 - side - ((0.62 - y) * 0.25), side - 0.36 + ((y - 0.06) * 1.2));
+        const eye = 0.065 - distance(side, y, 0.15, 0.52);
+        const nose = 0.04 - distance(x, y, 0.5, 0.67);
+        const color = mix(fur, ink, coverage(@max(eye, nose), s));
+        for (color, pixel[0..3]) |channel, *byte| byte.* = @intFromFloat(channel * 255.0);
+        pixel[3] = @intFromFloat(coverage(@max(head, @min(ear, 0.62 - y)), s) * 255.0);
+    }
+    return zui.image.encodePng(gpa, size, size, std.mem.sliceAsBytes(pixels));
+}
+
+/// How much of a pixel a shape covers whose edge is `inside` away, as a
+/// share of a picture `size` pixels wide.
+fn coverage(inside: f32, size: f32) f32 {
+    return std.math.clamp((inside * size) + 0.5, 0, 1);
 }
 
 /// A PPM file being drawn: its header, then room for its pixels.

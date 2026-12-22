@@ -11,6 +11,7 @@ const Allocator = std.mem.Allocator;
 const Model = @import("../Model.zig");
 const Formatted = Model.Formatted;
 const Room = Model.Room;
+const Cache = @import("../media.zig").Cache;
 const content = @import("content.zig");
 const pictures = @import("pictures.zig");
 
@@ -22,6 +23,8 @@ is_lively: bool,
 /// keep them by address, so the source outlives both.
 landscapes: [3]Room.Picture,
 faces: [content.people.len]?Room.Picture,
+/// The file at `content.media.cat`.
+cat: []const u8,
 /// What the source will do, soonest first.
 schedule: std.ArrayList(Scheduled) = .empty,
 /// The requests of the last `serve`, kept for their capacity.
@@ -53,6 +56,7 @@ pub const delays = struct {
     /// After the echo, until the answer comes.
     pub const answer = 2000;
     pub const membership = 400;
+    pub const file = 300;
     pub const tick_least = 2500;
     pub const tick_most = 6000;
 };
@@ -96,7 +100,9 @@ pub fn init(gpa: Allocator, options: Options) Allocator.Error!Source {
         .is_lively = options.is_lively,
         .landscapes = undefined,
         .faces = @splat(null),
+        .cat = try pictures.drawCat(gpa, 96),
     };
+    errdefer gpa.free(source.cat);
     const rgb = pictures.rgb;
     var drawn: usize = 0;
     errdefer for (source.landscapes[0..drawn]) |picture| gpa.free(picture.bytes);
@@ -121,10 +127,39 @@ pub fn init(gpa: Allocator, options: Options) Allocator.Error!Source {
 pub fn deinit(source: *Source) void {
     for (source.landscapes) |picture| source.gpa.free(picture.bytes);
     for (source.faces) |face| if (face) |picture| source.gpa.free(picture.bytes);
+    source.gpa.free(source.cat);
     source.schedule.deinit(source.gpa);
     source.requests.deinit(source.gpa);
     source.histories.deinit(source.gpa);
     source.* = undefined;
+}
+
+/// Answers what the views ask of `cache` with the files of the source's
+/// media repository, until the task is canceled or the cache closes.
+pub fn fetch(source: *const Source, cache: *Cache) void {
+    while (true) {
+        const entry = (cache.next() catch return) orelse return;
+        cache.io.sleep(.fromMilliseconds(delays.file), .awake) catch return;
+        cache.finish(entry, source.file(cache.gpa, entry.request) catch .failed);
+    }
+}
+
+/// The file `request` asks for, whatever its size, in a copy of its own.
+fn file(source: *const Source, gpa: Allocator, request: Cache.Request) Allocator.Error!Cache.Result {
+    const uri = switch (request.source) {
+        .url => |uri| uri,
+        .encrypted, .local => return .failed,
+    };
+    const bytes = if (std.mem.eql(u8, uri, content.media.cat))
+        source.cat
+    else if (std.mem.eql(u8, uri, content.media.ridge))
+        source.landscapes[1].bytes
+    else
+        return .failed;
+    return switch (request.want) {
+        .thumbnail, .whole => .{ .bytes = try gpa.dupe(u8, bytes) },
+        .play, .save => .failed,
+    };
 }
 
 /// When the source next has something to do, in milliseconds since the

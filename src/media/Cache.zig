@@ -76,11 +76,13 @@ pub const Want = union(enum) {
 };
 
 /// The size of a thumbnail, as the media repository's `/thumbnail` takes
-/// it: cropped to fill it, or scaled to fit inside.
+/// it: cropped to fill it, or scaled to fit inside. One `is_animated` may
+/// move, where the server makes such thumbnails.
 pub const Size = struct {
     width: u32,
     height: u32,
     is_cropped: bool = false,
+    is_animated: bool = false,
 };
 
 pub const State = enum {
@@ -279,7 +281,7 @@ fn normalize(request: Request) Request {
 fn keyOf(buffer: []u8, request: Request) ?[]const u8 {
     const source = request.source;
     return switch (request.want) {
-        .thumbnail => |size| std.mem.print(buffer, "thumbnail {d}x{d}{s} {t} {s}", .{ size.width, size.height, if (size.is_cropped) " crop" else "", source, source.name() }),
+        .thumbnail => |size| std.mem.print(buffer, "thumbnail {d}x{d}{s}{s} {t} {s}", .{ size.width, size.height, if (size.is_cropped) " crop" else "", if (size.is_animated) " animated" else "", source, source.name() }),
         .whole, .play => std.mem.print(buffer, "{t} {t} {s}", .{ request.want, source, source.name() }),
         .save => |path| std.mem.print(buffer, "save {s} {t} {s}", .{ path, source, source.name() }),
     } catch null;

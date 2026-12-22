@@ -96,6 +96,52 @@ pub fn isAllowedLink(address: []const u8) bool {
     return false;
 }
 
+/// Whether a picture may show from `address`: an `mxc://` URI, whose media
+/// ID has only the characters the specification allows one, which keeps a
+/// path out of the request for it.
+pub fn isAllowedPicture(address: []const u8) bool {
+    const rest = std.mem.cutPrefix(u8, address, "mxc://") orelse return false;
+    const server, const media_id = std.mem.cutScalar(u8, rest, '/') orelse return false;
+    if (server.len == 0 or media_id.len == 0) return false;
+    for (server) |c| switch (c) {
+        'a'...'z', 'A'...'Z', '0'...'9', '.', '-', ':', '[', ']' => {},
+        else => return false,
+    };
+    for (media_id) |c| switch (c) {
+        'a'...'z', 'A'...'Z', '0'...'9', '_', '-' => {},
+        else => return false,
+    };
+    return true;
+}
+
+test isAllowedPicture {
+    try testing.expect(isAllowedPicture("mxc://example.org/abc_1-2"));
+    try testing.expect(isAllowedPicture("mxc://[2001:db8::1]:8448/abc"));
+    const refused = [_][]const u8{
+        "https://example.org/a.png", "mxc://example.org",       "mxc://example.org/", "mxc:///abc",
+        "mxc://example.org/../a",    "mxc://example.org/a?b=c", "mxc://a%2fb/c",      "mxc://example.org/a b",
+        "data:image/png;base64,AA",  "file:///etc/passwd",      "",
+    };
+    for (refused) |address| try testing.expect(!isAllowedPicture(address));
+}
+
+/// The length in pixels that a `width` or a `height` gives, as HTML reads a
+/// dimension: the digits it starts with. Null for none, for nought and for a
+/// percentage.
+fn parseDimension(value: []const u8) ?u32 {
+    const start = std.mem.trimStart(u8, value, &std.ascii.whitespace);
+    const end = std.mem.findNone(u8, start, "0123456789") orelse start.len;
+    if (std.mem.endsWith(u8, value, "%")) return null;
+    const length = std.fmt.parseInt(u32, start[0..end], 10) catch return null;
+    return if (length == 0) null else length;
+}
+
+test parseDimension {
+    try testing.expectEqual(32, parseDimension("32"));
+    try testing.expectEqual(32, parseDimension(" 32.5px"));
+    for ([_][]const u8{ "", "0", "auto", "-4", "50%", "99999999999" }) |value| try testing.expectEqual(null, parseDimension(value));
+}
+
 /// The color `value` names, as `0xRRGGBB`, or null for one not written as
 /// the specification has it: a `#` and six hexadecimal digits.
 fn parseColor(value: []const u8) ?u24 {
@@ -277,13 +323,7 @@ const Reader = struct {
                 r.closeParagraph();
                 try r.b.leaf(.rule, "");
             },
-            .image => if (!tag.is_end) {
-                // The specification lets an image show only from the media
-                // repository, so it shows as its words, as a custom emoji's
-                // name does.
-                const words = tag.attribute("alt") orelse tag.attribute("title") orelse return;
-                try r.text(words);
-            },
+            .image => if (!tag.is_end) try r.image(tag),
             .pre => if (!tag.is_end) {
                 r.endLine();
                 r.closeParagraph();
@@ -340,6 +380,25 @@ const Reader = struct {
                 _ = try r.b.open(kind, "", 0);
             },
         }
+    }
+
+    /// Adds the picture of an `img`, or its words alone where the
+    /// specification lets none show from its address.
+    fn image(r: *Reader, tag: Tag) Allocator.Error!void {
+        const allocator = r.b.allocator;
+        const source = try decode(allocator, tag.attribute("src") orelse "");
+        if (!isAllowedPicture(source)) return r.text(tag.attribute("alt") orelse tag.attribute("title") orelse return);
+        try r.b.addImage(.{
+            .source = source,
+            .alt = try decode(allocator, tag.attribute("alt") orelse ""),
+            .title = try decode(allocator, tag.attribute("title") orelse ""),
+            .width = parseDimension(tag.attribute("width") orelse ""),
+            .height = parseDimension(tag.attribute("height") orelse ""),
+            .is_emoticon = tag.attribute("data-mx-emoticon") != null,
+        });
+        // A space on either side of it shows.
+        r.is_space_before = false;
+        r.last_text = null;
     }
 
     fn openBlock(r: *Reader, kind: Kind, text_: []const u8, number: u32) Allocator.Error!void {
@@ -584,12 +643,26 @@ test "an item ends the one before it, and a list keeps its start" {
     });
 }
 
-test "a spoiler and a picture's words" {
-    try expectNodes("<span data-mx-spoiler=\"why\">end</span><img src=\"mxc://x/y\" alt=\":party:\">", &.{
+test "a picture shows from the media repository, and as its words from anywhere else" {
+    try expectNodes("<span data-mx-spoiler=\"why\">end</span> <img src=\"mxc://x/y\" alt=\":party:\"> <img src=\"https://x/y.png\" alt=\"a chart\"><img src=\"https://x/z.png\">", &.{
         .{ .spoiler, 2, "" },
         .{ .text, 2, "end" },
-        .{ .text, 3, ":party:" },
+        .{ .text, 3, " " },
+        .{ .image, 4, "" },
+        .{ .text, 5, " " },
+        .{ .text, 6, "a chart" },
     });
+}
+
+test "an image is an emoticon when it has the attribute, whatever its value" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const tree = try parse(arena_state.allocator(), "<img data-mx-emoticon src=\"mxc://x/a\" alt=\"a &amp; b\" title=\"cat\" height=\"32\" /><img data-mx-emoticon=\"false\" src=mxc://x/b><img src='mxc://x/c' width=640 height=\"480px\">");
+    try testing.expectEqualDeep(&[_]Formatted.Image{
+        .{ .source = "mxc://x/a", .alt = "a & b", .title = "cat", .height = 32, .is_emoticon = true },
+        .{ .source = "mxc://x/b", .is_emoticon = true },
+        .{ .source = "mxc://x/c", .width = 640, .height = 480 },
+    }, tree.images);
 }
 
 test "a span and a font take the colors the specification writes, and no other" {

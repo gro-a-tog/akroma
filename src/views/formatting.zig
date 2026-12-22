@@ -4,26 +4,59 @@
 //! block box (css-display-3 §2.5).
 
 const std = @import("std");
+const Allocator = std.mem.Allocator;
 const zui = @import("zui");
 const Ui = zui.Ui;
 const Class = zui.Tape.Class;
 const Formatted = @import("../Formatted.zig");
 const Message = @import("Message.zig");
+const Room = @import("../Room.zig");
+const media = @import("../media.zig");
+const pictures = @import("pictures.zig");
 
-/// Writes `formatted` as the body of a message, slanted for an emote.
-pub fn write(ui: *Ui, formatted: Formatted, is_emote: bool) void {
+/// Writes `formatted` as the body of a message, slanted for an emote, and
+/// large when it is a few emoji. Its pictures come from `cache`, and show
+/// as their words when there is none.
+pub fn write(ui: *Ui, cache: ?*media.Cache, formatted: Formatted, is_emote: bool) Allocator.Error!void {
     const classes: []const Class = if (is_emote)
         comptime &.{ .named("body"), .named("formatted"), .named("emote") }
     else
         comptime &.{ .named("body"), .named("formatted") };
     const node = ui.open(.{ .id = .named("formatted"), .width = .fill, .gap = block_gap, .classes = classes });
     defer ui.close(node);
-    var writer: Writer = .{ .ui = ui, .formatted = formatted };
-    writer.blocks(formatted.children(null));
+    if (isOnlyEmoji(formatted)) ui.styleText(.{ .size = 30 });
+    var writer: Writer = .{ .ui = ui, .cache = cache, .formatted = formatted };
+    try writer.blocks(formatted.children(null));
+}
+
+/// Whether `formatted` is a few emoji and custom emoticons and nothing
+/// else, as `Message.isOnlyEmoji` finds in a text.
+fn isOnlyEmoji(formatted: Formatted) bool {
+    var count: usize = 0;
+    for (formatted.nodes) |node| switch (node.kind) {
+        .paragraph, .division, .span => {},
+        .text => {
+            const text = std.mem.trim(u8, node.text, " ");
+            if (text.len == 0) continue;
+            if (!Message.isOnlyEmoji(text)) return false;
+            count += 1;
+        },
+        .image => {
+            if (!formatted.images[node.number].is_emoticon) return false;
+            count += 1;
+        },
+        else => return false,
+    };
+    return count != 0 and count <= 12;
 }
 
 /// The room between two blocks.
 const block_gap = 6;
+
+/// The largest a picture in a line shows, the size of its thumbnail at two
+/// pixels to a point. `.inline-picture` of the sheet has the same bounds,
+/// for a picture whose size the sender does not say.
+const inline_bounds = [2]f32{ Message.media_width, 240 };
 
 const heading_classes = [6][]const Class{
     &.{.named("heading-1")}, &.{.named("heading-2")}, &.{.named("heading-3")},
@@ -35,6 +68,7 @@ const bullets = [_][]const u8{ "•", "◦", "▪" };
 
 const Writer = struct {
     ui: *Ui,
+    cache: ?*media.Cache,
     formatted: Formatted,
     /// How many web addresses in texts became links, whose ids count on
     /// from the nodes'.
@@ -44,12 +78,12 @@ const Writer = struct {
     /// How many links hold it, inside which an address is no link.
     link_depth: u8 = 0,
 
-    fn blocks(w: *Writer, children: Formatted.Children) void {
+    fn blocks(w: *Writer, children: Formatted.Children) Allocator.Error!void {
         const nodes = w.formatted.nodes;
         var it = children;
         while (it.next()) |at| {
             if (nodes[at].kind.isBlock()) {
-                w.block(at);
+                try w.block(at);
                 continue;
             }
             // The runs up to the next block make a paragraph.
@@ -59,7 +93,7 @@ const Writer = struct {
             if (w.isBlank(at, end)) continue;
             const anonymous = w.ui.openParagraph(.{ .id = .index(at), .width = .fill }, .{});
             defer w.ui.closeParagraph(anonymous);
-            w.runs(at, end);
+            try w.runs(at, end);
         }
     }
 
@@ -73,13 +107,13 @@ const Writer = struct {
         return true;
     }
 
-    fn block(w: *Writer, at: u32) void {
+    fn block(w: *Writer, at: u32) Allocator.Error!void {
         const ui = w.ui;
         const node = w.formatted.nodes[at];
         const children = w.formatted.children(at);
         switch (node.kind) {
-            .paragraph => w.paragraph(at, &.{}),
-            .heading => w.paragraph(at, heading_classes[std.math.clamp(node.number, 1, 6) - 1]),
+            .paragraph => try w.paragraph(at, &.{}),
+            .heading => try w.paragraph(at, heading_classes[std.math.clamp(node.number, 1, 6) - 1]),
             .code_block => {
                 const box = ui.open(.{
                     .id = .index(at),
@@ -102,13 +136,13 @@ const Writer = struct {
                     .classes = comptime &.{.named("formatted-quote")},
                 });
                 defer ui.close(box);
-                w.blocks(children);
+                try w.blocks(children);
             },
-            .list, .ordered_list => w.list(at),
+            .list, .ordered_list => try w.list(at),
             .table => {
                 const box = ui.open(.{ .id = .index(at), .width = .fill, .gap = 4, .classes = comptime &.{.named("formatted-table")} });
                 defer ui.close(box);
-                w.blocks(children);
+                try w.blocks(children);
             },
             .row => {
                 const box = ui.open(.{ .id = .index(at), .direction = .row, .width = .fill, .gap = 16 });
@@ -123,7 +157,7 @@ const Writer = struct {
                         .classes = if (is_header) comptime &.{.named("bold")} else &.{},
                     });
                     defer ui.close(cell_box);
-                    w.blocks(.{ .nodes = w.formatted.nodes, .index = cell, .end = w.formatted.nodes[cell].end });
+                    try w.blocks(.{ .nodes = w.formatted.nodes, .index = cell, .end = w.formatted.nodes[cell].end });
                 }
             },
             .rule => {
@@ -135,20 +169,20 @@ const Writer = struct {
             .division, .list_item, .cell, .header_cell => {
                 const box = ui.open(.{ .id = .index(at), .width = .fill, .gap = block_gap });
                 defer ui.close(box);
-                w.blocks(children);
+                try w.blocks(children);
             },
-            .text, .line_break, .bold, .italic, .underline, .strike, .code, .link, .superscript, .subscript, .spoiler, .span => unreachable,
+            .text, .line_break, .bold, .italic, .underline, .strike, .code, .link, .superscript, .subscript, .spoiler, .span, .image => unreachable,
         }
     }
 
-    fn paragraph(w: *Writer, at: u32, classes: []const Class) void {
+    fn paragraph(w: *Writer, at: u32, classes: []const Class) Allocator.Error!void {
         const node = w.formatted.nodes[at];
         const paragraph_node = w.ui.openParagraph(.{ .id = .index(at), .width = .fill, .classes = classes }, .{});
         defer w.ui.closeParagraph(paragraph_node);
-        w.runs(at + 1, node.end);
+        try w.runs(at + 1, node.end);
     }
 
-    fn list(w: *Writer, at: u32) void {
+    fn list(w: *Writer, at: u32) Allocator.Error!void {
         const ui = w.ui;
         const nodes = w.formatted.nodes;
         const node = nodes[at];
@@ -178,61 +212,114 @@ const Writer = struct {
                 w.formatted.children(child)
             else
                 .{ .nodes = nodes, .index = child, .end = nodes[child].end };
-            w.blocks(holds);
+            try w.blocks(holds);
         }
     }
 
-    fn runs(w: *Writer, first: u32, end: u32) void {
+    fn runs(w: *Writer, first: u32, end: u32) Allocator.Error!void {
         var at = first;
-        while (at < end) : (at = w.formatted.nodes[at].end) w.run(at);
+        while (at < end) : (at = w.formatted.nodes[at].end) try w.run(at);
     }
 
-    fn run(w: *Writer, at: u32) void {
+    fn run(w: *Writer, at: u32) Allocator.Error!void {
         const ui = w.ui;
         const node = w.formatted.nodes[at];
         switch (node.kind) {
             .text => w.text(node.text),
             .line_break => ui.write("\n", .{}),
-            .bold => w.span(at, comptime &.{.named("bold")}),
-            .italic => w.span(at, comptime &.{.named("italic")}),
-            .underline => w.span(at, comptime &.{.named("underline")}),
-            .strike => w.span(at, comptime &.{.named("strike")}),
-            .superscript => w.span(at, comptime &.{.named("superscript")}),
-            .subscript => w.span(at, comptime &.{.named("subscript")}),
-            .span => w.colored(at),
+            .bold => try w.span(at, comptime &.{.named("bold")}),
+            .italic => try w.span(at, comptime &.{.named("italic")}),
+            .underline => try w.span(at, comptime &.{.named("underline")}),
+            .strike => try w.span(at, comptime &.{.named("strike")}),
+            .superscript => try w.span(at, comptime &.{.named("superscript")}),
+            .subscript => try w.span(at, comptime &.{.named("subscript")}),
+            .span => try w.colored(at),
             .spoiler => {
                 // It shows while the pointer is on it, as the sheet's
                 // `:hover` gives it.
                 const box = ui.open(.{ .id = .index(at), .cursor = .pointer, .classes = comptime &.{.named("spoiler")} });
                 defer ui.close(box);
-                w.colored(at);
+                try w.colored(at);
             },
             .code => {
                 const box = ui.open(.{ .id = .index(at), .classes = comptime &.{ .named("code"), .named("type-code") } });
                 defer ui.close(box);
                 w.link_depth += 1;
                 defer w.link_depth -= 1;
-                w.runs(at + 1, node.end);
+                try w.runs(at + 1, node.end);
             },
             .link => {
                 const link = ui.open(.{ .id = .index(at), .clickable = true, .cursor = .pointer, .classes = comptime &.{.named("link")} });
                 ui.decorateText(.underline);
                 w.link_depth += 1;
-                w.runs(at + 1, node.end);
+                try w.runs(at + 1, node.end);
                 w.link_depth -= 1;
                 ui.describe(link, .{ .role = .link, .name = node.text });
                 ui.close(link);
                 if (ui.wasClicked(link)) ui.openLink(node.text);
             },
             // A block inside a run, as a paragraph in a `b`, shows its runs.
-            .code_block, .paragraph, .heading, .quote, .list, .ordered_list, .list_item, .division, .table, .row, .cell, .header_cell => w.runs(at + 1, node.end),
+            .code_block, .paragraph, .heading, .quote, .list, .ordered_list, .list_item, .division, .table, .row, .cell, .header_cell => try w.runs(at + 1, node.end),
             .rule => {},
+            .image => try w.image(at),
         }
+    }
+
+    /// Shows the picture of the `image` at `at` in the line. A well as
+    /// large stands for one whose size is known while it comes, and its
+    /// words for any other and for one that cannot show.
+    fn image(w: *Writer, at: u32) Allocator.Error!void {
+        const ui = w.ui;
+        const shown = w.formatted.images[w.formatted.nodes[at].number];
+        const words = shown.words();
+        // A name to read under the pointer, except where the pointer opens
+        // a link.
+        const has_name = shown.is_emoticon and shown.title.len != 0 and w.link_depth == 0;
+        const outer = ui.open(.{ .id = .index(at), .cursor = if (has_name) .help else .default });
+        defer {
+            ui.describe(outer, .{ .role = .image, .name = words });
+            ui.close(outer);
+        }
+        const box = boxOf(shown);
+        const picture: Room.Picture = .{ .source = .{ .url = shown.source }, .width = 0, .height = 0 };
+        const want = if (shown.is_emoticon) pictures.emoticon else pictures.timeline;
+        switch (try pictures.image(ui, w.cache, picture, want, box, .{ .fit = .contain })) {
+            .shown => {},
+            .loading => if (shown.is_emoticon or (box.width == .fixed and box.height == .fixed)) {
+                var well = box;
+                well.classes = if (shown.is_emoticon)
+                    comptime &.{ .named("emoticon"), .named("coming") }
+                else
+                    comptime &.{ .named("inline-picture"), .named("coming") };
+                ui.close(ui.open(well));
+            } else ui.write(words, .{ .wrap = .words }),
+            .failed => ui.write(words, .{ .wrap = .words }),
+        }
+        if (has_name) ui.tooltip(outer, shown.title, .{});
+    }
+
+    /// The box of `shown`, which the sheet bounds, and sizes for an
+    /// emoticon. A size the sender gives keeps its proportions.
+    fn boxOf(shown: Formatted.Image) zui.style.Box {
+        var box: zui.style.Box = .{
+            .display = .inline_block,
+            .classes = if (shown.is_emoticon) comptime &.{.named("emoticon")} else comptime &.{.named("inline-picture")},
+        };
+        if (shown.is_emoticon) return box;
+        if (shown.width) |width| if (shown.height) |height| {
+            const size = media.fitWithin(width, height, inline_bounds);
+            box.width = .{ .fixed = @max(size[0], 1) };
+            box.height = .{ .fixed = @max(size[1], 1) };
+            return box;
+        };
+        if (shown.width) |width| box.width = .{ .fixed = @min(@as(f32, @floatFromInt(width)), inline_bounds[0]) };
+        if (shown.height) |height| box.height = .{ .fixed = @min(@as(f32, @floatFromInt(height)), inline_bounds[1]) };
+        return box;
     }
 
     /// Writes what the node at `at` holds in the colors its sender gave it,
     /// which the sheet reads from custom properties.
-    fn colored(w: *Writer, at: u32) void {
+    fn colored(w: *Writer, at: u32) Allocator.Error!void {
         const ui = w.ui;
         const node = w.formatted.nodes[at];
         const classes: []const Class = if (node.color != null and node.background != null)
@@ -247,13 +334,13 @@ const Writer = struct {
         defer ui.close(box);
         if (node.color) |color| ui.printCustom(box, "--sender-color", "#{x:0>6}", .{color});
         if (node.background) |color| ui.printCustom(box, "--sender-background", "#{x:0>6}", .{color});
-        w.runs(at + 1, node.end);
+        try w.runs(at + 1, node.end);
     }
 
-    fn span(w: *Writer, at: u32, classes: []const Class) void {
+    fn span(w: *Writer, at: u32, classes: []const Class) Allocator.Error!void {
         const box = w.ui.open(.{ .id = .index(at), .classes = classes });
         defer w.ui.close(box);
-        w.runs(at + 1, w.formatted.nodes[at].end);
+        try w.runs(at + 1, w.formatted.nodes[at].end);
     }
 
     /// Writes `text`, its web addresses as links unless a link or code
@@ -282,3 +369,114 @@ const Writer = struct {
         }
     }
 };
+
+const testing = std.testing;
+
+/// A message's body alone in a window.
+const Body = struct {
+    pub const Props = struct {
+        cache: ?*media.Cache,
+        formatted: Formatted,
+    };
+
+    pub fn render(_: *Body, ui: *Ui, props: Props) !void {
+        try write(ui, props.cache, props.formatted, false);
+    }
+};
+
+/// The rectangles of the pictures that `driver` draws, which the caller
+/// frees.
+fn drawnPictures(driver: *const zui.testing.Harness.Driver) ![]zui.geometry.Rect {
+    const records = try driver.records(testing.allocator);
+    defer testing.allocator.free(records);
+    var rects: std.ArrayList(zui.geometry.Rect) = .empty;
+    errdefer rects.deinit(testing.allocator);
+    for (records) |record| if (record.kind == .image) try rects.append(testing.allocator, record.rect);
+    return rects.toOwnedSlice(testing.allocator);
+}
+
+fn ignore(_: *zui.input.Wake, _: std.Io) void {}
+
+test "a picture in a line shows once it came, and its words where it does not" {
+    const gpa = testing.allocator;
+    var arena_state: std.heap.ArenaAllocator = .init(gpa);
+    defer arena_state.deinit();
+    const tree = try Formatted.html.parse(arena_state.allocator(), "one <img data-mx-emoticon src=\"mxc://x/cat\" title=\":cat:\"> <img src=\"mxc://x/hill\" alt=\"a hill\" width=\"640\" height=\"320\"> <img src=\"mxc://x/gone\" alt=\"a far one\">");
+    var cache: media.Cache = .init(gpa, testing.io, .{});
+    defer cache.deinit();
+    var wake: zui.input.Wake = .init(ignore);
+    var harness: zui.testing.Harness = .init(gpa, testing.io, .{});
+    defer harness.deinit();
+    const w = try harness.openWindow(Body, .{ .cache = &cache, .formatted = tree }, .{ .wake = &wake, .size = .{ .w = 800, .h = 600 } });
+    try w.window.setSheet(@import("../sheet.zig").source, null);
+    try w.settle();
+    // A well as large stands for one whose size is known.
+    try w.expectNoText(":cat:");
+    try w.expectNoText("a hill");
+    try w.expectText("a far one");
+
+    const pixels: [4][4]u8 = @splat(.{ 0x20, 0x60, 0xa0, 0xff });
+    const gone = (try cache.next()).?;
+    try testing.expectEqualStrings("mxc://x/gone", gone.request.source.url);
+    try testing.expectEqual(pictures.timeline, gone.request.want);
+    cache.finish(gone, .failed);
+    cache.finish((try cache.next()).?, .{ .bytes = try zui.image.encodePng(gpa, 2, 1, std.mem.sliceAsBytes(pixels[0..2])) });
+    const cat = (try cache.next()).?;
+    try testing.expectEqual(pictures.emoticon, cat.request.want);
+    cache.finish(cat, .{ .bytes = try zui.image.encodePng(gpa, 2, 2, std.mem.sliceAsBytes(&pixels)) });
+    // zui decodes each off the frame, and wakes the window once it has.
+    var drawn: []zui.geometry.Rect = &.{};
+    defer gpa.free(drawn);
+    var tokens: [zui.input.Wake.capacity]zui.input.Wake.Token = undefined;
+    for (0..500) |_| {
+        try w.window.wake(wake.drain(testing.io, &tokens));
+        try w.settle();
+        gpa.free(drawn);
+        drawn = &.{};
+        drawn = try drawnPictures(w);
+        if (drawn.len == 2) break;
+        try testing.io.sleep(.fromMilliseconds(2), .awake);
+    }
+    try testing.expectEqual(2, drawn.len);
+    try testing.expectEqual([2]f32{ 21, 21 }, .{ drawn[0].w, drawn[0].h });
+    try testing.expectEqual([2]f32{ 320, 160 }, .{ drawn[1].w, drawn[1].h });
+    try w.expectText("a far one");
+}
+
+test "a click on a picture in a link opens the link" {
+    const gpa = testing.allocator;
+    var arena_state: std.heap.ArenaAllocator = .init(gpa);
+    defer arena_state.deinit();
+    const tree = try Formatted.html.parse(arena_state.allocator(), "<a href=\"https://example.org/\"><img data-mx-emoticon src=\"mxc://x/cat\" title=\":cat:\"></a>");
+    var harness: zui.testing.Harness = .init(gpa, testing.io, .{});
+    defer harness.deinit();
+    const w = try harness.openWindow(Body, .{ .cache = null, .formatted = tree }, .{});
+    try w.expectText(":cat:");
+    try w.click(.{ .id = .index(1) });
+    const asked = w.window.core.exchange.asked.items;
+    try testing.expectEqual(1, asked.len);
+    try testing.expectEqualStrings("https://example.org/", asked[0].request.link);
+}
+
+test "a few emoticons and emoji show large, and with words they do not" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const cat = "<img data-mx-emoticon src=\"mxc://x/cat\">";
+    const cases = [_]struct { []const u8, bool }{
+        .{ cat, true },
+        .{ "<p>" ++ cat ++ " 🎉 " ++ cat ++ "</p>", true },
+        .{ cat ++ " hi", false },
+        .{ cat ++ "<img src=\"mxc://x/hill\">", false },
+        .{ "<ul><li>" ++ cat ++ "</li></ul>", false },
+        .{ comptime thirteen: {
+            var many: []const u8 = "";
+            for (0..13) |_| many = many ++ cat;
+            break :thirteen many;
+        }, false },
+        .{ " ", false },
+    };
+    for (cases) |case| {
+        errdefer std.debug.print("{s}\n", .{case[0]});
+        try testing.expectEqual(case[1], isOnlyEmoji(try Formatted.html.parse(arena_state.allocator(), case[0])));
+    }
+}

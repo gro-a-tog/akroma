@@ -306,6 +306,30 @@
   opacity: 0;
 }
 
+/* Pictures in a line of text. An emoticon is as tall as the line, whatever
+   the size of its text, with its middle at that of the capitals, where an
+   emoji has its own. A well stands for a picture while it comes. */
+.emoticon {
+  height: 1.5em;
+  vertical-align: -0.39em;
+}
+
+.inline-picture {
+  max-width: 320px;
+  max-height: 240px;
+  border-radius: 6px;
+  vertical-align: middle;
+}
+
+.coming {
+  background-color: var(--well);
+}
+
+.emoticon.coming {
+  width: 1.5em;
+  border-radius: 4px;
+}
+
 /* A picture has no face of its own, so that its transparent parts show
    the sheet, as the viewer shows them on its frost. A well stands for it
    while it comes, or when it cannot be shown. */

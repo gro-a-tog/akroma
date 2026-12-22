@@ -16,6 +16,12 @@ pub const account = struct {
     pub const device_id = "DEMODEVICE";
 };
 
+/// The addresses of the files in the demo's media repository.
+pub const media = struct {
+    pub const cat = "mxc://example.org/cat";
+    pub const ridge = "mxc://example.org/ridge";
+};
+
 pub const Person = struct {
     user_id: []const u8,
     name: []const u8,
@@ -290,7 +296,19 @@ pub const rooms = [_]RoomSpec{
                 .text = "CI: 142 passed, 1 failed, 2 skipped",
                 .html = "CI: <span data-mx-color=\"#2ea043\">142 passed</span>, <span data-mx-color=\"#8b0000\">1 failed</span>, <span data-mx-bg-color=\"#ffd54f\">2 skipped</span>",
             },
-            .{ .who = 5, .minutes_ago = 40, .text = "Background effects landed in the staging protocols." },
+            .{
+                .who = 9,
+                .minutes_ago = 41,
+                .text = "One failed :cat_stare: but the blur looks right now:\nthe ridge at noon",
+                .html = "One failed <img data-mx-emoticon src=\"" ++ media.cat ++ "\" alt=\":cat_stare:\" title=\":cat_stare:\" height=\"32\" /> but the blur looks right now:<br /><img src=\"" ++ media.ridge ++ "\" alt=\"the ridge at noon\" width=\"180\" height=\"120\" />",
+            },
+            .{
+                .who = 5,
+                .minutes_ago = 40,
+                .text = ":cat_stare: :cat_stare: 🎉",
+                .html = "<img data-mx-emoticon src=\"" ++ media.cat ++ "\" alt=\":cat_stare:\" title=\":cat_stare:\" height=\"32\" /> <img data-mx-emoticon src=\"" ++ media.cat ++ "\" alt=\":cat_stare:\" title=\":cat_stare:\" height=\"32\" /> 🎉",
+            },
+            .{ .who = 5, .minutes_ago = 39, .text = "Background effects landed in the staging protocols." },
         },
     },
     .{ .id = "!fonts:example.org", .name = "Fonts & Type", .topic = "Shaping, hinting, and the forms of Han", .members = &.{ 0, 2, 3, 6 }, .lines = &.{.{ .who = 6, .minutes_ago = 3000, .text = "直 looks different in Japanese and in Chinese, and both are right.", .language = "ja" }} },

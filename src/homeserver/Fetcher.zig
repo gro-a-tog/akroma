@@ -187,6 +187,7 @@ fn download(f: *Fetcher, entry: *Cache.Entry, w: *Io.Writer) !void {
                 .width = size.width,
                 .height = size.height,
                 .method = if (size.is_cropped) .crop else .scale,
+                .animated = size.is_animated,
             }, &counted.writer),
             .whole, .play, .save => try f.client.download(uri, &counted.writer),
         },

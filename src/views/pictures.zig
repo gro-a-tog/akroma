@@ -19,6 +19,10 @@ pub const avatar: Cache.Want = .{ .thumbnail = .{ .width = 96, .height = 96, .is
 /// points wide at most.
 pub const timeline: Cache.Want = .{ .thumbnail = .{ .width = 640, .height = 480 } };
 
+/// The size of a custom emoticon's thumbnail, twice the tallest it shows,
+/// among emoji alone.
+pub const emoticon: Cache.Want = .{ .thumbnail = .{ .width = 96, .height = 96, .is_animated = true } };
+
 /// What `image` declared.
 pub const Drawn = enum {
     /// The picture, in its box.

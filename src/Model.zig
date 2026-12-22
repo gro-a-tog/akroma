@@ -51,8 +51,8 @@ uploads: std.ArrayList(Upload) = .empty,
 /// oldest first, which the program takes to notify of them.
 alerts: std.ArrayList(Alert) = .empty,
 /// The media the views fetch from the server, which the program owns and
-/// a source's fetcher fills. Null where nothing fetches, as in the demo
-/// and the tests of the views.
+/// a source's fetcher fills. Null where nothing fetches, as in the tests
+/// of the views.
 media: ?*Cache = null,
 /// The account's security, the verifications, and whom it trusts.
 trust: Trust = .{},

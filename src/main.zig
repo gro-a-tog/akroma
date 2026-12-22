@@ -142,7 +142,7 @@ pub fn main(init: std.process.Init) !void {
     defer media_dir.cleanup(io);
     var cache: media.Cache = .init(gpa, io, .{});
     defer cache.deinit();
-    if (!options.is_demo) model.media = &cache;
+    model.media = &cache;
     var sdk_dir_buffer: [std.Io.Dir.max_path_bytes]u8 = undefined;
     const sdk_dir = try std.mem.print(&sdk_dir_buffer, "{s}/sdk", .{media_dir.path});
     var zone: Zone = .load(gpa, io, init.environ_map);
@@ -173,6 +173,8 @@ pub fn main(init: std.process.Init) !void {
             .media_cache_path = sdk_dir,
         }) };
     defer source.deinit();
+    var demo_files: ?std.Io.Future(void) = if (options.is_demo) try io.concurrent(demo.Source.fetch, .{ &source.demo, &cache }) else null;
+    defer if (demo_files) |*task| task.cancel(io);
     var accounts: ?homeserver.Accounts = if (options.is_demo) null else homeserver.Accounts.open(gpa, io, environment) catch |err| accounts: {
         log.warn("accounts end with the program, since their directory does not open: {t}", .{err});
         break :accounts null;

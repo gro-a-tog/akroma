@@ -298,7 +298,7 @@ fn menu(message: *Message, ui: *Ui, props: Props, item: *const Room.Item, anchor
 
 /// The widest a picture shows in the timeline. A video has its own bounds
 /// (`Video.bounds`).
-const media_width = 320;
+pub const media_width = 320;
 
 /// What the message holds: text with its links, formatted as the sender
 /// formatted it, a picture, a video, a sound or another file, or a note
@@ -307,11 +307,11 @@ fn content(ui: *Ui, props: Props, item: *const Room.Item) !void {
     const cache = props.model.media;
     switch (item.content) {
         .text, .notice => |text| if (text.formatted) |tree|
-            formatting.write(ui, tree, false)
+            try formatting.write(ui, cache, tree, false)
         else
             writeBody(ui, text.body, text.language, false),
         .emote => |text| if (text.formatted) |tree|
-            formatting.write(ui, tree, true)
+            try formatting.write(ui, cache, tree, true)
         else
             writeBody(ui, text.body, text.language, true),
         .image => |image| {

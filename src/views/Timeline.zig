@@ -79,7 +79,8 @@ pub fn render(timeline: *Timeline, ui: *Ui, props: Props) !void {
     }
     if (r.sent != timeline.told_sent) {
         timeline.told_sent = r.sent;
-        // `scrollToRow` would leave the padding below the last row hidden.
+        // `scrollToRow` would stop at the top of a message taller than the
+        // list.
         ui.scrollTo(list.node, .{ .y = std.math.floatMax(f32) });
     }
     for (list.first..list.end) |row| {

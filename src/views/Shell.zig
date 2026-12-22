@@ -291,6 +291,14 @@ pub const Proof = struct {
         try std.testing.expect(row.y >= list.y and row.y + row.h <= list.y + list.h);
     }
 
+    /// Fails unless the timeline stands at its end: the newest message of
+    /// `r`, the room shown, with the padding of the list below it.
+    fn expectAtEnd(proof: *Proof, r: *const Room) !void {
+        const list = (try proof.driver.find(.{ .id = .named("messages") })).rect;
+        const row = (try proof.driver.find(.{ .id = .named("message"), .in = .index(r.latest().?.serial) })).rect;
+        try std.testing.expectApproxEqAbs(list.y + list.h - 12, row.y + row.h, 0.5);
+    }
+
     /// Where the message `serial` of the room shown is in the window. The
     /// message's slot has the id `.index(serial)`, and so has the room
     /// view's when the room's key is that number, so the two must differ.
@@ -515,7 +523,7 @@ test "a message the user sends brings the timeline to its end, which another mem
     const before = try proof.topShown(zig);
     try w.key("enter");
     try proof.wait(16);
-    try proof.expectNewestShown(zig);
+    try proof.expectAtEnd(zig);
 
     // The end holds on to what comes next.
     try proof.wait(Proof.Source.delays.echo);
@@ -537,6 +545,33 @@ test "a message the user sends brings the timeline to its end, which another mem
     w.window.invalidate();
     try proof.wait(16);
     try proof.expectNewestShown(zig);
+}
+
+test "a message taller than the timeline shows its end once the user sent it, and the timeline follows from there" {
+    var proof: Proof = undefined;
+    try proof.init(std.testing.allocator);
+    defer proof.deinit();
+    try proof.source.signInNow(&proof.model, proof.now_ms);
+    const zig = proof.model.roomById("!zig:example.org").?;
+    proof.state.show(zig);
+    try proof.open();
+    const w = proof.driver;
+    const list: zui.testing.Harness.Target = .{ .id = .named("messages") };
+
+    try w.scroll(list, .{ .y = -1500 });
+    try proof.wait(500);
+    const lines: [80][4]u8 = @splat("one\n".*);
+    try proof.model.sendText(zig, std.mem.asBytes(&lines), .{});
+    w.window.invalidate();
+    try proof.wait(16);
+    try proof.expectAtEnd(zig);
+    const row = (try w.find(.{ .id = .named("message"), .in = .index(zig.latest().?.serial) })).rect;
+    try std.testing.expect(row.h > (try w.find(list)).rect.h);
+
+    _ = try zig.append(proof.model.arena(), .{ .serial = 0, .event_id = "$other", .sender = "@ines:example.org", .ts = zig.latest_ts + 1, .content = .{ .text = .{ .body = "That is long" } } });
+    w.window.invalidate();
+    try proof.wait(16);
+    try proof.expectAtEnd(zig);
 }
 
 test "a room left after a scroll that needs no other rows stands where that scroll left it" {

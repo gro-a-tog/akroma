@@ -130,6 +130,9 @@ const Reaction = struct {
     target: []const u8,
     key: []const u8,
     sender: []const u8,
+    /// Whether the user took it back. A sync that still has it does not show
+    /// it again.
+    is_taken_back: bool = false,
 };
 
 /// Answers for the model, with the memory of their strings.
@@ -897,15 +900,21 @@ fn react(w: *Worker, room_id: []const u8, event_id: []const u8, key: []const u8,
         const reaction_id = try w.client.react(r, event_id, key);
         return w.rememberReaction(reaction_id, room_id, event_id, key, me);
     }
+    const found = w.findReaction(.{ .room_id = room_id, .target = event_id, .key = key, .sender = me }) orelse return;
+    _ = try w.client.redact(r, found.key_ptr.*, null);
+    found.value_ptr.is_taken_back = true;
+}
+
+/// The entry of the reaction equal to `reaction` that its sender has not
+/// taken back, or null.
+fn findReaction(w: *Worker, reaction: Reaction) ?std.hash_map.String(Reaction).Entry {
     var it = w.reactions.iterator();
-    const found = while (it.next()) |entry| {
-        const reaction = entry.value_ptr;
-        if (std.mem.eql(u8, reaction.room_id, room_id) and std.mem.eql(u8, reaction.target, event_id) and
-            std.mem.eql(u8, reaction.key, key) and std.mem.eql(u8, reaction.sender, me)) break entry.key_ptr.*;
-    } else return;
-    _ = try w.client.redact(r, found, null);
-    const removed = w.reactions.fetchRemove(found).?;
-    w.freeReaction(removed.key, removed.value);
+    while (it.next()) |entry| {
+        const known = entry.value_ptr;
+        if (!known.is_taken_back and std.mem.eql(u8, known.room_id, reaction.room_id) and std.mem.eql(u8, known.target, reaction.target) and
+            std.mem.eql(u8, known.key, reaction.key) and std.mem.eql(u8, known.sender, reaction.sender)) return entry;
+    }
+    return null;
 }
 
 fn rememberReaction(w: *Worker, event_id: []const u8, room_id: []const u8, target: []const u8, key: []const u8, sender: []const u8) Allocator.Error!void {
@@ -1197,6 +1206,8 @@ pub fn happeningOf(w: *Worker, batch: *Batch, room_id: []const u8, entry: matrix
         if (w.reactions.fetchRemove(target)) |removed| {
             defer w.freeReaction(removed.key, removed.value);
             const reaction = removed.value;
+            // The user gave the same one again, which stays.
+            if (reaction.is_taken_back and w.findReaction(reaction) != null) return null;
             return .{ .unreaction = .{ .event_id = try batch.dupe(reaction.target), .key = try batch.dupe(reaction.key), .sender = try batch.dupe(reaction.sender) } };
         }
         return .{ .redaction = .{ .event_id = target } };
@@ -1204,6 +1215,7 @@ pub fn happeningOf(w: *Worker, batch: *Batch, room_id: []const u8, entry: matrix
     if (std.mem.eql(u8, event_type, "m.reaction")) {
         if (entry.is_redacted or entry.relation.kind != .annotation) return null;
         try w.rememberReaction(entry.id, room_id, entry.relation.event_id, entry.relation.key, entry.sender);
+        if (w.reactions.getPtr(entry.id).?.is_taken_back) return null;
         return .{ .reaction = .{ .event_id = try batch.dupe(entry.relation.event_id), .key = try batch.dupe(entry.relation.key), .sender = try batch.dupe(entry.sender) } };
     }
     var item: Room.Item = .{
@@ -1333,6 +1345,34 @@ test "a deleted encrypted message shows as deleted, not as one this device canno
     try timeline.append(gpa, .{ .raw = "{}", .id = "$gone", .type = "m.room.encrypted", .sender = "@bob:x", .is_redacted = true }, .{}, .{ .chunk = 1 }, .{ .encryption = .failed, .failure = .unsupported_algorithm });
     const happening = (try w.happeningOf(batch, "!a:x", timeline.get(0))).?;
     try std.testing.expect(happening.message.content == .redacted);
+}
+
+test "a reaction the user took back stays away, and its redaction leaves the one given after it" {
+    const gpa = std.testing.allocator;
+    const w = try Worker.create(gpa, std.testing.io, .{});
+    defer w.destroy();
+    const batch = try Batch.create(gpa);
+    defer batch.destroy(gpa);
+    var timeline: matrix.room.Timeline = .empty;
+    defer timeline.deinit(gpa);
+    for ([_][]const u8{ "$first", "$second" }) |id| {
+        try timeline.append(gpa, .{ .raw = "{}", .id = id, .type = "m.reaction", .sender = "@alice:x" }, .{ .kind = .annotation, .event_id = "$message", .key = "👍" }, .{ .chunk = 1 }, .{});
+    }
+    try timeline.append(gpa, .{ .raw = "{\"redacts\":\"$first\"}", .id = "$redaction", .type = "m.room.redaction", .sender = "@alice:x" }, .{}, .{ .chunk = 1 }, .{});
+
+    // The worker sent the first and took it back before a sync returned it.
+    try w.rememberReaction("$first", "!a:x", "$message", "👍", "@alice:x");
+    w.reactions.getPtr("$first").?.is_taken_back = true;
+    try std.testing.expectEqual(null, try w.happeningOf(batch, "!a:x", timeline.get(0)));
+    try std.testing.expect((try w.happeningOf(batch, "!a:x", timeline.get(1))).? == .reaction);
+    try std.testing.expectEqual(null, try w.happeningOf(batch, "!a:x", timeline.get(2)));
+
+    // The model may still have got the first from an earlier sync, so where
+    // no other followed it, its redaction takes it away.
+    w.forgetReactions();
+    try w.rememberReaction("$first", "!a:x", "$message", "👍", "@alice:x");
+    w.reactions.getPtr("$first").?.is_taken_back = true;
+    try std.testing.expect((try w.happeningOf(batch, "!a:x", timeline.get(2))).? == .unreaction);
 }
 
 test "a sticker is a message that shows its picture, answers another, and shows as deleted once it is" {

@@ -1364,7 +1364,6 @@ test "a reaction goes to the server and back, and so does its redaction" {
         const redaction = room_events.events.items[room_events.findEvent(redaction_id).?];
         try testing.expect(std.mem.find(u8, redaction.head, reaction_id) != null);
     }
-    try testing.expect(!garden.hasReaction(newest, "🌹", model.userId()));
 
     // Bob's, from the sync, and its redaction.
     const bob_reaction = reaction: {
@@ -1378,6 +1377,8 @@ test "a reaction goes to the server and back, and so does its redaction" {
     defer testing.allocator.free(bob_reaction);
     const bob: Bob = .{ .garden = garden, .index = newest };
     try serveUntil(&source, &model, bob, hasBobReacted);
+    // That sync, or one before it, had the redaction of Alice's.
+    try testing.expect(!garden.hasReaction(newest, "🌹", model.userId()));
     {
         const world = s.hs.lock();
         defer s.hs.unlock();

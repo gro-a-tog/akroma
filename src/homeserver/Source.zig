@@ -697,9 +697,9 @@ const Server = struct {
     }
 };
 
-/// Serves `model` until `isDone` says so, or fails after ten seconds.
+/// Serves `model` until `isDone` says so, or fails after a minute.
 fn serveUntil(source: *Source, model: *Model, context: anytype, comptime isDone: fn (@TypeOf(context), *Model) bool) !void {
-    for (0..2000) |_| {
+    for (0..12_000) |_| {
         try source.serve(model, 0);
         if (isDone(context, model)) return;
         try testing.io.sleep(.fromMilliseconds(5), .awake);

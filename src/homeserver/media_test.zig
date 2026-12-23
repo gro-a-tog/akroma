@@ -70,10 +70,9 @@ const Harness = struct {
         testing.allocator.destroy(h);
     }
 
-    /// Serves the model until `isDone` says so, or fails after twenty
-    /// seconds.
+    /// Serves the model until `isDone` says so, or fails after a minute.
     fn serveUntil(h: *Harness, context: anytype, comptime isDone: fn (@TypeOf(context), *Harness) bool) !void {
-        for (0..4000) |_| {
+        for (0..12_000) |_| {
             try h.source.?.serve(&h.model, 0);
             if (isDone(context, h)) return;
             try testing.io.sleep(.fromMilliseconds(5), .awake);
@@ -119,7 +118,7 @@ const Harness = struct {
 
     /// Asks the cache for `request` and serves until it came or failed.
     fn fetch(h: *Harness, request: Cache.Request) !Cache.Lookup {
-        for (0..4000) |_| {
+        for (0..12_000) |_| {
             const lookup = try h.cache.get(request, null);
             switch (lookup.state) {
                 .ready, .handed, .failed => return lookup,

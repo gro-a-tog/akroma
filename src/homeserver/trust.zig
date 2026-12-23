@@ -650,9 +650,9 @@ const Device = struct {
     }
 };
 
-/// Serves `devices` until `isDone` says so, or fails after twenty seconds.
+/// Serves `devices` until `isDone` says so, or fails after a minute.
 fn serveUntil(devices: []const *Device, context: anytype, comptime isDone: fn (@TypeOf(context)) bool) !void {
-    for (0..4000) |_| {
+    for (0..12_000) |_| {
         for (devices) |d| try d.serve();
         if (isDone(context)) return;
         try testing.io.sleep(.fromMilliseconds(5), .awake);

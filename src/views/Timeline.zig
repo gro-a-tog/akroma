@@ -60,9 +60,8 @@ pub fn render(timeline: *Timeline, ui: *Ui, props: Props) !void {
 
     const frame = ui.open(.{ .width = .fill, .height = .fill, .position = .relative });
     defer ui.close(frame);
-    // The padding at the foot holds the focus ring of the last message's
-    // tool, which Meniscus draws 5 px out of a tool that a message of one
-    // line is not quite as tall as; the list clips what passes its box.
+    // The padding at the head holds most of the bar of a message that starts
+    // there, which the list clips where it passes its box.
     const list = ui.measuredList(.named("messages"), .{
         .count = items.len - added,
         .estimate = 64,

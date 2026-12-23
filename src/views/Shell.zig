@@ -18,6 +18,7 @@ const sign_in = @import("sign_in.zig");
 const RoomList = @import("RoomList.zig");
 const RoomView = @import("RoomView.zig");
 const Members = @import("Members.zig");
+const Message = @import("Message.zig");
 const viewer = @import("viewer.zig");
 const Theater = @import("Theater.zig");
 const PasteDialog = @import("PasteDialog.zig");
@@ -1459,7 +1460,71 @@ test "Enter opens a message's menu, and presses the item that has the focus" {
     try std.testing.expectError(error.TargetNotFound, w.find(reply));
 }
 
-test "the smallest window holds a message of any kind and its tool" {
+test "the message under the pointer shows its tools, and each does what it says" {
+    var proof: Proof = undefined;
+    try proof.init(std.testing.allocator);
+    defer proof.deinit();
+    try proof.source.signInNow(&proof.model, proof.now_ms);
+    const r = proof.model.roomById("!zig:example.org").?;
+    proof.state.show(r);
+    const arena = proof.model.arena();
+    var serials: [2]u64 = undefined;
+    for (&serials, [_][]const u8{ "@ines:example.org", proof.model.userId() }, [_][]const u8{ "$theirs", "$mine" }) |*serial, sender, event_id| {
+        const at = try r.append(arena, .{ .serial = 0, .event_id = event_id, .sender = sender, .ts = proof.now_ms, .content = .{ .text = .{ .body = "Words to copy" } } });
+        serial.* = r.items.items[at].serial;
+    }
+    r.allowed = .{ .send = true, .react = true, .redact_own = true, .redact_other = false };
+    try proof.open();
+    const w = proof.driver;
+    const theirs: zui.Tape.Id = .index(serials[0]);
+    const mine: zui.Tape.Id = .index(serials[1]);
+
+    // The bar shows on the message under the pointer alone, and the pointer
+    // can go to it over the message above, which it hides from there.
+    const tool: zui.testing.Harness.Target = .{ .id = Message.Action.copy.id(), .in = mine };
+    const at = (try w.find(tool)).rect;
+    const above = (try w.find(.{ .id = .named("message"), .in = theirs })).rect;
+    const corner: zui.geometry.Point = .{ .x = at.x + 4, .y = at.y + 2 };
+    try std.testing.expect(corner.y < above.y + above.h);
+    try w.moveTo(corner);
+    try std.testing.expect(w.window.core.pointer.isOver((try w.find(.{ .id = .named("message"), .in = theirs })).key));
+    try w.hover(.{ .id = .named("message"), .in = mine });
+    try w.moveTo(corner);
+    try std.testing.expect(w.window.core.pointer.isOver((try w.find(tool)).key));
+
+    const click = struct {
+        fn click(driver: *zui.testing.Harness.Driver, message: zui.Tape.Id, action: Message.Action) !void {
+            try driver.hover(.{ .id = .named("message"), .in = message });
+            try driver.click(.{ .id = action.id(), .in = message });
+        }
+    }.click;
+
+    try click(w, mine, .copy);
+    try std.testing.expectEqualStrings("Words to copy", w.takeCopy(.clipboard) orelse "");
+
+    try click(w, theirs, .reply);
+    try std.testing.expectEqualStrings("$theirs", proof.state.reply_to.?);
+
+    // Someone else's message has no tool to edit it, nor one to delete it
+    // where the room's power levels do not allow that.
+    try w.hover(.{ .id = .named("message"), .in = theirs });
+    for ([_]Message.Action{ .edit, .delete }) |action| {
+        try std.testing.expectError(error.TargetNotFound, w.find(.{ .id = action.id(), .in = theirs }));
+    }
+
+    try click(w, theirs, .react);
+    const thumb: zui.testing.Harness.Target = .{ .id = .index(0), .in = .named("quick-reactions") };
+    try w.click(thumb);
+    try std.testing.expect(r.hasReaction(r.findItem("$theirs").?, Message.quick_reactions[0], proof.model.userId()));
+    try std.testing.expectError(error.TargetNotFound, w.find(thumb));
+
+    try click(w, mine, .edit);
+    try std.testing.expectEqualStrings("$mine", proof.state.editing.?);
+    try click(w, mine, .delete);
+    try w.expectText("Delete this message?");
+}
+
+test "the smallest window holds a message of any kind and its bar" {
     const Formatted = @import("../Formatted.zig");
     const long = "Donaudampfschifffahrtselektrizitaetenhauptbetriebswerkbauunterbeamtengesellschaft";
     const table = "<table><tr><th>Name</th><th>Second column</th><th>Third column</th></tr><tr><td>" ++ long ++ "</td><td>two</td><td>three</td></tr></table>";
@@ -1487,10 +1552,11 @@ test "the smallest window holds a message of any kind and its tool" {
         w.window.invalidate();
         try proof.wait(16);
         const target: zui.testing.Harness.Target = .{ .id = id, .in = .index(r.items.items[at].serial) };
-        const tool = (try w.find(.{ .id = .named("more"), .in = target.in })).rect;
-        try std.testing.expect(tool.x + tool.w <= list.x + list.w);
+        try w.hover(.{ .id = .named("message"), .in = target.in });
+        const bar = (try w.find(.{ .id = .named("message-bar"), .in = target.in })).rect;
+        try std.testing.expect(bar.x >= list.x and bar.x + bar.w <= list.x + list.w);
         const held = (try w.find(target)).rect;
-        try std.testing.expect(held.x + held.w <= tool.x);
+        try std.testing.expect(held.x + held.w <= list.x + list.w);
         try std.testing.expect(held.w > 0 and held.h > 0);
         if (content == .text) {
             try w.scroll(target, .{ .x = 5000 });

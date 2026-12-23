@@ -133,7 +133,8 @@
   color: var(--ink);
 }
 
-.message:hover {
+.message:hover,
+.message.open {
   background-color: var(--current-line);
 }
 
@@ -147,19 +148,45 @@
   background-color: var(--wash);
 }
 
-/* The message's tool shows while the pointer is on the message, while
-   the keyboard gave it or the tool the focus, and while its menu is open.
-   A click leaves the focus on the tool without a ring, and the tool then
-   hides once the pointer goes. */
-.message .more {
-  opacity: 0;
+/* The tools of the message under the pointer, or that the keyboard gave the
+   focus: a slip of paper on its corner, over the end of the message above.
+   Hidden, it takes no pointer from that message. */
+.message-bar {
+  visibility: hidden;
+  padding: 2px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-button);
+  background-color: var(--paper);
+  box-shadow: 0 2px 8px #0000001f;
 }
 
-.message:hover .more,
-.message:focus-visible .more,
-.message:has(:focus-visible) .more,
-.message .more.open {
-  opacity: 1;
+.message:hover .message-bar,
+.message:focus-visible .message-bar,
+.message.open .message-bar {
+  visibility: visible;
+}
+
+.message-bar .tool {
+  min-width: 28px;
+  min-height: 26px;
+  padding: 5px 6px;
+  border-radius: var(--radius-chip);
+  color: var(--ink-secondary);
+}
+
+.message-bar .tool:hover {
+  background-color: color-mix(in srgb, var(--ink) 9%, transparent);
+  color: var(--ink);
+}
+
+.message-bar .tool.on {
+  background-color: var(--wash);
+  color: var(--accent-ink);
+}
+
+.message-bar .tool.destructive,
+.message-bar .tool.destructive:hover {
+  color: var(--danger);
 }
 
 .sender {
@@ -852,8 +879,7 @@ dialog::backdrop {
 }
 
 /* The tool that asks a member to verify shows while the pointer is on
-   the member, or while the keyboard gave it or the tool the focus, as a
-   message's tool does. */
+   the member, or while the keyboard gave it or the tool the focus. */
 .member .verify {
   opacity: 0;
 }

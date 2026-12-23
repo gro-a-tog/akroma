@@ -53,6 +53,10 @@ fn isOnlyEmoji(formatted: Formatted) bool {
 /// The room between two blocks.
 const block_gap = 6;
 
+/// The narrowest a cell of a table gets. A table whose cells need more than
+/// its message has scrolls.
+const min_cell_width = 96;
+
 /// The largest a picture in a line shows, the size of its thumbnail at two
 /// pixels to a point. `.inline-picture` of the sheet has the same bounds,
 /// for a picture whose size the sender does not say.
@@ -153,6 +157,7 @@ const Writer = struct {
                     const cell_box = ui.open(.{
                         .id = .index(cell),
                         .width = .{ .grow = 1 },
+                        .min_width = .{ .fixed = min_cell_width },
                         .gap = block_gap,
                         .classes = if (is_header) comptime &.{.named("bold")} else &.{},
                     });

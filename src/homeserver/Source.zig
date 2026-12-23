@@ -1190,7 +1190,7 @@ test "a pack is made in a room, changed over what another device wrote, deleted,
         s, place,
         \\{"images":{"gray":{"url":"mxc://fake.local/g","since":2},"rose":{"url":"mxc://fake.local/rose"}},"pack":{"attribution":"Ada","display_name":"Grays"}}
     }, isHeld);
-    try testing.expectEqual(2, model.saving.done);
+    try serveUntil(&source, &model, @as(u32, 2), isPackAnswered);
 
     try model.deletePack(place);
     try serveUntil(&source, &model, Held{ s, place, "{}" }, isHeld);

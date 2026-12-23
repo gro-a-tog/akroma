@@ -891,6 +891,7 @@ dialog::backdrop {
 }
 
 .request-banner {
+  color: var(--ink);
   background-color: var(--wash);
   border-bottom: 1px solid var(--line);
 }

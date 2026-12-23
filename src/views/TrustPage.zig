@@ -566,6 +566,30 @@ test "a request from another side shows a banner, and its page compares emoji" {
     try w.expectNoText("Ines Duarte is verified");
 }
 
+test "the banner of a request is light on a dark window" {
+    var proof: Shell.Proof = undefined;
+    try proof.init(testing.allocator);
+    defer proof.deinit();
+    try proof.source.signInNow(&proof.model, proof.now_ms);
+    const flow: Trust.Flow = .{ .id = "$request", .other_user = "@ines:example.org", .room_id = "!ines:example.org", .is_ours = false, .state = .requested };
+    try proof.model.trust.setFlows(&.{flow}, null);
+    try proof.open();
+    const w = proof.driver;
+    w.window.setPreferences(.{ .color_scheme = .dark });
+    try redraw(&proof);
+
+    const banner = (try w.find(.{ .id = .named("verification-request") })).rect;
+    const records = try w.records(testing.allocator);
+    defer testing.allocator.free(records);
+    var letter_count: usize = 0;
+    for (records) |record| {
+        if (record.kind != .glyph or record.rect.y >= banner.y + banner.h) continue;
+        letter_count += 1;
+        try testing.expect(record.color.g > 128);
+    }
+    try testing.expect(letter_count > "Ines Duarte asks to verify you.".len / 2);
+}
+
 test "emoji that differ end the verification, which says why" {
     var proof: Shell.Proof = undefined;
     try proof.init(testing.allocator);

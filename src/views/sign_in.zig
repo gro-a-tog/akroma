@@ -41,6 +41,12 @@ pub fn render(_: *@This(), ui: *Ui, props: Props) !void {
 
     look.text(ui, "Sign in to Matrix", look.classes.page_title, .{});
     look.text(ui, "Your homeserver keeps your account and your rooms.", look.classes.secondary, .{ .width = .fill, .wrap = .words });
+    if (model.sign_in.is_account_kept) {
+        const note = ui.open(.{ .id = .named("kept"), .width = .fill, .classes = comptime &.{ .named("type-danger"), .named("type-small") } });
+        ui.write("Your account on this computer did not open. It is still here: close Akroma and open it again to try once more. Signing in here replaces it and its encryption keys.", .{ .width = .fill, .wrap = .words });
+        ui.describe(note, .{ .role = .alert });
+        ui.close(note);
+    }
 
     var is_sent = false;
     const is_refused = model.sign_in.failure == .refused;

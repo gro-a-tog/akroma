@@ -179,7 +179,7 @@ pub fn answerSecret(source: *Source, model: *Model, answered: zui.desktop.Secret
             log.warn("the account's pickle key is gone, and so is the account", .{});
             try source.removeAccount();
         }
-        model.failRestore();
+        model.failRestore(answered.result == .failed);
     } else if (answered.id == key_store) {
         if (!source.has_key) return;
         switch (answered.result) {
@@ -229,7 +229,7 @@ fn prepareAccount(source: *Source) Allocator.Error!?Worker.Store {
 
 /// Follows what `update` means for the account on disk: a sign-in keeps
 /// it and asks the desktop to keep its key, a failed one deletes it, and a
-/// sign-out deletes it with its key.
+/// sign-out deletes it with its key. An account that does not open stays.
 fn followAccount(source: *Source, update: Worker.Update) Allocator.Error!void {
     const accounts = source.accounts orelse return;
     switch (update) {
@@ -251,11 +251,16 @@ fn followAccount(source: *Source, update: Worker.Update) Allocator.Error!void {
             source.forgetStorePath();
             source.forgetKey();
         },
-        .restore_failed => {
+        .restore_failed => |failure| {
             source.forgetStorePath();
             source.forgetKey();
             source.is_restoring = false;
-            try source.removeAccount();
+            switch (failure) {
+                // What keeps it from opening may pass, so it stays the
+                // account that the next launch opens.
+                .unopened => source.account = null,
+                .no_session => try source.removeAccount(),
+            }
         },
         .signed_out => try source.removeAccount(),
         else => {},
@@ -360,7 +365,7 @@ fn apply(model: *Model, update: Worker.Update) Allocator.Error!void {
             .avatar = try keepPicture(model, null, session.avatar),
         }),
         .sign_in_failed => |failure| model.refuseSignIn(failure),
-        .restore_failed => model.failRestore(),
+        .restore_failed => |failure| model.failRestore(failure == .unopened),
         .profile => |profile| {
             model.setDisplayName(try model.keep(profile.display_name));
             const old = if (model.session) |session| session.avatar else null;
@@ -741,6 +746,63 @@ test "alice signs in, and the first sync fills her rooms" {
 
 fn isSignedOut(_: void, model: *Model) bool {
     return model.session == null;
+}
+
+fn isRestored(_: void, model: *Model) bool {
+    return !model.sign_in.is_restoring;
+}
+
+test "an account whose store does not open stays on disk, and opens at a later launch" {
+    const io = testing.io;
+    const s = try Server.start();
+    defer s.stop();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const data_home = try tmp.dir.realPathFileAlloc(io, ".", testing.allocator);
+    defer testing.allocator.free(data_home);
+    var accounts: Accounts = try .open(testing.allocator, io, .{ .data_home = data_home });
+    defer accounts.close(testing.allocator);
+    {
+        var model: Model = .init(testing.allocator);
+        defer model.deinit();
+        var source: Source = try .init(testing.allocator, io, .{ .timeout_ms = 200 });
+        defer source.deinit();
+        try source.keepAccounts(&model, &accounts);
+        try signInAlice(&source, &model, s);
+        source.asks.clearRetainingCapacity();
+        try source.answerSecret(&model, .{ .id = key_store, .result = .{ .failed = error.NoSessionBus } });
+    }
+
+    const name = accounts.readLast().?;
+    const store_path = try accounts.storePath(testing.allocator, name);
+    defer testing.allocator.free(store_path);
+    const aside = try std.mem.concat(testing.allocator, u8, &.{ store_path, ".aside" });
+    defer testing.allocator.free(aside);
+    // A directory in the store's place, which SQLite cannot open.
+    try Io.Dir.renameAbsolute(store_path, aside, io);
+    try Io.Dir.createDirAbsolute(io, store_path, .default_dir);
+
+    for ([_]bool{ false, true }) |opens| {
+        if (opens) {
+            try Io.Dir.deleteDirAbsolute(io, store_path);
+            try Io.Dir.renameAbsolute(aside, store_path, io);
+        }
+        var model: Model = .init(testing.allocator);
+        defer model.deinit();
+        var source: Source = try .init(testing.allocator, io, .{ .timeout_ms = 200 });
+        defer source.deinit();
+        try source.keepAccounts(&model, &accounts);
+        source.asks.clearRetainingCapacity();
+        try source.answerSecret(&model, .{ .id = key_lookup, .result = .{ .failed = error.NoSessionBus } });
+        try serveUntil(&source, &model, {}, isRestored);
+        const last = accounts.readLast() orelse return error.AccountDeleted;
+        try testing.expectEqualStrings(&name, &last);
+        if (!opens) try Io.Dir.accessAbsolute(io, aside, .{});
+        try testing.expectEqual(opens, model.session != null);
+        try testing.expectEqual(!opens, model.sign_in.is_account_kept);
+        // The desktop keeps the key too.
+        for (source.asks.items) |asked| try testing.expect(asked.kind != .delete);
+    }
 }
 
 test "an account opens at the next launch from its store, and a sign-out deletes it" {

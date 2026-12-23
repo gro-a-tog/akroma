@@ -118,8 +118,8 @@ pub fn remove(accounts: *Accounts, name: Name) void {
 
 /// Deletes every account's directory but that of `kept`: one that a
 /// sign-in made and never finished, as when the program ended while the
-/// server did not answer. The client keeps one account at a time, and
-/// `last` names it.
+/// server did not answer, or one that did not open and that a later sign-in
+/// replaced. The client keeps one account at a time, and `last` names it.
 pub fn removeOthers(accounts: *Accounts, kept: ?Name) void {
     const io = accounts.io;
     var dir = accounts.handle.openDir(io, ".", .{ .iterate = true }) catch return;
@@ -128,7 +128,7 @@ pub fn removeOthers(accounts: *Accounts, kept: ?Name) void {
     while (it.next(io) catch null) |entry| {
         if (entry.kind != .directory or entry.name.len != @sizeOf(Name) or !isHex(entry.name)) continue;
         if (kept) |name| if (std.mem.eql(u8, entry.name, &name)) continue;
-        log.info("deleting the account {s}, whose sign-in never finished", .{entry.name});
+        log.info("deleting the account {s}, which is not the last that signed in", .{entry.name});
         dir.deleteTree(io, entry.name) catch |err| log.warn("cannot delete the account {s}: {t}", .{ entry.name, err });
     }
 }

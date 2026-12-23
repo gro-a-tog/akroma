@@ -66,6 +66,8 @@ pub fn render(shell: *Shell, ui: *Ui, props: Props) !void {
     // timeline plays inside its backdrop filter.
     const classes: []const Class = if (shown == null)
         comptime &.{ .named("shell"), .named("glass"), .named("no-room") }
+    else if (state.is_finding)
+        comptime &.{ .named("shell"), .named("glass"), .named("finding") }
     else if (state.is_members_shown)
         comptime &.{ .named("shell"), .named("glass"), .named("has-room"), .named("has-members") }
     else
@@ -187,8 +189,7 @@ fn takeActions(shell: *Shell, ui: *Ui, model: *Model, state: *State) !void {
         state.touch();
     };
     if (ui.wasAction(keys.actions.find_room)) {
-        state.focus = .filter;
-        state.touch();
+        state.find();
     }
     if (ui.wasAction(keys.actions.next_room) and list.len != 0) {
         state.show(list[if (place) |at| @min(at + 1, list.len - 1) else 0]);
@@ -1456,4 +1457,129 @@ test "Enter opens a message's menu, and presses the item that has the focus" {
     try w.key("enter");
     try std.testing.expect(proof.state.reply_to != null);
     try std.testing.expectError(error.TargetNotFound, w.find(reply));
+}
+
+test "the smallest window holds a message of any kind and its tool" {
+    const Formatted = @import("../Formatted.zig");
+    const long = "Donaudampfschifffahrtselektrizitaetenhauptbetriebswerkbauunterbeamtengesellschaft";
+    const table = "<table><tr><th>Name</th><th>Second column</th><th>Third column</th></tr><tr><td>" ++ long ++ "</td><td>two</td><td>three</td></tr></table>";
+    var proof: Proof = undefined;
+    try proof.init(std.testing.allocator);
+    defer proof.deinit();
+    try proof.source.signInNow(&proof.model, proof.now_ms);
+    const arena = proof.model.arena();
+    const r = proof.model.roomById("!hiking:example.org").?;
+    const picture = r.items.items[r.items.items.len - 1].content;
+    proof.state.show(r);
+    try proof.openSized(min_size);
+    const w = proof.driver;
+    const list = (try w.find(.{ .id = .named("messages") })).rect;
+
+    for ([_]struct { zui.Tape.Id, Model.Room.Content }{
+        .{ .named("picture"), picture },
+        .{ .named("poster"), .{ .video = .{ .source = .{ .url = "mxc://example.org/a" }, .name = "wide.mp4", .size = 2048, .width = 1920, .height = 1080, .duration_ms = 65000 } } },
+        .{ .named("file-card"), .{ .audio = .{ .source = .{ .url = "mxc://example.org/b" }, .name = long ++ ".opus", .size = 2048, .duration_ms = 65000 } } },
+        .{ .named("file-card"), .{ .file = .{ .source = .{ .url = "mxc://example.org/c" }, .name = long ++ ".zip", .size = 2048 } } },
+        .{ .index(0), .{ .text = .{ .body = long, .formatted = try Formatted.html.parse(arena, table) } } },
+    }) |case| {
+        const id, const content = case;
+        const at = try r.append(arena, .{ .serial = 0, .event_id = "$held", .sender = "@ines:example.org", .ts = proof.now_ms, .content = content });
+        w.window.invalidate();
+        try proof.wait(16);
+        const target: zui.testing.Harness.Target = .{ .id = id, .in = .index(r.items.items[at].serial) };
+        const tool = (try w.find(.{ .id = .named("more"), .in = target.in })).rect;
+        try std.testing.expect(tool.x + tool.w <= list.x + list.w);
+        const held = (try w.find(target)).rect;
+        try std.testing.expect(held.x + held.w <= tool.x);
+        try std.testing.expect(held.w > 0 and held.h > 0);
+        if (content == .text) {
+            try w.scroll(target, .{ .x = 5000 });
+            try std.testing.expect((try w.scrollOffset(target)).x > 0);
+        }
+        // A picture and a video keep their proportions.
+        const proportions: ?f32 = switch (content) {
+            .image => |image| @as(f32, @floatFromInt(image.picture.width)) / @as(f32, @floatFromInt(image.picture.height)),
+            .video => |video| @as(f32, @floatFromInt(video.width.?)) / @as(f32, @floatFromInt(video.height.?)),
+            else => null,
+        };
+        if (proportions) |ratio| try std.testing.expectApproxEqRel(ratio, held.w / held.h, 0.02);
+    }
+}
+
+test "the smallest window holds the tools of every room" {
+    var proof: Proof = undefined;
+    try proof.init(std.testing.allocator);
+    defer proof.deinit();
+    try proof.source.signInNow(&proof.model, proof.now_ms);
+    try proof.openSized(min_size);
+    const w = proof.driver;
+    for (proof.model.rooms.items) |r| {
+        if (r.membership == .invite) continue;
+        proof.state.show(r);
+        w.window.invalidate();
+        try proof.wait(16);
+        const header = (try w.find(.{ .id = .named("header") })).rect;
+        const tool = (try w.find(.{ .id = .named("room-menu"), .in = .named("header") })).rect;
+        try std.testing.expect(tool.x + tool.w <= header.x + header.w - 23);
+    }
+}
+
+test "the members take the place of the rooms where the window cannot hold all three" {
+    var proof: Proof = undefined;
+    try proof.init(std.testing.allocator);
+    defer proof.deinit();
+    try proof.source.signInNow(&proof.model, proof.now_ms);
+    const r = proof.model.roomById("!zig:example.org").?;
+    proof.state.show(r);
+    try proof.openSized(.{ .w = 780, .h = 480 });
+    const w = proof.driver;
+    try std.testing.expect((try w.find(.{ .id = .named("room-list") })).rect.w == 320);
+
+    try w.key("ctrl+i");
+    try proof.wait(16);
+    try std.testing.expect((try w.find(.{ .id = .named("room-list") })).rect.w == 0);
+    const room = (try w.find(.{ .id = .named("header") })).rect;
+    try std.testing.expect(room.w >= 480);
+    try std.testing.expect((try w.find(.{ .id = .named("close") })).rect.x >= room.x + room.w);
+    const tool = (try w.find(.{ .id = .named("room-menu"), .in = .named("header") })).rect;
+    try std.testing.expect(tool.x + tool.w <= room.x + room.w);
+
+    // The key that finds a room brings the list back, beside the room.
+    try w.key("ctrl+k");
+    try proof.wait(16);
+    try std.testing.expect((try w.find(.{ .id = .named("room-list") })).rect.w == 320);
+    try std.testing.expectEqual(780 - 320, (try w.find(.{ .id = .named("header") })).rect.w);
+    try std.testing.expect(try w.isFocused(.{ .id = .named("filter") }));
+}
+
+test "the key that finds a room shows the list in a narrow window" {
+    var proof: Proof = undefined;
+    try proof.init(std.testing.allocator);
+    defer proof.deinit();
+    try proof.source.signInNow(&proof.model, proof.now_ms);
+    proof.state.show(proof.model.roomById("!zig:example.org").?);
+    proof.state.is_members_shown = true;
+    try proof.openSized(min_size);
+    const w = proof.driver;
+    try w.key("ctrl+k");
+    try proof.wait(16);
+    try std.testing.expect(try w.isFocused(.{ .id = .named("filter") }));
+    try std.testing.expect((try w.find(.{ .id = .named("room-list") })).rect.w == min_size.w);
+
+    // The room that shows already comes back too.
+    try w.typeText("Zig Club");
+    try w.key("enter");
+    try proof.wait(16);
+    try w.click(.{ .id = .named("close") });
+    try std.testing.expect((try w.find(.{ .id = .named("header") })).rect.w == min_size.w);
+    try w.key("ctrl+k");
+    try proof.wait(16);
+    try w.key("ctrl+a");
+
+    // The room that Enter picks takes the list's place.
+    try w.typeText("Meniscus");
+    try w.key("enter");
+    try proof.wait(16);
+    try std.testing.expectEqualStrings("!meniscus:example.org", proof.model.room(proof.state.shown.?).?.id);
+    try std.testing.expect(try w.isFocused(.{ .id = .named("draft") }));
 }

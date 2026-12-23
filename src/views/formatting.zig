@@ -285,7 +285,7 @@ const Writer = struct {
         const want = if (shown.is_emoticon) pictures.emoticon else pictures.timeline;
         switch (try pictures.image(ui, w.cache, picture, want, box, .{})) {
             .shown => {},
-            .loading => if (shown.is_emoticon or (box.width == .fixed and box.height == .fixed)) {
+            .loading => if (shown.is_emoticon or box.aspect_ratio != 0) {
                 var well = box;
                 well.classes = if (shown.is_emoticon)
                     comptime &.{ .named("emoticon"), .named("coming") }
@@ -309,7 +309,7 @@ const Writer = struct {
         if (shown.width) |width| if (shown.height) |height| {
             const size = media.fitWithin(width, height, inline_bounds);
             box.width = .{ .fixed = @max(size[0], 1) };
-            box.height = .{ .fixed = @max(size[1], 1) };
+            box.aspect_ratio = @max(size[0], 1) / @max(size[1], 1);
             return box;
         };
         if (shown.width) |width| box.width = .{ .fixed = @min(@as(f32, @floatFromInt(width)), inline_bounds[0]) };

@@ -154,7 +154,9 @@ pub fn render(message: *Message, ui: *Ui, props: Props) !void {
         }
     }
 
-    const column = ui.open(.{ .width = .fill, .gap = 4 });
+    // What the message holds never pushes its tool and its readers out of
+    // the pane.
+    const column = ui.open(.{ .width = .fill, .min_width = .zero, .gap = 4 });
     if (!layout.is_continuation) {
         const head = ui.open(.{ .direction = .row, .gap = 8, .align_cross = .end, .width = .fill });
         look.text(ui, r.displayName(item.sender), look.senderClasses(item.sender), .{ .overflow = .ellipsis, .max_lines = 1 });
@@ -326,11 +328,11 @@ fn content(ui: *Ui, props: Props, item: *const Room.Item) !void {
         },
         .sticker => |sticker| try stickerPicture(ui, cache, sticker),
         .file => |attachment| {
-            _ = ui.mount(FileCard, .{ .attachment = attachment, .media = cache }, .{ .id = .named("file") });
+            _ = ui.mount(FileCard, .{ .attachment = attachment, .media = cache }, .{ .id = .named("file"), .width = .fill });
             if (attachment.caption) |caption| writeBody(ui, caption, null, false);
         },
         .audio => |attachment| {
-            _ = ui.mount(Sound, .{ .attachment = attachment, .media = cache }, .{ .id = .named("sound") });
+            _ = ui.mount(Sound, .{ .attachment = attachment, .media = cache }, .{ .id = .named("sound"), .width = .fill });
             if (attachment.caption) |caption| writeBody(ui, caption, null, false);
         },
         .video => |attachment| {
@@ -341,7 +343,7 @@ fn content(ui: *Ui, props: Props, item: *const Room.Item) !void {
                 .room = props.room.key,
                 .event_id = item.event_id,
                 .is_watched = props.is_watched,
-            }, .{ .id = .named("video") });
+            }, .{ .id = .named("video"), .width = .fill });
             if (attachment.caption) |caption| writeBody(ui, caption, null, false);
         },
         .redacted => look.text(ui, "This message was deleted.", comptime &.{ .named("type-tertiary"), .named("deleted") }, .{}),
@@ -409,19 +411,18 @@ fn picture(ui: *Ui, props: Props, item: *const Room.Item, image: Room.Content.Im
         media.fitWidth(shown.width, shown.height, media_width)
     else
         .{ media_width, 240 };
-    const frame = ui.open(.{
-        .id = .named("picture"),
-        .width = .{ .fixed = width },
-        .height = .{ .fixed = height },
-        .align_main = .center,
-        .align_cross = .center,
-        .clickable = true,
-        .focusable = true,
-        .key_context = look.button_context,
-        .cursor = .pointer,
-        .classes = comptime &.{.named("picture")},
-    });
-    const box: zui.style.Box = .{ .width = .{ .fixed = width }, .height = .{ .fixed = height }, .radius = .all(12) };
+    var box = pictures.boxWithin(width, height);
+    box.radius = .all(12);
+    var frame_box = box;
+    frame_box.id = .named("picture");
+    frame_box.align_main = .center;
+    frame_box.align_cross = .center;
+    frame_box.clickable = true;
+    frame_box.focusable = true;
+    frame_box.key_context = look.button_context;
+    frame_box.cursor = .pointer;
+    frame_box.classes = comptime &.{.named("picture")};
+    const frame = ui.open(frame_box);
     switch (try pictures.image(ui, props.model.media, shown, pictures.timeline, box, .{ .fit = .cover })) {
         .shown => {},
         .loading => look.text(ui, "Loading the picture…", placeholder_classes, .{}),
@@ -439,7 +440,7 @@ fn stickerPicture(ui: *Ui, cache: ?*media.Cache, sticker: Room.Content.Sticker) 
     const shown = sticker.picture;
     const most: [2]f32 = @splat(sticker_size);
     const size = if (shown.width != 0 and shown.height != 0) media.fitWithin(shown.width, shown.height, most) else most;
-    const box: zui.style.Box = .{ .width = .{ .fixed = @max(size[0], 1) }, .height = .{ .fixed = @max(size[1], 1) } };
+    const box = pictures.boxWithin(@max(size[0], 1), @max(size[1], 1));
     var frame_box = box;
     frame_box.id = .named("sticker");
     frame_box.align_main = .center;

@@ -34,6 +34,15 @@
   display: none;
 }
 
+/* A window that cannot hold all three panes shows the members in place of
+   the list, so that the room keeps its width. */
+@media (width < 1080px) {
+  .shell.has-members .sidebar,
+  .shell.finding .members-pane {
+    display: none;
+  }
+}
+
 /* A narrow window shows one pane at a time: the list, or the room, or its
    members, with a way back from the room to the list. */
 @media (width < 760px) {
@@ -47,7 +56,8 @@
     display: none;
   }
 
-  .shell.no-room .room-pane {
+  .shell.no-room .room-pane,
+  .shell.finding .room-pane {
     display: none;
   }
 
@@ -251,6 +261,11 @@
   color: var(--ink-secondary);
 }
 
+/* A table wider than its message scrolls sideways. */
+.formatted-table {
+  overflow-x: auto;
+}
+
 .formatted-rule {
   background-color: var(--line);
 }
@@ -319,7 +334,7 @@
 }
 
 .inline-picture {
-  max-width: 320px;
+  max-width: min(320px, 100%);
   max-height: 240px;
   border-radius: 6px;
   vertical-align: middle;
@@ -960,7 +975,8 @@ dialog::backdrop {
 /* A narrow window has no room for the wide padding of a card. The emoji of
    a verification take two rows there, a picture's two fields share its
    row, and a pack's switch drops its words, which the line above the list
-   says. */
+   says. In a room's header the lock and the members show without words,
+   which leaves the room to its name. */
 @media (width < 560px) {
   .sign-in,
   .trust-card,
@@ -981,7 +997,9 @@ dialog::backdrop {
     flex: 1 1 0;
   }
 
-  .pack-row .switch-name {
+  .pack-row .switch-name,
+  .encrypted .mark-name,
+  .members-tool .tool-name {
     display: none;
   }
 }

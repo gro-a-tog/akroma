@@ -166,13 +166,19 @@ pub const Batch = struct {
     }
 };
 
+pub const RestoreFailure = enum {
+    /// The store did not open, which a later launch may do.
+    unopened,
+    /// The store opened, and holds no session.
+    no_session,
+};
+
 /// One answer for the model.
 pub const Update = union(enum) {
     signed_in: Model.Session,
     sign_in_failed: Model.SignIn.Failure,
-    /// The store that `open` handed over holds no session, or does not
-    /// open with its key.
-    restore_failed,
+    /// The store that `open` handed over gave no account back.
+    restore_failed: RestoreFailure,
     /// The account's display name or avatar changed, as its profile gives
     /// them.
     profile: struct { display_name: []const u8, avatar: ?Room.Picture },
@@ -283,7 +289,7 @@ fn openClient(gpa: Allocator, io: Io, store_path: [:0]const u8, pickle_key: ?[]c
     return matrix.Client.init(gpa, io, .{
         .store_path = store_path,
         .pickle_key = pickle_key,
-        .device_display_name = "akroma",
+        .device_display_name = "Akroma",
     });
 }
 
@@ -623,12 +629,12 @@ fn signIn(w: *Worker, batch: *Batch, homeserver: []const u8, user: []const u8, p
 fn restore(w: *Worker, batch: *Batch, store: Store) !void {
     var client = openClient(w.gpa, w.io, store.path, store.pickle_key) catch |err| {
         log.warn("the account's store does not open: {t}", .{err});
-        return batch.add(.restore_failed);
+        return batch.add(.{ .restore_failed = .unopened });
     };
     if (!client.isLoggedIn()) {
         client.deinit();
         log.warn("the account's store holds no session", .{});
-        return batch.add(.restore_failed);
+        return batch.add(.{ .restore_failed = .no_session });
     }
     w.replaceClient(client);
     try w.addSession(batch);

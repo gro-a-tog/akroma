@@ -1,4 +1,4 @@
-//! Builds zlinter and runs it over akroma, one directory up, with the
+//! Builds zlinter and runs it over Akroma, one directory up, with the
 //! rules zui turns on.
 //!
 //! It is a package of its own, so that a linter that lags a newer Zig fails
@@ -62,7 +62,7 @@ pub fn build(b: *std.Build) void {
     // Run from the repository's root, so the linter reports paths from it.
     const run_linter = builder.build();
     run_linter.cast(std.Build.Step.Run).?.setCwd(b.path(".."));
-    b.step("lint", "Lint akroma").dependOn(run_linter);
+    b.step("lint", "Lint Akroma").dependOn(run_linter);
 }
 
 /// Whether `path` names something inside `directory`.

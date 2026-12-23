@@ -28,6 +28,11 @@ pub const Key = [64]u8;
 /// account's name.
 pub const application = "io.github.gro_a_tog.Akroma";
 
+/// The directory in the data home.
+const dir_name = "akroma";
+/// The directory of the versions before the client was named Akroma.
+const former_dir_name = "matrix-chat";
+
 const dir_permissions: Io.File.Permissions = .fromMode(0o700);
 const file_permissions: Io.File.Permissions = .fromMode(0o600);
 const store_file = "store.db";
@@ -47,16 +52,26 @@ pub const Environment = struct {
 pub const OpenError = Io.Dir.CreateDirPathOpenError || Io.Dir.SetFilePermissionsError || Allocator.Error || error{NoDataHome};
 
 /// Opens the directory of the accounts, which it makes when it is missing,
-/// and takes from everyone else what they may do in it.
+/// and takes from everyone else what they may do in it. The directory of the
+/// former name becomes it, unless it holds something already.
 pub fn open(gpa: Allocator, io: Io, environment: Environment) OpenError!Accounts {
     const data_home = environment.data_home orelse "";
-    const path = if (Io.Dir.path.isAbsolute(data_home))
-        try Io.Dir.path.join(gpa, &.{ data_home, "akroma" })
+    const parent = if (Io.Dir.path.isAbsolute(data_home))
+        try gpa.dupe(u8, data_home)
     else if (environment.home) |home|
-        try Io.Dir.path.join(gpa, &.{ home, ".local", "share", "akroma" })
+        try Io.Dir.path.join(gpa, &.{ home, ".local", "share" })
     else
         return error.NoDataHome;
+    defer gpa.free(parent);
+    const path = try Io.Dir.path.join(gpa, &.{ parent, dir_name });
     errdefer gpa.free(path);
+    const former_path = try Io.Dir.path.join(gpa, &.{ parent, former_dir_name });
+    defer gpa.free(former_path);
+    Io.Dir.renameAbsolute(former_path, path, io) catch |err| switch (err) {
+        error.FileNotFound, error.DirNotEmpty => {},
+        error.Canceled => |e| return e,
+        else => log.warn("the accounts stay in {s}: {t}", .{ former_path, err }),
+    };
     const handle = try Io.Dir.cwd().createDirPathOpen(io, path, .{ .permissions = dir_permissions });
     errdefer handle.close(io);
     // By its path, since the handle is one that names the directory and
@@ -103,8 +118,8 @@ pub fn remove(accounts: *Accounts, name: Name) void {
 
 /// Deletes every account's directory but that of `kept`: one that a
 /// sign-in made and never finished, as when the program ended while the
-/// server did not answer. The client keeps one account at a time, and
-/// `last` names it.
+/// server did not answer, or one that did not open and that a later sign-in
+/// replaced. The client keeps one account at a time, and `last` names it.
 pub fn removeOthers(accounts: *Accounts, kept: ?Name) void {
     const io = accounts.io;
     var dir = accounts.handle.openDir(io, ".", .{ .iterate = true }) catch return;
@@ -113,7 +128,7 @@ pub fn removeOthers(accounts: *Accounts, kept: ?Name) void {
     while (it.next(io) catch null) |entry| {
         if (entry.kind != .directory or entry.name.len != @sizeOf(Name) or !isHex(entry.name)) continue;
         if (kept) |name| if (std.mem.eql(u8, entry.name, &name)) continue;
-        log.info("deleting the account {s}, whose sign-in never finished", .{entry.name});
+        log.info("deleting the account {s}, which is not the last that signed in", .{entry.name});
         dir.deleteTree(io, entry.name) catch |err| log.warn("cannot delete the account {s}: {t}", .{ entry.name, err });
     }
 }
@@ -153,8 +168,9 @@ pub fn isKey(bytes: []const u8) bool {
     return bytes.len == @sizeOf(Key) and isHex(bytes);
 }
 
-/// What the Secret Service finds the pickle key of `name` by. The values
-/// point into `name`.
+/// What the Secret Service keeps the pickle key of `name` under. The
+/// account is last, and finds the key alone, since its name is random. The
+/// values point into `name`.
 pub fn attributes(name: *const Name) [2]zui.desktop.Secret.Attribute {
     return .{ .{ .name = "application", .value = application }, .{ .name = "account", .value = name } };
 }
@@ -230,4 +246,36 @@ test "an account's directory and its files are its user's alone, and go with it"
     accounts.removeOthers(kept);
     _ = try accounts.handle.statFile(testing.io, &kept, .{});
     try testing.expectError(error.FileNotFound, accounts.handle.statFile(testing.io, &left, .{}));
+}
+
+test "the directory of the former name is taken over, but never in place of accounts" {
+    const io = testing.io;
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const data_home = try tmp.dir.realPathFileAlloc(io, ".", testing.allocator);
+    defer testing.allocator.free(data_home);
+    const name: Name = "0123456789abcdef".*;
+    var former = try tmp.dir.createDirPathOpen(io, former_dir_name ++ "/" ++ name, .{});
+    try former.writeFile(io, .{ .sub_path = store_file, .data = "a store" });
+    former.close(io);
+    try tmp.dir.writeFile(io, .{ .sub_path = former_dir_name ++ "/" ++ last_file, .data = &name });
+
+    // Twice, since the second launch finds what the first moved.
+    for (0..2) |_| {
+        var accounts: Accounts = try .open(testing.allocator, io, .{ .data_home = data_home });
+        defer accounts.close(testing.allocator);
+        try testing.expectEqualStrings(dir_name, Io.Dir.path.basename(accounts.path));
+        try testing.expectEqualStrings(&name, &accounts.readLast().?);
+        var buffer: [16]u8 = undefined;
+        try testing.expectEqualStrings("a store", try accounts.handle.readFile(io, name ++ "/" ++ store_file, &buffer));
+        try testing.expectError(error.FileNotFound, tmp.dir.access(io, former_dir_name, .{}));
+    }
+
+    // An older version that runs again makes its directory again.
+    try tmp.dir.createDir(io, former_dir_name, .default_dir);
+    try tmp.dir.writeFile(io, .{ .sub_path = former_dir_name ++ "/" ++ last_file, .data = "fedcba9876543210" });
+    var accounts: Accounts = try .open(testing.allocator, io, .{ .data_home = data_home });
+    defer accounts.close(testing.allocator);
+    try testing.expectEqualStrings(&name, &accounts.readLast().?);
+    try tmp.dir.access(io, former_dir_name ++ "/" ++ last_file, .{});
 }

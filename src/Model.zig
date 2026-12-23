@@ -105,6 +105,9 @@ pub const SignIn = struct {
     /// Whether the source opens the account that was signed in when the
     /// program last ran, which the window shows in place of the form.
     is_restoring: bool = false,
+    /// Whether that account did not open and stays on this computer, which
+    /// the form says, since a sign-in replaces it.
+    is_account_kept: bool = false,
     failure: ?Failure = null,
     /// A line the form shows under its button, which the source chooses:
     /// the demo says which account it signs in.
@@ -727,6 +730,7 @@ pub fn finishSignIn(model: *Model, session: Session) void {
     model.session = session;
     model.sign_in.is_pending = false;
     model.sign_in.is_restoring = false;
+    model.sign_in.is_account_kept = false;
     model.sign_in.failure = null;
     model.touch();
 }
@@ -737,9 +741,11 @@ pub fn beginRestore(model: *Model) void {
     model.touch();
 }
 
-/// Shows the form, since the account of the last run did not open.
-pub fn failRestore(model: *Model) void {
+/// Shows the form, since the account of the last run did not open, and says
+/// there when the account stays on this computer.
+pub fn failRestore(model: *Model, is_account_kept: bool) void {
     model.sign_in.is_restoring = false;
+    model.sign_in.is_account_kept = is_account_kept;
     model.touch();
 }
 

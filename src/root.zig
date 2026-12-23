@@ -1,4 +1,4 @@
-//! akroma without a window system: the model, the sources that fill
+//! Akroma without a window system: the model, the sources that fill
 //! it, and the views that show it.
 
 pub const Model = @import("Model.zig");

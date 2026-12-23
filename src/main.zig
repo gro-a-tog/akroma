@@ -1,4 +1,4 @@
-//! The Matrix client: opens the window and runs the event loop until the
+//! Akroma, a Matrix client: opens the window and runs the event loop until the
 //! window closes. `--demo` runs on a demo account built into the program
 //! in place of a homeserver. Accounts live under
 //! `$XDG_DATA_HOME/akroma/`, and the last one opens at launch.
@@ -195,7 +195,7 @@ pub fn main(init: std.process.Init) !void {
         state.is_members_shown = options.is_members_shown;
     }
     const window = try app.openWindow(Shell, .{ .model = &model, .state = &state }, .{
-        .title = "Matrix",
+        .title = "Akroma",
         .size = .{ .w = 1120, .h = 740 },
         .min_size = Shell.min_size,
         .keymap = &keys.keymap,

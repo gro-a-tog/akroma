@@ -1,0 +1,33 @@
+--- a/lib/compiler/Maker/Step/Compile.zig
++++ b/lib/compiler/Maker/Step/Compile.zig
+@@ -618,7 +618,9 @@
+     if (!conf_comp.flags.linker_dynamicbase)
+         try zig_args.append(gpa, "--no-dynamicbase");
+ 
+-    try addFlag(gpa, zig_args, "allow-shlib-undefined", conf_comp.flags2.linker_allow_shlib_undefined.toBool());
++    // Nix's libraries need Nix's glibc, which is newer than the one that a
++    // program names to start on older systems.
++    try addFlag(gpa, zig_args, "allow-shlib-undefined", conf_comp.flags2.linker_allow_shlib_undefined.toBool() orelse true);
+     if (conf_comp.flags.link_z_notext) (try zig_args.addManyAsArray(gpa, 2)).* = .{ "-z", "notext" };
+     if (!conf_comp.flags.link_z_relro) (try zig_args.addManyAsArray(gpa, 2)).* = .{ "-z", "norelro" };
+     if (conf_comp.flags.link_z_lazy) (try zig_args.addManyAsArray(gpa, 2)).* = .{ "-z", "lazy" };
+@@ -1277,8 +1279,18 @@
+     }
+ 
+     if (m.resolved_target.get(conf)) |resolved_target| {
++        // The compiler finds the native ABI and loader in /usr/bin/env. Nix's
++        // sandbox has no such file, so this names both.
++        var query: std.Target.Query = resolved_target.unwrapQuery(conf) orelse .{};
++        const native_arch = @import("builtin").cpu.arch;
++        if ((query.cpu_arch orelse native_arch) == native_arch and query.isNativeOs() and
++            query.isNativeAbi() and query.dynamic_linker == null)
++        {
++            query.abi = .gnu;
++            query.dynamic_linker = .init("@loader@");
++        }
+         // Communicate the query via CLI since it's more compact.
+-        if (resolved_target.unwrapQuery(conf)) |query| {
++        {
+             try zig_args.ensureUnusedCapacity(gpa, 6);
+ 
+             zig_args.appendAssumeCapacity("-target");

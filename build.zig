@@ -1,5 +1,5 @@
-//! Builds Akroma from `src/main.zig`, with zui, the Meniscus
-//! sheets and matrix-sdk from sibling directories. `zig build run -- --demo`
+//! Builds Akroma from `src/main.zig`, with zui, the Meniscus sheets and
+//! matrix-sdk from where build.zig.zon names them. `zig build run -- --demo`
 //! runs on the demo source. `zig build test` needs no display and serves
 //! matrix-sdk's fake homeserver on 127.0.0.1. `zig build lint` runs zlinter.
 
@@ -11,8 +11,10 @@ pub fn build(b: *std.Build) void {
     // Null keeps what the optimize mode gives.
     const strip = b.option(bool, "strip", "Omit debug information from the program");
     // Only zui's `video` option builds FFmpeg and PipeWire, which play the
-    // videos and sounds that messages carry.
-    const zui_dependency = b.dependency("zui", .{ .target = target, .optimize = optimize, .video = true });
+    // videos and sounds that messages carry. The options are canonical because
+    // the test of the Meniscus sheets asks for zui with its own, and std.Build
+    // refuses one package configured two ways.
+    const zui_dependency = b.dependencyCanonical("zui", .{ .target = target, .optimize = optimize, .video = true });
     const zui = zui_dependency.module("zui");
     const meniscus = b.dependency("meniscus", .{}).module("meniscus");
     const matrix_sdk_dependency = b.dependency("matrix_sdk", .{ .target = target, .optimize = optimize });

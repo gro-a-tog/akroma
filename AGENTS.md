@@ -1,8 +1,8 @@
 # Working in this repository
 
-akroma (a working name) is the owner's Matrix client: a chat app in the
-manner of GNOME Fractal, built on zui (`/home/wizard/projects/zig/zui`) and
-styled by the Meniscus design language, whose sheets live in
+Akroma is the owner's Matrix client: a chat app in the manner of GNOME
+Fractal, built on zui (`/home/wizard/projects/zig/zui`) and styled by the
+Meniscus design language, whose sheets live in
 `/home/wizard/projects/zig/meniscus`. It talks to Matrix through matrix-sdk
 (`/home/wizard/projects/zig/matrix-sdk`), whose end-to-end encryption comes
 from the owner's olm (`/home/wizard/projects/zig/olm`). It is the real

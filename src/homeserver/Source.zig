@@ -137,10 +137,13 @@ pub fn askDesktop(source: *Source, app: anytype) Allocator.Error!void {
     defer source.asks.clearRetainingCapacity();
     for (source.asks.items) |*asked| {
         const attributes = Accounts.attributes(&asked.account);
+        // Without the application, whose id was another when older versions
+        // stored their keys. An account whose key is missing is deleted.
+        const account = attributes[1..];
         try app.ask(asked.id(), switch (asked.kind) {
-            .lookup => .{ .lookup = &attributes },
+            .lookup => .{ .lookup = account },
             .store => .{ .store = .{ .label = source.label, .attributes = &attributes, .bytes = &source.key } },
-            .delete => .{ .delete = &attributes },
+            .delete => .{ .delete = account },
         });
     }
 }
@@ -238,7 +241,7 @@ fn followAccount(source: *Source, update: Worker.Update) Allocator.Error!void {
                 return source.forgetKey();
             }
             accounts.setLast(name) catch |err| log.err("cannot name the account for the next launch: {t}", .{err});
-            source.label = std.mem.print(&source.label_buffer, "Matrix chat: the key of {s}", .{session.user_id}) catch "Matrix chat: an account's key";
+            source.label = std.mem.print(&source.label_buffer, "Akroma: the key of {s}", .{session.user_id}) catch "Akroma: an account's key";
             try source.asks.append(source.gpa, .{ .kind = .store, .account = name });
         },
         .sign_in_failed => {
@@ -772,8 +775,12 @@ test "an account opens at the next launch from its store, and a sign-out deletes
     defer source.deinit();
     try source.keepAccounts(&model, &accounts);
     try testing.expect(model.sign_in.is_restoring);
-    try testing.expectEqual(key_lookup, source.asks.items[0].id());
-    source.asks.clearRetainingCapacity();
+    var desktop: Desktop = .{};
+    try source.askDesktop(&desktop);
+    try testing.expectEqual(1, desktop.len);
+    try testing.expectEqual(key_lookup, desktop.ids[0]);
+    // A key stored under another application is found too.
+    try testing.expect(desktop.is_by_account[0]);
     try source.answerSecret(&model, .{ .id = key_lookup, .result = .{ .failed = error.NoSessionBus } });
     try serveUntil(&source, &model, {}, isSignedIn);
     try testing.expect(!model.sign_in.is_restoring);
@@ -790,11 +797,11 @@ test "an account opens at the next launch from its store, and a sign-out deletes
     try serveUntil(&source, &model, {}, isSignedOut);
     try testing.expectEqual(null, accounts.readLast());
     try testing.expectError(error.FileNotFound, accounts.handle.openDir(testing.io, &name, .{}));
-    var desktop: Desktop = .{};
     try source.askDesktop(&desktop);
-    try testing.expectEqual(1, desktop.len);
-    try testing.expectEqual(key_delete, desktop.ids[0]);
-    try testing.expectEqualStrings(&name, &desktop.accounts[0]);
+    try testing.expectEqual(2, desktop.len);
+    try testing.expectEqual(key_delete, desktop.ids[1]);
+    try testing.expectEqualStrings(&name, &desktop.accounts[1]);
+    try testing.expect(desktop.is_by_account[1]);
 }
 
 /// A desktop that keeps the id and the account of each request the source
@@ -802,6 +809,8 @@ test "an account opens at the next launch from its store, and a sign-out deletes
 const Desktop = struct {
     ids: [4]zui.Tape.Id = undefined,
     accounts: [4]Accounts.Name = undefined,
+    /// Whether the account is all that the request names.
+    is_by_account: [4]bool = undefined,
     len: usize = 0,
 
     pub fn ask(desktop: *Desktop, id: zui.Tape.Id, request: zui.desktop.Request) Allocator.Error!void {
@@ -811,7 +820,8 @@ const Desktop = struct {
             else => unreachable,
         };
         desktop.ids[desktop.len] = id;
-        @memcpy(&desktop.accounts[desktop.len], attributes[1].value);
+        @memcpy(&desktop.accounts[desktop.len], attributes[attributes.len - 1].value);
+        desktop.is_by_account[desktop.len] = attributes.len == 1;
         desktop.len += 1;
     }
 };

@@ -280,7 +280,7 @@ fn openClient(gpa: Allocator, io: Io, store_path: [:0]const u8, pickle_key: ?[]c
     return matrix.Client.init(gpa, io, .{
         .store_path = store_path,
         .pickle_key = pickle_key,
-        .device_display_name = "akroma",
+        .device_display_name = "Akroma",
     });
 }
 

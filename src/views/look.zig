@@ -99,7 +99,7 @@ pub fn tool(ui: *Ui, id: zui.Tape.Id, icon: ?zui.icon.Icon, name: []const u8, sh
     const node = ui.open(.{ .id = id, .clickable = true, .focusable = true, .key_context = button_context, .classes = box_classes });
     defer ui.close(node);
     if (icon) |drawn| ui.icon(drawn, .{ .size = 16 });
-    if (shows == .icon_and_name) ui.write(name, .{});
+    if (shows == .icon_and_name) text(ui, name, comptime &.{.named("tool-name")}, .{});
     ui.describe(node, .{ .role = .button, .name = name });
     if (shows == .icon) ui.tooltip(node, name, .{});
     return node;

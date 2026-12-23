@@ -31,6 +31,12 @@ pub const sticker: Cache.Want = .{ .thumbnail = .{ .width = 384, .height = 384, 
 /// shows there. It stands still, since many show at once.
 pub const sticker_offer: Cache.Want = .{ .thumbnail = .{ .width = 136, .height = 136 } };
 
+/// A box `width` by `height`, or as wide as its parent where that is
+/// narrower, with the same proportions.
+pub fn boxWithin(width: f32, height: f32) zui.style.Box {
+    return .{ .width = .{ .fixed = width }, .max_width = .{ .percent = 1 }, .aspect_ratio = width / height };
+}
+
 /// What `image` declared.
 pub const Drawn = enum {
     /// The picture, in its box.

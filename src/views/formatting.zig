@@ -53,6 +53,10 @@ fn isOnlyEmoji(formatted: Formatted) bool {
 /// The room between two blocks.
 const block_gap = 6;
 
+/// The narrowest a cell of a table gets. A table whose cells need more than
+/// its message has scrolls.
+const min_cell_width = 96;
+
 /// The largest a picture in a line shows, the size of its thumbnail at two
 /// pixels to a point. `.inline-picture` of the sheet has the same bounds,
 /// for a picture whose size the sender does not say.
@@ -153,6 +157,7 @@ const Writer = struct {
                     const cell_box = ui.open(.{
                         .id = .index(cell),
                         .width = .{ .grow = 1 },
+                        .min_width = .{ .fixed = min_cell_width },
                         .gap = block_gap,
                         .classes = if (is_header) comptime &.{.named("bold")} else &.{},
                     });
@@ -285,7 +290,7 @@ const Writer = struct {
         const want = if (shown.is_emoticon) pictures.emoticon else pictures.timeline;
         switch (try pictures.image(ui, w.cache, picture, want, box, .{})) {
             .shown => {},
-            .loading => if (shown.is_emoticon or (box.width == .fixed and box.height == .fixed)) {
+            .loading => if (shown.is_emoticon or box.aspect_ratio != 0) {
                 var well = box;
                 well.classes = if (shown.is_emoticon)
                     comptime &.{ .named("emoticon"), .named("coming") }
@@ -309,7 +314,7 @@ const Writer = struct {
         if (shown.width) |width| if (shown.height) |height| {
             const size = media.fitWithin(width, height, inline_bounds);
             box.width = .{ .fixed = @max(size[0], 1) };
-            box.height = .{ .fixed = @max(size[1], 1) };
+            box.aspect_ratio = @max(size[0], 1) / @max(size[1], 1);
             return box;
         };
         if (shown.width) |width| box.width = .{ .fixed = @min(@as(f32, @floatFromInt(width)), inline_bounds[0]) };

@@ -1,7 +1,8 @@
 //! One row of the timeline: the day it begins, when it does, and the
 //! message with its sender, the message it replies to, its content, its
-//! reactions and its readers. Its menu reacts, replies, edits, copies and
-//! deletes; a right click, its tool or `keys.actions.message_menu` opens it.
+//! reactions and its readers. What can be done to it shows as a bar of tools
+//! on its corner while the pointer is on it, and as a menu that a right click
+//! or `keys.actions.message_menu` opens.
 
 const Message = @This();
 
@@ -24,7 +25,10 @@ const Sound = @import("Sound.zig");
 const Video = @import("Video.zig");
 const pictures = @import("pictures.zig");
 
-is_menu_open: bool = false,
+opened: Opened = .none,
+
+/// What the message has open: its menu, or the reactions its bar offers.
+const Opened = enum { none, menu, reactions };
 
 pub const Props = struct {
     model: *Model,
@@ -81,7 +85,58 @@ pub const KeyOffers = struct {
     }
 };
 
-/// The reactions the menu offers.
+/// What can be done to a message, in the order its bar shows it.
+pub const Action = enum {
+    copy,
+    reply,
+    react,
+    edit,
+    delete,
+
+    /// The id of the action's tool in the bar.
+    pub fn id(action: Action) zui.Tape.Id {
+        return switch (action) {
+            inline else => |known| .named(@tagName(known)),
+        };
+    }
+
+    fn name(action: Action) []const u8 {
+        return switch (action) {
+            .copy => "Copy the text",
+            .reply => "Reply",
+            .react => "React",
+            .edit => "Edit",
+            .delete => "Delete…",
+        };
+    }
+
+    fn icon(action: Action) zui.icon.Icon {
+        return switch (action) {
+            .copy => icons.copy,
+            .reply => icons.reply,
+            .react => icons.smile,
+            .edit => icons.pencil,
+            .delete => icons.trash_2,
+        };
+    }
+};
+
+/// The actions that `item` of `r` takes from the account `user_id`: those
+/// that its content has and that the room's power levels allow.
+fn actionsOf(r: *const Room, item: *const Room.Item, user_id: []const u8) std.EnumSet(Action) {
+    const is_own = std.mem.eql(u8, item.sender, user_id);
+    const is_sent = item.send_state == .remote;
+    const has_body = item.body() != null;
+    return .init(.{
+        .copy = has_body,
+        .reply = is_sent and r.allowed.send and item.isMessage(),
+        .react = is_sent and r.allowed.react and item.content != .redacted,
+        .edit = is_sent and r.allowed.send and is_own and has_body and item.isText(),
+        .delete = is_sent and (if (is_own) r.allowed.redact_own else r.allowed.redact_other) and item.isMessage(),
+    });
+}
+
+/// The reactions the menu and the bar offer.
 pub const quick_reactions = [_][]const u8{ "👍", "❤️", "😂", "🎉", "😮", "🙏" };
 
 /// The width of the column of avatars.
@@ -91,9 +146,9 @@ pub const gutter = 44;
 /// and three avatars of its readers.
 const receipts_width = 64;
 
-/// The width of the lane of the message's tool, as wide as Meniscus draws a
-/// tool that shows only its icon (`.tool.icon`).
-const tool_width = 30;
+/// How far the bar stands above the top of its message. It ends before the
+/// readers, so that it covers those of neither message.
+const bar_rise = 18;
 
 pub fn render(message: *Message, ui: *Ui, props: Props) !void {
     const r = props.room;
@@ -115,9 +170,8 @@ pub fn render(message: *Message, ui: *Ui, props: Props) !void {
 
     if (item.content == .membership) return membershipLine(ui, r, item);
 
-    const is_own = std.mem.eql(u8, item.sender, props.user_id);
     const classes: []const Class = switch (props.mark) {
-        .none => comptime &.{.named("message")},
+        .none => if (message.opened == .none) comptime &.{.named("message")} else comptime &.{ .named("message"), .named("open") },
         .replying => comptime &.{ .named("message"), .named("replying") },
         .editing => comptime &.{ .named("message"), .named("editing") },
     };
@@ -135,9 +189,9 @@ pub fn render(message: *Message, ui: *Ui, props: Props) !void {
     });
     defer ui.close(box);
     if (ui.clicked(box)) |click| if (click.button == .right) {
-        message.is_menu_open = true;
+        message.opened = .menu;
     };
-    if (ui.takeAction(box) == keys.actions.message_menu) message.is_menu_open = true;
+    if (ui.takeAction(box) == keys.actions.message_menu) message.opened = .menu;
 
     {
         const side = ui.open(.{ .width = .{ .fixed = gutter }, .align_cross = .center });
@@ -154,7 +208,8 @@ pub fn render(message: *Message, ui: *Ui, props: Props) !void {
         }
     }
 
-    const column = ui.open(.{ .width = .fill, .gap = 4 });
+    // What the message holds never pushes its readers out of the pane.
+    const column = ui.open(.{ .width = .fill, .min_width = .zero, .gap = 4 });
     if (!layout.is_continuation) {
         const head = ui.open(.{ .direction = .row, .gap = 8, .align_cross = .end, .width = .fill });
         look.text(ui, r.displayName(item.sender), look.senderClasses(item.sender), .{ .overflow = .ellipsis, .max_lines = 1 });
@@ -193,25 +248,6 @@ pub fn render(message: *Message, ui: *Ui, props: Props) !void {
     ui.close(column);
 
     {
-        // The message's tool, which shows only under the pointer or the
-        // focus, floats in a lane of its own between the message and its
-        // readers, so that it never covers what the message holds and a
-        // message of one line is no taller for it.
-        const lane = ui.open(.{ .width = .{ .fixed = tool_width }, .height = .fill, .position = .relative });
-        defer ui.close(lane);
-        const middle = ui.open(.{
-            .position = .absolute,
-            .inset = &.{ .top = .{ .fixed = 0 }, .bottom = .{ .fixed = 0 }, .left = .{ .fixed = 0 }, .right = .{ .fixed = 0 } },
-            .align_main = .center,
-            .align_cross = .center,
-        });
-        defer ui.close(middle);
-        const more_classes: []const Class = if (message.is_menu_open) comptime &.{ .named("tool"), .named("icon"), .named("more"), .named("open") } else comptime &.{ .named("tool"), .named("icon"), .named("more") };
-        const more = look.tool(ui, .named("more"), icons.ellipsis_vertical, "Message menu", .icon, more_classes);
-        if (ui.wasClicked(more)) message.is_menu_open = !message.is_menu_open;
-        if (message.is_menu_open) try message.menu(ui, props, item, more, is_own);
-    }
-    {
         // Who has read up to here, in a row along the foot of a gutter
         // that every message keeps, as Element shows them, so that they
         // never make a message taller.
@@ -219,6 +255,8 @@ pub fn render(message: *Message, ui: *Ui, props: Props) !void {
         defer ui.close(end);
         try readers(ui, props, item);
     }
+    // Declared last, so that it draws over the message.
+    try message.bar(ui, props, item);
 
     if (ui.answerChosen(.named("delete"))) |answer| switch (answer) {
         .chosen => |index| if (index == 1) {
@@ -228,10 +266,116 @@ pub fn render(message: *Message, ui: *Ui, props: Props) !void {
     };
 }
 
-/// The menu of the message: its reactions, then reply, edit, copy and
-/// delete, those that apply.
-fn menu(message: *Message, ui: *Ui, props: Props, item: *const Room.Item, anchor: Ui.Node, is_own: bool) !void {
-    const r = props.room;
+/// The bar of tools on the corner of the message, one for each action it
+/// takes, with what a tool or `keys.actions.message_menu` opened. The sheet
+/// shows it while the pointer is on the message, which runs no body.
+fn bar(message: *Message, ui: *Ui, props: Props, item: *const Room.Item) !void {
+    const actions = actionsOf(props.room, item, props.user_id);
+    if (actions.count() == 0) {
+        message.opened = .none;
+        return;
+    }
+    const node = ui.open(.{
+        .id = .named("message-bar"),
+        .direction = .row,
+        .position = .absolute,
+        .inset = &.{ .top = .{ .fixed = -bar_rise }, .right = .{ .fixed = receipts_width + 6 } },
+        .classes = comptime &.{.named("message-bar")},
+    });
+    ui.describe(node, .{ .role = .toolbar, .name = "Message actions" });
+    var pressed: ?Action = null;
+    var react: Ui.Node = undefined;
+    var shown = actions.iterator();
+    while (shown.next()) |action| {
+        // It takes no focus, since it hides when the pointer leaves the
+        // message, and the menu has the same actions for the keyboard.
+        const tool = ui.open(.{ .id = action.id(), .clickable = true, .classes = if (action == .delete)
+            comptime &.{ .named("tool"), .named("icon"), .named("destructive") }
+        else if (action == .react and message.opened == .reactions)
+            comptime &.{ .named("tool"), .named("icon"), .named("on") }
+        else
+            comptime &.{ .named("tool"), .named("icon") } });
+        ui.icon(action.icon(), .{ .size = 16 });
+        ui.describe(tool, .{ .role = .button, .name = action.name() });
+        ui.tooltip(tool, action.name(), .{});
+        ui.close(tool);
+        if (ui.wasClicked(tool)) pressed = action;
+        if (action == .react) react = tool;
+    }
+    ui.close(node);
+    // Beside the bar and not in it, so that they show without it.
+    switch (message.opened) {
+        .none => {},
+        .menu => try message.menu(ui, props, item, actions, node),
+        .reactions => if (actions.contains(.react)) try message.reactionPicker(ui, props, react) else {
+            message.opened = .none;
+        },
+    }
+    if (pressed) |action| try message.perform(ui, props, item, action);
+}
+
+/// Does `action` to the message, as its tool in the bar and its item in the
+/// menu do.
+fn perform(message: *Message, ui: *Ui, props: Props, item: *const Room.Item, action: Action) !void {
+    message.opened = .none;
+    switch (action) {
+        .copy => ui.copy(.clipboard, item.body().?),
+        .reply => props.state.replyTo(item.event_id),
+        .react => message.opened = .reactions,
+        .edit => try props.state.startEdit(item.event_id, switch (item.content) {
+            .text, .emote, .notice => |text| text,
+            else => unreachable,
+        }),
+        .delete => ui.chooseAnswer(.named("delete"), .{
+            .level = .destructive,
+            .message = "Delete this message?",
+            .detail = "Everyone in the room sees that a message was deleted.",
+            .choices = &.{ .{ .label = "Keep" }, .{ .label = "Delete", .is_destructive = true } },
+            .default_choice = 0,
+        }),
+    }
+}
+
+/// The reactions to pick from, beside the bar's tool `anchor`.
+fn reactionPicker(message: *Message, ui: *Ui, props: Props, anchor: Ui.Node) !void {
+    const node = ui.open(.{
+        .id = .named("reaction-picker"),
+        .position = .{ .anchored = .{ .to = anchor, .side = .bottom, .alignment = .end, .gap = 6 } },
+        .dismiss = .outside_press,
+        .key_context = .named("menu"),
+        .autofocus = true,
+        .padding = .all(4),
+        .classes = comptime &.{ .named("frost"), .named("message-menu") },
+    });
+    defer ui.close(node);
+    ui.describe(node, .{ .role = .menu, .name = "Reactions" });
+    const is_picked = try pickReaction(ui, props);
+    if (is_picked or ui.wasDismissed(node) or ui.takeAction(node) == zui.input.actions.dismiss) message.opened = .none;
+}
+
+/// A row of the quick reactions, lit where the account gave one. Returns
+/// whether one was picked, which gives it or takes it back.
+fn pickReaction(ui: *Ui, props: Props) !bool {
+    var is_picked = false;
+    const row = ui.open(.{ .id = .named("quick-reactions"), .direction = .row, .width = .fill, .gap = 2, .align_main = .space_between });
+    defer ui.close(row);
+    for (quick_reactions, 0..) |key, i| {
+        const is_on = props.room.hasReaction(props.index, key, props.user_id);
+        const chip = ui.open(.{ .id = .index(i), .clickable = true, .focusable = true, .classes = if (is_on) comptime &.{ .named("tool"), .named("icon"), .named("on"), .named("reaction-pick") } else comptime &.{ .named("tool"), .named("icon"), .named("reaction-pick") } });
+        ui.write(key, .{ .size = 18 });
+        ui.describe(chip, .{ .role = .menu_item, .name = key });
+        ui.close(chip);
+        if (ui.wasClicked(chip)) {
+            try props.model.toggleReaction(props.room, props.index, key);
+            is_picked = true;
+        }
+    }
+    return is_picked;
+}
+
+/// The menu of the message, below its bar `anchor`: the reactions, then
+/// those of `actions` that it names.
+fn menu(message: *Message, ui: *Ui, props: Props, item: *const Room.Item, actions: std.EnumSet(Action), anchor: Ui.Node) !void {
     const node = ui.open(.{
         .id = .named("menu"),
         .position = .{ .anchored = .{ .to = anchor, .side = .bottom, .alignment = .end, .gap = 4 } },
@@ -245,58 +389,16 @@ fn menu(message: *Message, ui: *Ui, props: Props, item: *const Room.Item, anchor
     defer ui.close(node);
     ui.describe(node, .{ .role = .menu, .name = "Message" });
     var is_done = ui.wasDismissed(node) or ui.takeAction(node) == zui.input.actions.dismiss;
-    const is_sent = item.send_state == .remote;
-    const body = item.body();
-
-    if (is_sent and item.content != .redacted and r.allowed.react) {
-        const row = ui.open(.{ .direction = .row, .width = .fill, .gap = 2, .padding = .symmetric(2, 4), .align_main = .space_between });
+    if (actions.contains(.react)) {
+        const row = ui.open(.{ .width = .fill, .padding = .symmetric(2, 4) });
         defer ui.close(row);
-        for (quick_reactions, 0..) |key, i| {
-            const is_on = r.hasReaction(props.index, key, props.user_id);
-            const chip = ui.open(.{ .id = .index(i), .clickable = true, .focusable = true, .classes = if (is_on) comptime &.{ .named("tool"), .named("icon"), .named("on"), .named("reaction-pick") } else comptime &.{ .named("tool"), .named("icon"), .named("reaction-pick") } });
-            ui.write(key, .{ .size = 18 });
-            ui.describe(chip, .{ .role = .menu_item, .name = key });
-            ui.close(chip);
-            if (ui.wasClicked(chip)) {
-                try props.model.toggleReaction(r, props.index, key);
-                is_done = true;
-            }
-        }
+        if (try pickReaction(ui, props)) is_done = true;
     }
-    // A reply and an edit are messages, which the room's power levels may
-    // keep the account from sending.
-    const is_sending_allowed = is_sent and r.allowed.send;
-    if (is_sending_allowed and item.isMessage() and RoomList.menuItem(ui, .named("reply"), icons.reply, "Reply", false)) {
-        props.state.replyTo(item.event_id);
-        is_done = true;
-    }
-    if (is_sending_allowed and is_own and body != null and item.isText() and RoomList.menuItem(ui, .named("edit"), icons.pencil, "Edit", false)) {
-        try props.state.startEdit(item.event_id, switch (item.content) {
-            .text, .emote, .notice => |text| text,
-            else => unreachable,
-        });
-        is_done = true;
-    }
-    if (body) |text| if (RoomList.menuItem(ui, .named("copy"), icons.copy, "Copy the text", false)) {
-        ui.copy(.clipboard, text);
-        is_done = true;
+    if (is_done) message.opened = .none;
+    inline for (.{ Action.reply, Action.edit, Action.copy, Action.delete }) |action| if (actions.contains(action)) {
+        if (action == .delete) ui.close(ui.open(.{ .width = .fill, .classes = comptime &.{.named("menu-separator")} }));
+        if (RoomList.menuItem(ui, .named(@tagName(action)), action.icon(), action.name(), action == .delete)) try message.perform(ui, props, item, action);
     };
-    // The room's power levels say whose messages the account may delete.
-    const is_deletable = if (is_own) r.allowed.redact_own else r.allowed.redact_other;
-    if (is_sent and is_deletable and item.isMessage()) {
-        ui.close(ui.open(.{ .width = .fill, .classes = comptime &.{.named("menu-separator")} }));
-        if (RoomList.menuItem(ui, .named("delete"), icons.trash_2, "Delete…", true)) {
-            ui.chooseAnswer(.named("delete"), .{
-                .level = .destructive,
-                .message = "Delete this message?",
-                .detail = "Everyone in the room sees that a message was deleted.",
-                .choices = &.{ .{ .label = "Keep" }, .{ .label = "Delete", .is_destructive = true } },
-                .default_choice = 0,
-            });
-            is_done = true;
-        }
-    }
-    if (is_done) message.is_menu_open = false;
 }
 
 /// The widest a picture shows in the timeline. A video has its own bounds
@@ -326,11 +428,11 @@ fn content(ui: *Ui, props: Props, item: *const Room.Item) !void {
         },
         .sticker => |sticker| try stickerPicture(ui, cache, sticker),
         .file => |attachment| {
-            _ = ui.mount(FileCard, .{ .attachment = attachment, .media = cache }, .{ .id = .named("file") });
+            _ = ui.mount(FileCard, .{ .attachment = attachment, .media = cache }, .{ .id = .named("file"), .width = .fill });
             if (attachment.caption) |caption| writeBody(ui, caption, null, false);
         },
         .audio => |attachment| {
-            _ = ui.mount(Sound, .{ .attachment = attachment, .media = cache }, .{ .id = .named("sound") });
+            _ = ui.mount(Sound, .{ .attachment = attachment, .media = cache }, .{ .id = .named("sound"), .width = .fill });
             if (attachment.caption) |caption| writeBody(ui, caption, null, false);
         },
         .video => |attachment| {
@@ -341,7 +443,7 @@ fn content(ui: *Ui, props: Props, item: *const Room.Item) !void {
                 .room = props.room.key,
                 .event_id = item.event_id,
                 .is_watched = props.is_watched,
-            }, .{ .id = .named("video") });
+            }, .{ .id = .named("video"), .width = .fill });
             if (attachment.caption) |caption| writeBody(ui, caption, null, false);
         },
         .redacted => look.text(ui, "This message was deleted.", comptime &.{ .named("type-tertiary"), .named("deleted") }, .{}),
@@ -409,19 +511,18 @@ fn picture(ui: *Ui, props: Props, item: *const Room.Item, image: Room.Content.Im
         media.fitWidth(shown.width, shown.height, media_width)
     else
         .{ media_width, 240 };
-    const frame = ui.open(.{
-        .id = .named("picture"),
-        .width = .{ .fixed = width },
-        .height = .{ .fixed = height },
-        .align_main = .center,
-        .align_cross = .center,
-        .clickable = true,
-        .focusable = true,
-        .key_context = look.button_context,
-        .cursor = .pointer,
-        .classes = comptime &.{.named("picture")},
-    });
-    const box: zui.style.Box = .{ .width = .{ .fixed = width }, .height = .{ .fixed = height }, .radius = .all(12) };
+    var box = pictures.boxWithin(width, height);
+    box.radius = .all(12);
+    var frame_box = box;
+    frame_box.id = .named("picture");
+    frame_box.align_main = .center;
+    frame_box.align_cross = .center;
+    frame_box.clickable = true;
+    frame_box.focusable = true;
+    frame_box.key_context = look.button_context;
+    frame_box.cursor = .pointer;
+    frame_box.classes = comptime &.{.named("picture")};
+    const frame = ui.open(frame_box);
     switch (try pictures.image(ui, props.model.media, shown, pictures.timeline, box, .{ .fit = .cover })) {
         .shown => {},
         .loading => look.text(ui, "Loading the picture…", placeholder_classes, .{}),
@@ -439,7 +540,7 @@ fn stickerPicture(ui: *Ui, cache: ?*media.Cache, sticker: Room.Content.Sticker) 
     const shown = sticker.picture;
     const most: [2]f32 = @splat(sticker_size);
     const size = if (shown.width != 0 and shown.height != 0) media.fitWithin(shown.width, shown.height, most) else most;
-    const box: zui.style.Box = .{ .width = .{ .fixed = @max(size[0], 1) }, .height = .{ .fixed = @max(size[1], 1) } };
+    const box = pictures.boxWithin(@max(size[0], 1), @max(size[1], 1));
     var frame_box = box;
     frame_box.id = .named("sticker");
     frame_box.align_main = .center;

@@ -23,11 +23,11 @@ pub const Props = struct {
 
 pub fn render(card: *FileCard, ui: *Ui, props: Props) !void {
     const attachment = props.attachment;
-    const box = ui.open(.{ .id = .named("file"), .direction = .row, .align_cross = .center, .gap = 10, .padding = .symmetric(12, 8), .classes = comptime &.{.named("file-card")} });
+    const box = ui.open(.{ .id = .named("file-card"), .direction = .row, .align_cross = .center, .gap = 10, .max_width = .{ .percent = 1 }, .padding = .symmetric(12, 8), .classes = comptime &.{.named("file-card")} });
     defer ui.close(box);
     ui.icon(icons.file, .{ .size = 22 });
     {
-        const words = ui.open(.{ .gap = 1, .width = .{ .fit = .{ .max = 280 } } });
+        const words = ui.open(.{ .gap = 1, .width = .{ .fit = .{ .max = 280 } }, .min_width = .zero, .flex = .{ .shrink = 1 } });
         defer ui.close(words);
         look.text(ui, attachment.name, look.classes.strong, .{ .wrap = .none, .overflow = .ellipsis_middle });
         try card.describeState(ui, props);

@@ -6,7 +6,7 @@
 const Video = @This();
 
 const std = @import("std");
-const assert = std.lang.assert;
+const assert = std.safety.assert;
 const zui = @import("zui");
 const icons = @import("icons");
 const Ui = zui.Ui;
@@ -94,13 +94,11 @@ fn shownSize(video: *Video, attachment: media.Attachment) [2]f32 {
 /// theater.
 fn shown(video: *Video, ui: *Ui, props: Props, player: *Player) !void {
     const size = video.shownSize(props.attachment);
-    const frame = ui.open(.{
-        .id = .named("frame"),
-        .width = .{ .fixed = size[0] },
-        .height = .{ .fixed = size[1] },
-        .position = .relative,
-        .classes = comptime &.{.named("video")},
-    });
+    var box = pictures.boxWithin(size[0], size[1]);
+    box.id = .named("frame");
+    box.position = .relative;
+    box.classes = comptime &.{.named("video")};
+    const frame = ui.open(box);
     defer ui.close(frame);
     ui.videoPlayer(player, .{ .width = .fill, .height = .fill }, .{ .parts = &playing.parts });
     if (ui.actionData(zui.video.controls.Fullscreen)) |pressed| if (pressed.player == player) {
@@ -113,15 +111,13 @@ fn shown(video: *Video, ui: *Ui, props: Props, player: *Player) !void {
 /// The box of a video that the theater shows, which says so.
 fn away(video: *Video, ui: *Ui, props: Props) void {
     const size = video.shownSize(props.attachment);
-    const box = ui.open(.{
-        .id = .named("away"),
-        .width = .{ .fixed = size[0] },
-        .height = .{ .fixed = size[1] },
-        .align_main = .center,
-        .align_cross = .center,
-        .classes = comptime &.{ .named("video"), .named("away") },
-    });
-    defer ui.close(box);
+    var box = pictures.boxWithin(size[0], size[1]);
+    box.id = .named("away");
+    box.align_main = .center;
+    box.align_cross = .center;
+    box.classes = comptime &.{ .named("video"), .named("away") };
+    const node = ui.open(box);
+    defer ui.close(node);
     look.text(ui, "Playing in fullscreen", look.classes.caption, .{});
 }
 
@@ -131,22 +127,21 @@ fn away(video: *Video, ui: *Ui, props: Props) void {
 fn poster(video: *Video, ui: *Ui, props: Props) !void {
     const attachment = props.attachment;
     const size = video.shownSize(attachment);
-    const box: zui.style.Box = .{ .width = .{ .fixed = size[0] }, .height = .{ .fixed = size[1] }, .radius = .all(12) };
-    const frame = ui.open(.{
-        .id = .named("poster"),
-        .width = box.width,
-        .height = box.height,
-        .position = .relative,
-        .align_main = .center,
-        .align_cross = .center,
-        .clickable = true,
-        .cursor = .pointer,
-        .classes = comptime &.{ .named("picture"), .named("poster") },
-    });
+    var box = pictures.boxWithin(size[0], size[1]);
+    box.radius = .all(12);
+    var frame_box = box;
+    frame_box.id = .named("poster");
+    frame_box.position = .relative;
+    frame_box.align_main = .center;
+    frame_box.align_cross = .center;
+    frame_box.clickable = true;
+    frame_box.cursor = .pointer;
+    frame_box.classes = comptime &.{ .named("picture"), .named("poster") };
+    const frame = ui.open(frame_box);
     defer ui.close(frame);
     if (attachment.thumbnail) |thumbnail| {
         const picture: Room.Picture = .{ .bytes = thumbnail.bytes, .source = thumbnail.source, .width = thumbnail.width orelse 0, .height = thumbnail.height orelse 0 };
-        const behind = ui.open(.{ .position = .absolute, .inset = &.{ .top = .{ .fixed = 0 }, .left = .{ .fixed = 0 } } });
+        const behind = ui.open(.{ .position = .absolute, .inset = &.{ .top = .{ .fixed = 0 }, .bottom = .{ .fixed = 0 }, .left = .{ .fixed = 0 }, .right = .{ .fixed = 0 } } });
         defer ui.close(behind);
         // The dark box stands in while it comes, or when it cannot show.
         _ = try pictures.image(ui, props.media, picture, pictures.timeline, box, .{ .fit = .cover });

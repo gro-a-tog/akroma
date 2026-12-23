@@ -29,6 +29,9 @@ zone: *const Zone = &Zone.utc,
 shown: ?Room.Key = null,
 /// Whether the members of the room shown show beside it.
 is_members_shown: bool = false,
+/// Whether the user looks for a room, for which a narrow window shows the
+/// list over what stands in its place.
+is_finding: bool = false,
 /// Whether the list of keys shows.
 is_keys_shown: bool = false,
 is_security_shown: bool = false,
@@ -195,6 +198,10 @@ pub fn touch(state: *State) void {
 
 /// Shows `r`, and starts its draft empty when it is another room's.
 pub fn show(state: *State, r: *const Room) void {
+    if (state.is_finding) {
+        state.is_finding = false;
+        state.touch();
+    }
     if (state.shown == r.key) return;
     state.shown = r.key;
     state.clearDraft();
@@ -208,6 +215,7 @@ pub fn show(state: *State, r: *const Room) void {
 pub fn showList(state: *State) void {
     state.shown = null;
     state.is_members_shown = false;
+    state.is_finding = false;
     state.touch();
 }
 
@@ -258,6 +266,14 @@ pub fn takeWatching(state: *State, event_id: []const u8) ?Watching {
 
 pub fn toggleMembers(state: *State) void {
     state.is_members_shown = !state.is_members_shown;
+    state.is_finding = false;
+    state.touch();
+}
+
+/// Gives the focus to the field that finds a room.
+pub fn find(state: *State) void {
+    state.focus = .filter;
+    state.is_finding = true;
     state.touch();
 }
 

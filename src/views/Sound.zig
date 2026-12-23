@@ -43,18 +43,18 @@ pub fn render(sound: *Sound, ui: *Ui, props: Props) !void {
         .broken => sound.is_broken = true,
         .player => |player| sound.player = player,
     };
-    const card = ui.open(.{ .id = .named("sound"), .direction = .row, .align_cross = .center, .gap = 10, .padding = .symmetric(12, 8), .classes = comptime &.{.named("file-card")} });
+    const card = ui.open(.{ .id = .named("file-card"), .direction = .row, .align_cross = .center, .gap = 10, .max_width = .{ .percent = 1 }, .padding = .symmetric(12, 8), .classes = comptime &.{.named("file-card")} });
     defer ui.close(card);
     if (sound.player) |player| {
         if (player.hasPicture()) {
             ui.video(player, .{ .width = .{ .fixed = 44 }, .height = .{ .fixed = 44 }, .radius = .all(8) }, .{ .fit = .cover });
         } else ui.video(player, .{}, .{});
     } else sound.playButton(ui);
-    const words = ui.open(.{ .gap = 4, .width = .{ .fixed = width } });
+    const words = ui.open(.{ .gap = 4, .width = .{ .fixed = width }, .min_width = .zero, .flex = .{ .shrink = 1 } });
     defer ui.close(words);
     look.text(ui, attachment.name, look.classes.strong, .{ .wrap = .none, .overflow = .ellipsis_middle });
     if (sound.player) |player| {
-        ui.videoControls(player, .{ .width = .{ .fixed = width } }, .{ .parts = &playing.parts });
+        ui.videoControls(player, .{ .width = .fill }, .{ .parts = &playing.parts });
     } else try sound.describeState(ui, props);
 }
 

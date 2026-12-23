@@ -126,14 +126,14 @@ fn header(view: *RoomView, ui: *Ui, props: Props) !void {
 
     try look.avatar(ui, props.model.media, .named("avatar"), r.name, r.id, r.avatar, 38);
     {
-        const names = ui.open(.{ .width = .fill, .gap = 1 });
+        const names = ui.open(.{ .width = .fill, .min_width = .zero, .gap = 1 });
         defer ui.close(names);
         const title = ui.open(.{ .direction = .row, .align_cross = .center, .gap = 8, .width = .fill });
         look.text(ui, r.name, look.classes.title, .{ .overflow = .ellipsis, .max_lines = 1 });
         if (r.encryption != null) {
             const mark = ui.open(.{ .id = .named("encrypted"), .cursor = .help, .direction = .row, .align_cross = .center, .gap = 3, .classes = comptime &.{ .named("chip"), .named("encrypted") } });
             ui.icon(icons.lock, .{ .size = 12 });
-            ui.write("Encrypted", .{});
+            look.text(ui, "Encrypted", comptime &.{.named("mark-name")}, .{});
             ui.describe(mark, .{ .role = .status, .name = "Encrypted room" });
             ui.tooltip(mark, "Messages here are end-to-end encrypted", .{});
             ui.close(mark);

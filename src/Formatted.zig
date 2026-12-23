@@ -6,7 +6,7 @@
 const Formatted = @This();
 
 const std = @import("std");
-const assert = std.lang.assert;
+const assert = std.safety.assert;
 const Allocator = std.mem.Allocator;
 const Writer = std.Io.Writer;
 

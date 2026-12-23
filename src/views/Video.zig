@@ -6,7 +6,7 @@
 const Video = @This();
 
 const std = @import("std");
-const assert = std.lang.assert;
+const assert = std.safety.assert;
 const zui = @import("zui");
 const icons = @import("icons");
 const Ui = zui.Ui;

@@ -500,7 +500,7 @@ const Reader = struct {
         if (r.pre_node) |at| {
             r.pre_node = null;
             // The `pre` is innermost: nothing opens inside one.
-            std.lang.assert(r.b.stack[r.b.depth - 1] == at);
+            std.safety.assert(r.b.stack[r.b.depth - 1] == at);
             r.b.close();
         }
         r.is_space_before = true;

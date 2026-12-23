@@ -1187,6 +1187,37 @@ test "a video goes over the whole window in fullscreen and back to its message, 
     try std.testing.expectEqual(null, proof.state.watching);
 }
 
+test "a portrait video fills its box in the timeline, with every corner round" {
+    var proof: Proof = undefined;
+    try proof.init(std.testing.allocator);
+    defer proof.deinit();
+    try proof.source.signInNow(&proof.model, proof.now_ms);
+    const r = proof.model.roomById("!ines:example.org").?;
+    _ = try r.append(proof.model.arena(), .{
+        .serial = 0,
+        .event_id = "$film",
+        .sender = "@ines:example.org",
+        .ts = proof.now_ms,
+        .content = .{ .video = .{ .source = .{ .url = "mxc://example.org/film" }, .name = "film.mp4", .width = 1080, .height = 1920 } },
+    });
+    proof.state.show(r);
+    // The theater closed, so the message's view takes the player.
+    const player = try zui.video.Player.createMade(std.testing.allocator, std.testing.io, .{ .width = 1080, .height = 1920, .count = 4 });
+    proof.state.watch(.{ .room = r.key, .event_id = "$film", .player = player, .held = null });
+    proof.state.closeTheater();
+    try proof.open();
+    const w = proof.driver;
+
+    const frame = (try w.find(.{ .id = .named("frame") })).rect;
+    const records = try w.records(std.testing.allocator);
+    defer std.testing.allocator.free(records);
+    const drawn = for (records) |record| {
+        if (record.videoIndex() != null) break record;
+    } else return error.TestExpectedVideo;
+    try std.testing.expectEqual(frame, drawn.rect);
+    try std.testing.expectEqual(@as([4]u16, @splat(zui.scene.Record.fixed(12))), drawn.a);
+}
+
 test "a click opens the room's menu, whose last item asks before leaving" {
     var proof: Proof = undefined;
     try proof.init(std.testing.allocator);

@@ -40,7 +40,12 @@ let
       ''
         cp $src/* .
         export ZIG_GLOBAL_CACHE_DIR=$TMPDIR/zig-cache
-        zig build --fetch
+        # GitHub at times closes a connection that zig still uses, which stops
+        # zig. The next try keeps the packages that it already has.
+        tries=1
+        until zig build --fetch; do
+          (( tries++ < 5 )) || exit 1
+        done
         # What zig's hash of a package does not cover, so that every download
         # of the same packages has the same hash for Nix. pin.py does the same.
         chmod -R a-x,a+X zig-pkg

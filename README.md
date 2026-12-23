@@ -73,13 +73,17 @@ a public homeserver.
 ## Requirements
 
 - Linux with a Wayland compositor, and a GPU with a Vulkan 1.3 driver.
-- Zig master. `build.zig.zon` names the oldest compiler that builds it,
-  `0.18.0-dev.1829+2d368e17e`.
+- Akroma follows Zig master. This version is tested with 0.18.0-dev.1936
+  ([x86_64 Linux](https://ziglang.org/builds/zig-x86_64-linux-0.18.0-dev.1936+475c4cee8.tar.xz)),
+  the newest build on ziglang.org on 2026-12-22. Builds from
+  0.18.0-dev.1977 on renamed `std.lang.assert`, so this version does
+  not build with them yet.
 - pkg-config, and these system packages with their headers, by their
   pkg-config names: `wayland-client`, `wayland-cursor`, `wayland-scanner`,
   `wayland-protocols`, `xkbcommon`, `vulkan`, `fontconfig`, `freetype2`,
   `harfbuzz` and `libpipewire-0.3`. zui's build links the libraries and
   reads the Wayland protocol files, finding each through pkg-config.
+  PipeWire must be 1.4 or newer. Ubuntu 24.04 has 1.0.5, which is too old.
 - git, for `zig build lint`.
 
 At run time the app uses the XDG desktop portal for the file chooser,

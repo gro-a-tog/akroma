@@ -5,10 +5,19 @@
     .minimum_zig_version = "0.18.0-dev.1936+475c4cee8",
     .dependencies = .{
         // zui and the Meniscus sheets, taken as any program takes them.
-        .zui = .{ .path = "../zui" },
-        .meniscus = .{ .path = "../meniscus" },
+        .zui = .{
+            .url = "git+https://github.com/gro-a-tog/zui#a70b14a7b70c02467f28f4540813bb3c991bf162",
+            .hash = "zui-0.0.0-KHwaPD4x1gAC6SoeOP7I6k4sC3J4MYQb1xxLyIOdWQmu",
+        },
+        .meniscus = .{
+            .url = "git+https://github.com/gro-a-tog/meniscus#4d91416068ffda4bd16a223ba72e3ca2cdd7fb4a",
+            .hash = "meniscus-0.0.0-xbK-h4uKAABdOxGJdSzdmwTZqKqi5wz8IcFpxZtVidFE",
+        },
         // matrix-sdk, which brings olm.
-        .matrix_sdk = .{ .path = "../matrix-sdk" },
+        .matrix_sdk = .{
+            .url = "git+https://github.com/gro-a-tog/matrix-sdk#3c47dd1196786b4dea6e4a7eefb1952b939dea8e",
+            .hash = "matrix_sdk-0.0.0-B_-fslQSGAB3S0qSBeRE-SN5Y4hXodYQZa80nQNOn32j",
+        },
     },
     .paths = .{
         "build.zig",

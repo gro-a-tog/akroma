@@ -6,10 +6,11 @@ language, whose sheets live in meniscus
 (https://github.com/gro-a-tog/meniscus). It talks to Matrix through
 matrix-sdk (https://github.com/gro-a-tog/matrix-sdk), whose end-to-end
 encryption comes from olm (https://github.com/gro-a-tog/olm). The build
-takes zui, meniscus and matrix-sdk from sibling checkouts, and matrix-sdk
-takes olm the same way, as the README shows. It is the real program that
-finds what zui's examples miss. This file holds the rules the code cannot
-tell you.
+pins each by commit, and `zig build --fork=../zui` takes a checkout in place
+of the pinned zui, as the README shows. After a change to a pin, run
+`python3 nix/pin.py packages`, since the flake pins the same packages. Akroma
+is the real program that finds what zui's examples miss. This file holds the
+rules the code cannot tell you.
 
 ## Linux first
 
@@ -19,7 +20,7 @@ made on 2026-12-16.
 
 ## zui is a library this app uses
 
-The app takes zui by the path `../zui`, as any program would take it, and
+The app takes zui as a pinned package, as any program would take it, and
 uses only what zui offers to programs. It edits nothing in zui, matrix-sdk
 or olm. Where zui lacks something the app needs, or does it wrongly, the app
 does not work around it in silence: the gap goes to zui, with the file and

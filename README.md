@@ -94,23 +94,15 @@ without one, it keeps that key in a file beside the account's store.
 
 ## Build and run
 
-Akroma's `build.zig.zon` takes zui, meniscus and matrix-sdk by
-relative paths such as `../zui`, and matrix-sdk takes olm the same way.
-Zig cannot fetch such a package by URL, so clone all five repositories
-side by side:
-
 ```sh
-mkdir matrix && cd matrix
 git clone https://github.com/gro-a-tog/akroma
-git clone https://github.com/gro-a-tog/zui
-git clone https://github.com/gro-a-tog/meniscus
-git clone https://github.com/gro-a-tog/matrix-sdk
-git clone https://github.com/gro-a-tog/olm
 cd akroma
 ```
 
-The first build fetches the remaining dependencies by URL and compiles
-FFmpeg, SQLite and glslang from source.
+The first build fetches the libraries, each pinned by commit, and compiles
+them from source, FFmpeg and SQLite among them. If it stops with
+`HttpConnectionClosing`, GitHub closed a connection while Zig was fetching.
+Run the same command again, and it goes on from there.
 
 Run the app on the demo data:
 
@@ -140,6 +132,29 @@ zig-out/bin/akroma
 ```
 
 `-Dstrip` leaves debug information out of the program.
+
+To change a library along with the app, clone it beside this repository and
+name it with `--fork`. The build then takes your checkout in place of the
+pinned commit:
+
+```sh
+zig build run --fork=../zui --fork=../matrix-sdk -- --demo
+```
+
+## Run with Nix
+
+On x86_64 Linux with Nix and flakes turned on:
+
+```sh
+nix run github:gro-a-tog/akroma -- --demo
+```
+
+The first run compiles everything from source and can take most of an hour.
+In a checkout, `nix develop` opens a shell with the right build of Zig and
+every system library, where `zig build` and `zig build test` work.
+
+Outside NixOS, `nix run` uses your system's graphics driver and libraries, so
+the libraries listed under Requirements must be installed, without headers.
 
 ## Command-line options
 

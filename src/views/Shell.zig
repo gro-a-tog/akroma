@@ -1775,6 +1775,56 @@ test "the bar stands at the end of its message, clear of who read it and, over a
     }
 }
 
+test "no field grows with the text typed into it" {
+    const expectHeld = struct {
+        fn expectHeld(w: *zui.testing.Harness.Driver, field: zui.testing.Harness.Target) !void {
+            try w.click(field);
+            // The first letter brings the button that clears the filter.
+            try w.typeText("w");
+            const short = (try w.find(field)).rect;
+            for (0..30) |_| try w.typeText("ide words w");
+            const long = (try w.find(field)).rect;
+            try std.testing.expectEqual(short.x, long.x);
+            try std.testing.expectEqual(short.w, long.w);
+        }
+    }.expectHeld;
+
+    for ([_]zui.geometry.Size{ .{ .w = 1120, .h = 740 }, .{ .w = 500, .h = 740 } }) |size| {
+        var proof: Proof = undefined;
+        try proof.init(std.testing.allocator);
+        defer proof.deinit();
+        try proof.openSized(size);
+        const w = proof.driver;
+        for ([_]zui.Tape.Id{ .named("homeserver"), .named("user"), .named("password") }) |id| try expectHeld(w, .{ .id = id });
+
+        try proof.source.signInNow(&proof.model, proof.now_ms);
+        w.window.invalidate();
+        try proof.wait(16);
+        try expectHeld(w, .{ .id = .named("filter") });
+        try w.click(.{ .id = .named("new-room") });
+        try proof.wait(16);
+        try expectHeld(w, .{ .id = .named("field") });
+        try w.key("escape");
+
+        proof.state.show(proof.model.roomById("!random:example.org").?);
+        w.window.invalidate();
+        try proof.wait(16);
+        try expectHeld(w, .{ .id = .named("draft") });
+        try w.click(.{ .id = .named("stickers-tool") });
+        try proof.wait(16);
+        try expectHeld(w, .{ .id = .named("find") });
+        try w.click(.{ .id = .named("packs"), .in = .named("stickers") });
+        try w.click(.{ .id = .named("new-pack") });
+        try proof.wait(16);
+        try expectHeld(w, .{ .id = .named("name") });
+        try w.click(.{ .id = .named("add") });
+        try chooseFiles(w, "/tmp/crow.webp\x00");
+        const crow: zui.Tape.Id = .index(proof.state.pack_editor.?.entries.items[0].serial);
+        try expectHeld(w, .{ .id = .named("shortcode"), .in = crow });
+        try expectHeld(w, .{ .id = .named("body"), .in = crow });
+    }
+}
+
 test "the smallest window holds the tools of every room" {
     var proof: Proof = undefined;
     try proof.init(std.testing.allocator);

@@ -60,7 +60,7 @@ pub fn render(timeline: *Timeline, ui: *Ui, props: Props) !void {
 
     const frame = ui.open(.{ .width = .fill, .height = .fill, .position = .relative });
     defer ui.close(frame);
-    // The padding at the head holds most of the bar of a message that starts
+    // The padding at the head holds the bar of the message that starts
     // there, which the list clips where it passes its box.
     const list = ui.measuredList(.named("messages"), .{
         .count = items.len - added,

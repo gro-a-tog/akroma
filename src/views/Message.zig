@@ -146,9 +146,12 @@ pub const gutter = 44;
 /// and three avatars of its readers.
 const receipts_width = 64;
 
-/// How far the bar stands above the top of its message. It ends before the
-/// readers, so that it covers those of neither message.
-const bar_rise = 18;
+/// How far the bar stands above the top of a message with a head: as far as
+/// the readers of the message above.
+const bar_rise = 10;
+/// The same of a message of one line and no head, which has its own readers
+/// under the bar.
+const bar_rise_continued = 24;
 
 pub fn render(message: *Message, ui: *Ui, props: Props) !void {
     const r = props.room;
@@ -251,7 +254,7 @@ pub fn render(message: *Message, ui: *Ui, props: Props) !void {
         // Who has read up to here, in a row along the foot of a gutter
         // that every message keeps, as Element shows them, so that they
         // never make a message taller.
-        const end = ui.open(.{ .direction = .row, .width = .{ .fixed = receipts_width }, .height = .fill, .align_main = .end, .align_cross = .end, .classes = comptime &.{.named("readers")} });
+        const end = ui.open(.{ .direction = .row, .width = .{ .fixed = receipts_width }, .height = .fill, .align_main = .end, .align_cross = .end, .id = .named("readers"), .classes = comptime &.{.named("readers")} });
         defer ui.close(end);
         try readers(ui, props, item);
     }
@@ -279,7 +282,7 @@ fn bar(message: *Message, ui: *Ui, props: Props, item: *const Room.Item) !void {
         .id = .named("message-bar"),
         .direction = .row,
         .position = .absolute,
-        .inset = &.{ .top = .{ .fixed = -bar_rise }, .right = .{ .fixed = receipts_width + 6 } },
+        .inset = &.{ .top = .{ .fixed = if (props.layout.is_continuation) -bar_rise_continued else -bar_rise }, .right = .{ .fixed = 6 } },
         .classes = comptime &.{.named("message-bar")},
     });
     ui.describe(node, .{ .role = .toolbar, .name = "Message actions" });

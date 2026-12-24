@@ -1638,8 +1638,8 @@ test "the message under the pointer shows its tools, and each does what it says"
     const r = proof.model.roomById("!zig:example.org").?;
     proof.state.show(r);
     const arena = proof.model.arena();
-    var serials: [2]u64 = undefined;
-    for (&serials, [_][]const u8{ "@ines:example.org", proof.model.userId() }, [_][]const u8{ "$theirs", "$mine" }) |*serial, sender, event_id| {
+    var serials: [3]u64 = undefined;
+    for (&serials, [_][]const u8{ "@ines:example.org", proof.model.userId(), proof.model.userId() }, [_][]const u8{ "$theirs", "$mine", "$continued" }) |*serial, sender, event_id| {
         const at = try r.append(arena, .{ .serial = 0, .event_id = event_id, .sender = sender, .ts = proof.now_ms, .content = .{ .text = .{ .body = "Words to copy" } } });
         serial.* = r.items.items[at].serial;
     }
@@ -1648,17 +1648,19 @@ test "the message under the pointer shows its tools, and each does what it says"
     const w = proof.driver;
     const theirs: zui.Tape.Id = .index(serials[0]);
     const mine: zui.Tape.Id = .index(serials[1]);
+    const continued: zui.Tape.Id = .index(serials[2]);
 
     // The bar shows on the message under the pointer alone, and the pointer
-    // can go to it over the message above, which it hides from there.
-    const tool: zui.testing.Harness.Target = .{ .id = Message.Action.copy.id(), .in = mine };
+    // can go to it over the message above, which it hides from there. The
+    // bar of a message with a head stays clear of the one above.
+    const tool: zui.testing.Harness.Target = .{ .id = Message.Action.copy.id(), .in = continued };
     const at = (try w.find(tool)).rect;
-    const above = (try w.find(.{ .id = .named("message"), .in = theirs })).rect;
+    const above = (try w.find(.{ .id = .named("message"), .in = mine })).rect;
     const corner: zui.geometry.Point = .{ .x = at.x + 4, .y = at.y + 2 };
     try std.testing.expect(corner.y < above.y + above.h);
     try w.moveTo(corner);
-    try std.testing.expect(w.window.core.pointer.isOver((try w.find(.{ .id = .named("message"), .in = theirs })).key));
-    try w.hover(.{ .id = .named("message"), .in = mine });
+    try std.testing.expect(w.window.core.pointer.isOver((try w.find(.{ .id = .named("message"), .in = mine })).key));
+    try w.hover(.{ .id = .named("message"), .in = continued });
     try w.moveTo(corner);
     try std.testing.expect(w.window.core.pointer.isOver((try w.find(tool)).key));
 
@@ -1739,6 +1741,37 @@ test "the smallest window holds a message of any kind and its bar" {
             else => null,
         };
         if (proportions) |ratio| try std.testing.expectApproxEqRel(ratio, held.w / held.h, 0.02);
+    }
+}
+
+test "the bar stands at the end of its message, clear of who read it and, over a head, of who read the one above" {
+    var proof: Proof = undefined;
+    try proof.init(std.testing.allocator);
+    defer proof.deinit();
+    try proof.source.signInNow(&proof.model, proof.now_ms);
+    const arena = proof.model.arena();
+    const r = proof.model.roomById("!hiking:example.org").?;
+    // A message with a head, and one that goes on from it.
+    const first = try r.append(arena, .{ .serial = 0, .event_id = "$first", .sender = "@ines:example.org", .ts = proof.now_ms, .content = .{ .text = .{ .body = "First" } } });
+    const second = try r.append(arena, .{ .serial = 0, .event_id = "$second", .sender = "@ines:example.org", .ts = proof.now_ms, .content = .{ .text = .{ .body = "Second" } } });
+    proof.state.show(r);
+    try proof.open();
+    const w = proof.driver;
+
+    // The message under the pointer, and the one whose readers show.
+    for ([_][2]usize{ .{ first, first - 1 }, .{ first, first }, .{ second, second } }) |case| {
+        const under, const read = case;
+        for (r.items.items) |*item| item.readers.clearRetainingCapacity();
+        try r.items.items[read].readers.append(arena, "@sam:example.org");
+        w.window.invalidate();
+        try proof.wait(16);
+        const row: zui.Tape.Id = .index(r.items.items[under].serial);
+        try w.hover(.{ .id = .named("message"), .in = row });
+        const message = (try w.find(.{ .id = .named("message"), .in = row })).rect;
+        const bar = (try w.find(.{ .id = .named("message-bar"), .in = row })).rect;
+        try std.testing.expectEqual(message.x + message.w - 6, bar.x + bar.w);
+        const reader = (try w.find(.{ .id = .index(0), .in = .named("readers") })).rect;
+        try std.testing.expect(bar.y >= reader.y + reader.h or bar.y + bar.h <= reader.y);
     }
 }
 

@@ -103,9 +103,7 @@ fn shown(video: *Video, ui: *Ui, props: Props, player: *Player) !void {
     box.classes = comptime &.{.named("video")};
     const frame = ui.open(box);
     defer ui.close(frame);
-    // The box has the video's proportions but for a part of a pixel, which
-    // `contain` would leave as a band with square corners beside it.
-    const slot = ui.videoPlayer(player, .{ .width = .fill, .height = .fill }, .{ .parts = &playing.parts, .picture = .{ .fit = .cover } });
+    const slot = ui.videoPlayer(player, .{ .width = .fill, .height = .fill }, .{ .parts = &playing.parts });
     playing.takeFocus(ui, slot, &video.takes_focus);
     if (ui.actionData(zui.video.controls.Fullscreen)) |pressed| if (pressed.player == player) {
         props.state.watch(.{ .room = props.room, .event_id = props.event_id, .player = player, .held = video.held });

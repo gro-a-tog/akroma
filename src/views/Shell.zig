@@ -1326,7 +1326,7 @@ fn silence(gpa: std.mem.Allocator, seconds: u32) ![]u8 {
 
 fn ignore(_: *zui.input.Wake, _: std.Io) void {}
 
-test "a portrait video fills its box in the timeline, with every corner round" {
+test "a portrait video shows whole in the timeline, with every corner of its box round" {
     var proof: Proof = undefined;
     try proof.init(std.testing.allocator);
     defer proof.deinit();
@@ -1353,7 +1353,10 @@ test "a portrait video fills its box in the timeline, with every corner round" {
     const drawn = for (records) |record| {
         if (record.videoIndex() != null) break record;
     } else return error.TestExpectedVideo;
-    try std.testing.expectEqual(frame, drawn.rect);
+    // The box ends on whole pixels, and the video leaves a part of one.
+    const cut = drawn.videoCut();
+    try std.testing.expectEqual(frame, cut.box);
+    try std.testing.expectEqual([4]f32{ 0, 0, 1, 1 }, cut.part);
     try std.testing.expectEqual(@as([4]u16, @splat(zui.scene.Record.fixed(12))), drawn.a);
 }
 

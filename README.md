@@ -73,11 +73,10 @@ a public homeserver.
 ## Requirements
 
 - Linux with a Wayland compositor, and a GPU with a Vulkan 1.3 driver.
-- Akroma follows Zig master. This version is tested with 0.18.0-dev.1936
-  ([x86_64 Linux](https://ziglang.org/builds/zig-x86_64-linux-0.18.0-dev.1936+475c4cee8.tar.xz)),
-  the newest build on ziglang.org on 2026-12-22. Builds from
-  0.18.0-dev.1977 on renamed `std.lang.assert`, so this version does
-  not build with them yet.
+- Akroma follows Zig master. This version is tested with 0.18.0-dev.2015
+  ([x86_64 Linux](https://ziglang.org/builds/zig-x86_64-linux-0.18.0-dev.2015+515fccac4.tar.xz)),
+  the newest build on ziglang.org on 2026-12-24, and needs that build or a
+  newer one.
 - pkg-config, and these system packages with their headers, by their
   pkg-config names: `wayland-client`, `wayland-cursor`, `wayland-scanner`,
   `wayland-protocols`, `xkbcommon`, `vulkan`, `fontconfig`, `freetype2`,

@@ -2,7 +2,7 @@
     .name = .akroma,
     .version = "0.0.0",
     .fingerprint = 0xf4d39b2e72f47592, // Changing this has security and trust implications.
-    .minimum_zig_version = "0.18.0-dev.2031+82a9aa7f7",
+    .minimum_zig_version = "0.18.0-dev.2015+515fccac4",
     .dependencies = .{
         // zui and the Meniscus sheets, taken as any program takes them.
         .zui = .{

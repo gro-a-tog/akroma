@@ -1828,6 +1828,39 @@ test "no field grows with the text typed into it" {
     }
 }
 
+test "the fields draw in the face of the text around them" {
+    const expectOneFace = struct {
+        fn expectOneFace(w: *const zui.testing.Harness.Driver) !void {
+            const core = &w.window.core;
+            const views = core.views.slice();
+            var face: ?zui.text.Family = null;
+            var count: usize = 0;
+            for (views.items(.tape), views.items(.key), 0..) |*tape, key, index| {
+                // A row whose view is gone waits on the free list.
+                if (core.by_key.get(key) != @as(u32, @intCast(index))) continue;
+                for (tape.texts.items) |shaped| {
+                    try std.testing.expectEqual(face orelse shaped.font.family, shaped.font.family);
+                    face = shaped.font.family;
+                    count += 1;
+                }
+            }
+            try std.testing.expect(count > 1);
+        }
+    }.expectOneFace;
+
+    var proof: Proof = undefined;
+    try proof.init(std.testing.allocator);
+    defer proof.deinit();
+    try proof.open();
+    try expectOneFace(proof.driver);
+
+    try proof.source.signInNow(&proof.model, proof.now_ms);
+    proof.state.show(proof.model.roomById("!random:example.org").?);
+    proof.driver.window.invalidate();
+    try proof.wait(16);
+    try expectOneFace(proof.driver);
+}
+
 test "the smallest window holds the tools of every room" {
     var proof: Proof = undefined;
     try proof.init(std.testing.allocator);

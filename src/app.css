@@ -15,6 +15,12 @@
   color: var(--ink);
 }
 
+/* zui's own look gives a field a font of its own, as browsers do, and
+   Meniscus's fields leave it. */
+.field {
+  font-family: inherit;
+}
+
 .sidebar {
   width: 320px;
   flex-shrink: 0;

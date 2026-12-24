@@ -22,6 +22,9 @@ const app_id = "io.github.gro_a_tog.Akroma";
 /// the theater and back.
 pub const parts = [_]zui.video.controls.Part{ .play, .seek, .time, .mute, .speed, .fullscreen };
 
+/// The parts of a sound's controls, which the theater does not show.
+pub const sound_parts = parts[0 .. parts.len - 1].*;
+
 /// What a player of `attachment` asks the cache for.
 pub fn request(attachment: media.Attachment) Cache.Request {
     return .{ .source = attachment.source, .want = .play, .size = attachment.size };
@@ -87,10 +90,18 @@ pub const Classes = struct {
     again: []const Class,
 };
 
-/// How far the file came while it comes, as a percentage when the message
-/// gave its size, and a button that asks again when it failed. Returns
-/// whether the file is ready.
-pub fn progress(ui: *Ui, cache: *Cache, attachment: media.Attachment, classes: Classes) !bool {
+/// What `progress` showed of a file.
+pub const Progress = enum {
+    ready,
+    /// The file has not come, or failed.
+    waiting,
+    /// This event asks for a file that failed again.
+    retried,
+};
+
+/// Shows how far the file came while it comes, as a percentage when the
+/// message gave its size, and a button that asks again when it failed.
+pub fn progress(ui: *Ui, cache: *Cache, attachment: media.Attachment, classes: Classes) !Progress {
     const lookup = try cache.get(request(attachment), ui.invalidator());
     switch (lookup.state) {
         .wanted, .fetching => {
@@ -98,15 +109,34 @@ pub fn progress(ui: *Ui, cache: *Cache, attachment: media.Attachment, classes: C
             if (total != 0) {
                 look.print(ui, "{d}%", .{lookup.received * 100 / total}, classes.text, .{});
             } else look.text(ui, "…", classes.text, .{});
-            return false;
+            return .waiting;
         },
         .failed => {
             const again = look.tool(ui, .named("again"), null, "Try again", .icon_and_name, classes.again);
-            if (ui.wasClicked(again)) try cache.retry(request(attachment), ui.invalidator());
-            return false;
+            if (!ui.wasClicked(again)) return .waiting;
+            try cache.retry(request(attachment), ui.invalidator());
+            return .retried;
         },
-        .ready => return true,
+        .ready => return .ready,
         // Only a picture's bytes go to zui.
         .handed => unreachable,
     }
+}
+
+/// Keeps in `takes_focus` whether `node`, which goes once the player
+/// comes, has the keyboard's focus, so that the player takes it only from
+/// there and never from a field the user went on to.
+pub fn followFocus(ui: *Ui, node: Ui.Node, takes_focus: *bool) void {
+    if (ui.wasFocused(node)) takes_focus.* = true;
+    if (ui.wasBlurred(node)) takes_focus.* = false;
+}
+
+/// Gives the focus to the player in `slot` when `takes_focus` is set, and
+/// clears it. The focus moves only in an event pass, so a body that renders
+/// asks for one at the next frame.
+pub fn takeFocus(ui: *Ui, slot: Ui.Node, takes_focus: *bool) void {
+    if (!takes_focus.*) return;
+    if (ui.mode == .render) return ui.runNextFrame(.named("take-focus"));
+    ui.focus(slot);
+    takes_focus.* = false;
 }

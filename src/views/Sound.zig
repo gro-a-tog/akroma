@@ -23,6 +23,9 @@ is_wanted: bool = false,
 held: ?playing.Held = null,
 /// Whether the file came but did not open.
 is_broken: bool = false,
+/// Whether the controls take the keyboard's focus as they come, from the
+/// play button.
+takes_focus: bool = false,
 
 pub const Props = struct {
     attachment: media.Attachment,
@@ -45,17 +48,21 @@ pub fn render(sound: *Sound, ui: *Ui, props: Props) !void {
     };
     const card = ui.open(.{ .id = .named("file-card"), .direction = .row, .align_cross = .center, .gap = 10, .max_width = .{ .percent = 1 }, .padding = .symmetric(12, 8), .classes = comptime &.{.named("file-card")} });
     defer ui.close(card);
-    if (sound.player) |player| {
+    const button = if (sound.player) |player| none: {
         if (player.hasPicture()) {
             ui.video(player, .{ .width = .{ .fixed = 44 }, .height = .{ .fixed = 44 }, .radius = .all(8) }, .{ .fit = .cover });
         } else ui.video(player, .{}, .{});
+        break :none null;
     } else sound.playButton(ui);
     const words = ui.open(.{ .gap = 4, .width = .{ .fixed = width }, .min_width = .zero, .flex = .{ .shrink = 1 } });
     defer ui.close(words);
     look.text(ui, attachment.name, look.classes.strong, .{ .wrap = .none, .overflow = .ellipsis_middle });
     if (sound.player) |player| {
-        ui.videoControls(player, .{ .width = .fill }, .{ .parts = &playing.parts });
-    } else try sound.describeState(ui, props);
+        // An id apart from the line that stood here, whose place would else
+        // name both, and that line takes no focus.
+        const controls = ui.videoControls(player, .{ .id = .named("controls"), .width = .fill }, .{ .parts = &playing.sound_parts });
+        playing.takeFocus(ui, controls, &sound.takes_focus);
+    } else try sound.describeState(ui, props, button.?);
 }
 
 pub fn deinit(sound: *Sound, _: std.Io) void {
@@ -65,21 +72,28 @@ pub fn deinit(sound: *Sound, _: std.Io) void {
     sound.* = undefined;
 }
 
-fn playButton(sound: *Sound, ui: *Ui) void {
+fn playButton(sound: *Sound, ui: *Ui) Ui.Node {
     const button = ui.open(.{ .id = .named("play"), .clickable = true, .focusable = true, .key_context = look.button_context, .align_main = .center, .align_cross = .center, .classes = comptime &.{.named("play")} });
     defer ui.close(button);
     ui.icon(icons.play, .{ .size = 18 });
     ui.describe(button, .{ .role = .button, .name = "Play" });
     if (ui.wasClicked(button)) sound.is_wanted = true;
+    playing.followFocus(ui, button, &sound.takes_focus);
+    return button;
 }
 
 /// The line under the name before the sound plays: its size, how far the
-/// file came, or that it does not play.
-fn describeState(sound: *const Sound, ui: *Ui, props: Props) !void {
+/// file came, or that it does not play. `button` plays it.
+fn describeState(sound: *const Sound, ui: *Ui, props: Props, button: Ui.Node) !void {
     const caption = look.classes.caption;
     if (sound.is_broken) return look.text(ui, "This cannot be played.", caption, .{});
     if (sound.is_wanted) if (props.media) |cache| {
-        if (!try playing.progress(ui, cache, props.attachment, .{ .text = caption, .again = look.classes.tool })) return;
+        switch (try playing.progress(ui, cache, props.attachment, .{ .text = caption, .again = look.classes.tool })) {
+            .ready => {},
+            .waiting => return,
+            // The button that was clicked goes, and the focus with it.
+            .retried => return ui.focus(button),
+        }
     };
     if (props.attachment.size) |bytes| {
         look.print(ui, "{B:.1}", .{bytes}, caption, .{});

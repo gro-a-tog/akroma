@@ -424,12 +424,15 @@
 }
 
 /* A video before it plays: its thumbnail on dark frost, under a round
-   button of the same frost. The button stands for a sound too. */
+   button of the same frost, which says how much of the file came while it
+   comes. The button stands for a sound too. */
 .poster {
   background-color: var(--frost-dark);
 }
 
 .play {
+  align-items: center;
+  justify-content: center;
   width: 44px;
   height: 44px;
   border-radius: 999px;
@@ -443,7 +446,14 @@
   background-color: color-mix(in srgb, var(--frost-dark-ink) 16%, var(--frost-dark));
 }
 
-.play:focus-visible {
+/* What stands in for the button while the file comes, which keeps the
+   button's focus. */
+.loading {
+  border-radius: 999px;
+}
+
+.play:focus-visible,
+.loading:focus-visible {
   outline: 2px solid var(--focus-ring);
   outline-offset: 3px;
 }

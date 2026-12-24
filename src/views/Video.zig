@@ -27,6 +27,9 @@ is_wanted: bool = false,
 held: ?playing.Held = null,
 /// Whether the file came but did not open.
 is_broken: bool = false,
+/// Whether the player takes the keyboard's focus as it comes, from the play
+/// button or what stood in for it.
+takes_focus: bool = false,
 /// The size the video showed at once a player opened it, which the box
 /// keeps while the theater shows the video.
 size: ?[2]f32 = null,
@@ -102,7 +105,8 @@ fn shown(video: *Video, ui: *Ui, props: Props, player: *Player) !void {
     defer ui.close(frame);
     // The box has the video's proportions but for a part of a pixel, which
     // `contain` would leave as a band with square corners beside it.
-    ui.videoPlayer(player, .{ .width = .fill, .height = .fill }, .{ .parts = &playing.parts, .picture = .{ .fit = .cover } });
+    const slot = ui.videoPlayer(player, .{ .width = .fill, .height = .fill }, .{ .parts = &playing.parts, .picture = .{ .fit = .cover } });
+    playing.takeFocus(ui, slot, &video.takes_focus);
     if (ui.actionData(zui.video.controls.Fullscreen)) |pressed| if (pressed.player == player) {
         props.state.watch(.{ .room = props.room, .event_id = props.event_id, .player = player, .held = video.held });
         video.player = null;
@@ -154,29 +158,46 @@ fn poster(video: *Video, ui: *Ui, props: Props) !void {
         var buffer: [16]u8 = undefined;
         look.text(ui, time.length(&buffer, ms), comptime &.{.named("type-caption")}, .{});
     }
-    {
+    const button = over: {
         // Positioned after the thumbnail, so that it paints over it.
         const over = ui.open(.{ .position = .relative });
         defer ui.close(over);
-        try playButton(video, ui, props);
-    }
+        break :over try playButton(video, ui, props);
+    };
     ui.describe(frame, .{ .role = .button, .name = attachment.name });
-    if (ui.wasClicked(frame)) video.is_wanted = true;
+    if (ui.wasClicked(frame)) {
+        video.is_wanted = true;
+        if (button) |node| ui.focus(node);
+    }
 }
 
-/// The round button that plays, or what keeps it from playing yet.
-fn playButton(video: *Video, ui: *Ui, props: Props) !void {
-    if (video.is_broken) return look.text(ui, "This cannot be played.", look.classes.caption, .{});
+/// The round button that plays, or what keeps it from playing yet. Returns
+/// the element that holds the focus until the player takes it, which has one
+/// id throughout, or null when nothing plays.
+fn playButton(video: *Video, ui: *Ui, props: Props) !?Ui.Node {
+    if (video.is_broken) {
+        look.text(ui, "This cannot be played.", look.classes.caption, .{});
+        return null;
+    }
     if (video.is_wanted) if (props.media) |cache| {
-        const classes: playing.Classes = .{
+        const loading = ui.open(.{ .id = .named("play"), .focusable = true, .key_context = look.button_context, .classes = comptime &.{.named("loading")} });
+        defer ui.close(loading);
+        ui.tabIndex(loading, -1);
+        ui.describe(loading, .{ .role = .status, .name = "Loading" });
+        playing.followFocus(ui, loading, &video.takes_focus);
+        const progress = try playing.progress(ui, cache, props.attachment, .{
             .text = comptime &.{ .named("type-caption"), .named("play") },
             .again = comptime &.{ .named("droplet"), .named("small") },
-        };
-        if (!try playing.progress(ui, cache, props.attachment, classes)) return;
+        });
+        // The button that was clicked goes, and the focus with it.
+        if (progress == .retried) ui.focus(loading);
+        return loading;
     };
     const button = ui.open(.{ .id = .named("play"), .clickable = true, .focusable = true, .key_context = look.button_context, .align_main = .center, .align_cross = .center, .classes = comptime &.{.named("play")} });
     defer ui.close(button);
     ui.icon(icons.play, .{ .size = 18 });
     ui.describe(button, .{ .role = .button, .name = "Play" });
     if (ui.wasClicked(button)) video.is_wanted = true;
+    playing.followFocus(ui, button, &video.takes_focus);
+    return button;
 }

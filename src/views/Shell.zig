@@ -242,6 +242,8 @@ pub const Proof = struct {
     source: Source,
     state: State,
     now_ms: i64 = start_ms,
+    /// What the media cache posts to, when the test gives the model one.
+    wake: ?*zui.input.Wake = null,
     driver: *zui.testing.Harness.Driver = undefined,
 
     /// Wednesday 16 December 2026, 14:05 UTC, as the screenshots read.
@@ -263,7 +265,7 @@ pub const Proof = struct {
     }
 
     pub fn openSized(proof: *Proof, size: zui.geometry.Size) !void {
-        proof.driver = try proof.harness.openWindow(Shell, .{ .model = &proof.model, .state = &proof.state }, .{ .size = size });
+        proof.driver = try proof.harness.openWindow(Shell, .{ .model = &proof.model, .state = &proof.state }, .{ .size = size, .wake = proof.wake });
         try proof.driver.window.setSheet(@import("../sheet.zig").source, null);
         try proof.driver.settle();
     }
@@ -286,6 +288,15 @@ pub const Proof = struct {
         try proof.source.serve(&proof.model, proof.now_ms);
         if (proof.model.revision != seen) proof.driver.window.invalidate();
         try proof.driver.settle();
+    }
+
+    /// Runs the views that the media cache posted to `wake`, as the app's
+    /// loop does, and the next frame.
+    fn deliver(proof: *Proof) !void {
+        var buffer: [zui.input.Wake.capacity]zui.input.Wake.Token = undefined;
+        try proof.driver.window.wake(proof.wake.?.drain(std.testing.io, &buffer));
+        try proof.driver.settle();
+        try proof.wait(16);
     }
 
     /// Scrolls the card that shows as far as it goes, and fails unless it
@@ -1175,8 +1186,10 @@ test "a video goes over the whole window in fullscreen and back to its message, 
     _ = try w.find(.{ .id = .named("frame") });
 
     // F does the same from a part that has the focus, and from the theater,
-    // whose player takes the focus as it opens.
-    try w.click(.{ .id = zui.video.controls.ids.play, .in = .named("frame") });
+    // whose player takes the focus as it opens. The part has the focus again
+    // once it closed.
+    const part: zui.testing.Harness.Target = .{ .id = zui.video.controls.ids.play, .in = .named("frame") };
+    try w.click(part);
     try w.key("f");
     try proof.wait(16);
     try std.testing.expectEqual(player, proof.state.watching.?.player);
@@ -1185,7 +1198,133 @@ test "a video goes over the whole window in fullscreen and back to its message, 
     try proof.wait(16);
     try std.testing.expectEqual(false, asked.fullscreen);
     try std.testing.expectEqual(null, proof.state.watching);
+    try std.testing.expect(try w.isFocused(part));
 }
+
+test "a video and a sound take the keys from the button that played them, and leave the focus where the user took it" {
+    const gpa = std.testing.allocator;
+    const io = std.testing.io;
+    const Cache = @import("../media.zig").Cache;
+    const Target = zui.testing.Harness.Target;
+    const ids = zui.video.controls.ids;
+    const play: Target = .{ .id = .named("play") };
+    const again: Target = .{ .id = .named("again") };
+    const draft: Target = .{ .id = .named("draft") };
+    const Course = enum { clicked, entered, retried, clicked_beside, moved_on };
+
+    for ([_]std.meta.Tag(Room.Content){ .video, .audio }) |kind| for (std.enums.values(Course)) |course| {
+        // A sound has nothing beside its button that plays it.
+        if (kind == .audio and course == .clicked_beside) continue;
+        errdefer std.debug.print("{t}, {t}\n", .{ kind, course });
+        var cache: Cache = .init(gpa, io, .{});
+        defer cache.deinit();
+        var wake: zui.input.Wake = .init(ignore);
+        var proof: Proof = undefined;
+        try proof.init(gpa);
+        defer proof.deinit();
+        try proof.source.signInNow(&proof.model, proof.now_ms);
+        proof.model.media = &cache;
+        proof.wake = &wake;
+        const r = proof.model.roomById("!ines:example.org").?;
+        _ = try r.append(proof.model.arena(), .{
+            .serial = 0,
+            .event_id = "$file",
+            .sender = "@ines:example.org",
+            .ts = proof.now_ms,
+            .content = switch (kind) {
+                .video => .{ .video = .{ .source = .{ .url = "mxc://example.org/file" }, .name = "file", .width = 640, .height = 360 } },
+                .audio => .{ .audio = .{ .source = .{ .url = "mxc://example.org/file" }, .name = "file" } },
+                else => unreachable,
+            },
+        });
+        proof.state.show(r);
+        try proof.open();
+        // The message field takes the focus as the room opens.
+        try proof.wait(16);
+        const w = proof.driver;
+
+        switch (course) {
+            .clicked, .retried, .moved_on => try w.click(play),
+            .clicked_beside => {
+                const poster = (try w.find(.{ .id = .named("poster") })).rect;
+                try w.clickAt(.{ .id = .named("poster") }, .{ .x = poster.w - 12, .y = poster.h - 12 });
+            },
+            // A second Enter while the file comes opens no menu.
+            .entered => {
+                try w.focus(play);
+                try w.key("enter");
+                try w.key("enter");
+                try w.expectNoText("Copy the text");
+            },
+        }
+        var entry = try playOf(&cache);
+        if (course == .retried) {
+            cache.finish(entry, .failed);
+            try proof.deliver();
+            try w.click(again);
+            entry = try playOf(&cache);
+        }
+        if (course == .moved_on) {
+            try w.click(draft);
+            try w.typeText("one");
+        }
+        cache.finish(entry, .{ .bytes = try silence(gpa, 10) });
+        try proof.deliver();
+
+        const player: Target = switch (kind) {
+            .video => .{ .id = ids.player, .in = .named("frame") },
+            .audio => .{ .id = ids.play, .in = .named("file-card") },
+            else => unreachable,
+        };
+        try w.enableAccessibility();
+        const pause: zui.testing.Harness.Accessible = .{ .role = .button, .name = "Pause" };
+        _ = try w.findAccessible(pause);
+        // Only a video goes to the theater.
+        if (kind == .audio) try std.testing.expectError(error.TargetNotFound, w.find(.{ .id = ids.fullscreen }));
+        if (course == .moved_on) {
+            try std.testing.expect(try w.isFocused(draft));
+            try w.key("space");
+            _ = try w.findAccessible(pause);
+            try std.testing.expectEqualStrings("one ", proof.state.draft.bytes.items);
+        } else {
+            try std.testing.expect(try w.isFocused(player));
+            try w.key("space");
+            try std.testing.expectError(error.TargetNotFound, w.findAccessible(pause));
+        }
+    };
+}
+
+/// Takes the next file to play that a view asked `cache` for. Every other
+/// request before it fails.
+fn playOf(cache: *@import("../media.zig").Cache) !*@import("../media.zig").Cache.Entry {
+    while (true) {
+        const entry = (try cache.next()).?;
+        if (entry.request.want == .play) return entry;
+        cache.finish(entry, .failed);
+    }
+}
+
+/// A WAV file of `seconds` of silence, which the caller owns.
+fn silence(gpa: std.mem.Allocator, seconds: u32) ![]u8 {
+    const rate = 8000;
+    const len = seconds * rate * 2;
+    const bytes = try gpa.alloc(u8, 44 + len);
+    @memset(bytes, 0);
+    var header: std.Io.Writer = .fixed(bytes);
+    header.writeAll("RIFF") catch unreachable;
+    header.writeInt(u32, 36 + len, .little) catch unreachable;
+    header.writeAll("WAVEfmt ") catch unreachable;
+    header.writeInt(u32, 16, .little) catch unreachable;
+    // PCM of one channel, 16 bits a sample.
+    for ([_]u16{ 1, 1 }) |field| header.writeInt(u16, field, .little) catch unreachable;
+    for ([_]u32{ rate, rate * 2 }) |field| header.writeInt(u32, field, .little) catch unreachable;
+    for ([_]u16{ 2, 16 }) |field| header.writeInt(u16, field, .little) catch unreachable;
+    header.writeAll("data") catch unreachable;
+    header.writeInt(u32, len, .little) catch unreachable;
+    return bytes;
+}
+
+fn ignore(_: *zui.input.Wake, _: std.Io) void {}
 
 test "a portrait video fills its box in the timeline, with every corner round" {
     var proof: Proof = undefined;

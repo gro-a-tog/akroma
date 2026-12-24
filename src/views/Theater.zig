@@ -48,7 +48,7 @@ pub fn render(theater: *Theater, ui: *Ui, props: Props) !void {
     }, .{ .name = name(props) });
     defer ui.close(dialog.node);
     if (dialog.was_cancelled) return close(ui, state);
-    ui.videoPlayer(props.watching.player, .{ .width = .fill, .height = .fill }, .{ .parts = &playing.parts });
+    _ = ui.videoPlayer(props.watching.player, .{ .width = .fill, .height = .fill }, .{ .parts = &playing.parts });
     if (ui.actionData(zui.video.controls.Fullscreen)) |pressed| if (pressed.player == props.watching.player) return close(ui, state);
 }
 

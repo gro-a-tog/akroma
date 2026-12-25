@@ -36,7 +36,6 @@ pub const Props = struct {
     editing: ?[]const u8,
     /// The video that the theater shows over the window, by event id.
     watching: ?[]const u8,
-    wants_focus: bool,
     now_ms: i64,
     /// The model's form that invites someone, which the view reads.
     inviting: Model.Form,
@@ -89,7 +88,6 @@ pub fn render(view: *RoomView, ui: *Ui, props: Props) !void {
             .packs_revision = props.packs_revision,
             .reply_to = props.reply_to,
             .editing = props.editing,
-            .wants_focus = props.wants_focus,
         }, .{ .id = .named("composer"), .width = .fill });
     } else {
         // The room's power levels keep the account from sending, so the

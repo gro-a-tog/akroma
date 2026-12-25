@@ -64,8 +64,8 @@ emoticons: Completion,
 stickers: StickerPicker,
 /// The room whose draft it is, so that another room starts empty.
 draft_room: ?Room.Key = null,
-/// An element that should take the focus at the next frame, which only
-/// the view that declares it can give it.
+/// The element that `Shell` gives the focus to, once the panes and the
+/// dialogs have run.
 focus: Focus = .none,
 /// The message whose picture the viewer shows whole, over the window.
 viewing: ?Viewing = null,
@@ -202,12 +202,12 @@ pub fn show(state: *State, r: *const Room) void {
         state.is_finding = false;
         state.touch();
     }
+    state.focus = .composer;
     if (state.shown == r.key) return;
     state.shown = r.key;
     state.clearDraft();
     state.cancelDraft();
     state.stickers.close();
-    state.focus = .composer;
     state.touch();
 }
 

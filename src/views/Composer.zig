@@ -32,8 +32,13 @@ pub const Props = struct {
     packs_revision: u64,
     reply_to: ?[]const u8,
     editing: ?[]const u8,
-    wants_focus: bool,
 };
+
+/// The id of the field that writes to the room with `key`. Each room has its
+/// own, so that the focus asked for by id waits for the field of that room.
+pub fn fieldId(key: Room.Key) zui.Tape.Id {
+    return @fromBackingInt(std.hash.Wyhash.hash(@backingInt(key), "draft") | 1);
+}
 
 pub fn render(composer: *Composer, ui: *Ui, props: Props) !void {
     const state = props.state;
@@ -71,7 +76,7 @@ pub fn render(composer: *Composer, ui: *Ui, props: Props) !void {
     try attach(ui, props);
     var buffer: [128]u8 = undefined;
     const direction = look.directionOf(state.draft.bytes.items) orelse .left_to_right;
-    const result = ui.textArea(.named("draft"), &state.draft.field, .{
+    const result = ui.textArea(fieldId(r.key), &state.draft.field, .{
         .text = &state.draft.bytes,
         .gpa = state.gpa,
         .placeholder = std.mem.print(&buffer, "Message {s}", .{props.name}) catch "Message",
@@ -86,11 +91,6 @@ pub fn render(composer: *Composer, ui: *Ui, props: Props) !void {
     if (result.files) |paths| {
         var each = paths.iterator();
         while (each.next()) |path| try props.model.sendFile(r, path);
-    }
-    if (props.wants_focus) ui.runNextFrame(.named("focus"));
-    if (ui.isDue(.named("focus"))) {
-        ui.focus(result.node);
-        state.focus = .none;
     }
 
     if (props.model.hasImages(r, .emoticon)) {

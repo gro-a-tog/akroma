@@ -17,6 +17,7 @@ const look = @import("look.zig");
 const sign_in = @import("sign_in.zig");
 const RoomList = @import("RoomList.zig");
 const RoomView = @import("RoomView.zig");
+const Composer = @import("Composer.zig");
 const Members = @import("Members.zig");
 const Message = @import("Message.zig");
 const viewer = @import("viewer.zig");
@@ -79,6 +80,22 @@ pub fn render(shell: *Shell, ui: *Ui, props: Props) !void {
         try panes(ui, model, state, shown);
     }
     try dialogs(ui, model, state);
+    takeFocus(ui, state);
+}
+
+/// Gives the focus to the element that `state.focus` names, and clears it.
+/// The bodies of the panes and the dialogs run first, since they ask too. The
+/// focus moves only in an event pass, so a render asks for one at the next
+/// frame.
+fn takeFocus(ui: *Ui, state: *State) void {
+    if (state.focus == .none) return;
+    if (ui.mode == .render) return ui.runNextFrame(.named("take-focus"));
+    switch (state.focus) {
+        .none => unreachable,
+        .filter => ui.focusId(.named("filter")),
+        .composer => if (state.shown) |key| ui.focusId(Composer.fieldId(key)),
+    }
+    state.focus = .none;
 }
 
 /// The modal dialogs over the shell, each mounted in a slot out of flow,
@@ -141,7 +158,6 @@ fn panes(ui: *Ui, model: *Model, state: *State, shown: ?*Room) !void {
         .revision = model.revision,
         .shown = state.shown,
         .is_keys_shown = state.is_keys_shown,
-        .wants_focus = state.focus == .filter,
         .now_ms = state.now_ms,
     }, .{ .id = .named("room-list"), .height = .fill, .classes = comptime &.{ .named("sidebar"), .named("glass-utility"), .named("line-end") } });
 
@@ -156,7 +172,6 @@ fn panes(ui: *Ui, model: *Model, state: *State, shown: ?*Room) !void {
             .reply_to = state.reply_to,
             .editing = state.editing,
             .watching = state.shownVideo(),
-            .wants_focus = state.focus == .composer,
             .now_ms = state.now_ms,
             .inviting = model.inviting,
             .key_offers = .of(model.trust.security),
@@ -184,11 +199,7 @@ fn takeActions(shell: *Shell, ui: *Ui, model: *Model, state: *State) !void {
     } else null else null;
 
     // The room the user made shows, ready for its first message.
-    if (model.takeCreated()) |key| if (model.room(key)) |r| {
-        state.show(r);
-        state.focus = .composer;
-        state.touch();
-    };
+    if (model.takeCreated()) |key| if (model.room(key)) |r| state.show(r);
     if (ui.wasAction(keys.actions.find_room)) {
         state.find();
     }
@@ -315,6 +326,11 @@ pub const Proof = struct {
         try std.testing.expectEqual(0, (try w.scrollOffset(.{ .id = .named("card") })).x);
     }
 
+    /// The field that writes to the room shown.
+    fn draft(proof: *const Proof) zui.testing.Harness.Target {
+        return .{ .id = Composer.fieldId(proof.state.shown.?) };
+    }
+
     /// Fails unless the newest message of `r`, the room shown, stands whole
     /// in the timeline's list.
     fn expectNewestShown(proof: *Proof, r: *const Room) !void {
@@ -430,7 +446,7 @@ test "a room made from the list shows at once, and someone is invited to it" {
     const picnic = proof.model.room(proof.state.shown.?).?;
     try std.testing.expectEqualStrings("Picnic", picnic.name);
     try proof.wait(16);
-    try std.testing.expect(try w.isFocused(.{ .id = .named("draft") }));
+    try std.testing.expect(try w.isFocused(proof.draft()));
 
     // An address that is no user id fails at once, and a good one goes.
     try w.click(.{ .id = .named("room-menu") });
@@ -932,14 +948,14 @@ test "a colon and a name offer custom emoticons, which the keys pick, and the me
     try w.typeText("so :ca");
     try w.expectText(":cat_black:");
     const list = (try w.find(.{ .id = .named("emoticons") })).rect;
-    try std.testing.expect(list.y + list.h <= (try w.find(.{ .id = .named("draft") })).rect.y);
+    try std.testing.expect(list.y + list.h <= (try w.find(proof.draft())).rect.y);
     try w.key("down");
     try w.key("down");
     try w.key("down");
     try w.key("enter");
     try std.testing.expectEqualStrings("so :cat: ", draft.bytes.items);
     try w.expectNoText(":cat_black:");
-    try std.testing.expect(try w.isFocused(.{ .id = .named("draft") }));
+    try std.testing.expect(try w.isFocused(proof.draft()));
 
     // The account's cat has the same shortcode, so the draft names its
     // pack. Up from the first goes to the last, and Tab picks as Enter does.
@@ -997,7 +1013,7 @@ test "the emoticon tool opens every emoticon, a click picks one, and a press out
 
     const tool: zui.testing.Harness.Target = .{ .id = .named("emoticons-tool") };
     try w.click(tool);
-    try std.testing.expect(try w.isFocused(.{ .id = .named("draft") }));
+    try std.testing.expect(try w.isFocused(proof.draft()));
     try w.expectText(":cat_gray:");
     // Only the rows near those that show are declared.
     try w.expectNoText(":many_39:");
@@ -1012,7 +1028,7 @@ test "the emoticon tool opens every emoticon, a click picks one, and a press out
     try w.expectNoText(":cat_gray:");
     try w.click(.{ .id = .index(2), .in = .named("rows") });
     try std.testing.expectEqualStrings(":many_12: ", proof.state.draft.bytes.items);
-    try std.testing.expect(try w.isFocused(.{ .id = .named("draft") }));
+    try std.testing.expect(try w.isFocused(proof.draft()));
     try w.expectNoText(":many_13:");
 
     // The tool closes the list it opened, and so does a press elsewhere.
@@ -1045,7 +1061,7 @@ test "the sticker tool opens the stickers, which a click or the keys send, as a 
     const before = r.items.items.len;
     const tool: zui.testing.Harness.Target = .{ .id = .named("stickers-tool") };
     const picker: zui.testing.Harness.Target = .{ .id = .named("stickers") };
-    const draft: zui.testing.Harness.Target = .{ .id = .named("draft") };
+    const draft = proof.draft();
 
     // Enter sends nothing before a sticker is chosen, and Escape goes back
     // to the draft, whose words and reply stay.
@@ -1209,7 +1225,6 @@ test "a video and a sound take the keys from the button that played them, and le
     const ids = zui.video.controls.ids;
     const play: Target = .{ .id = .named("play") };
     const again: Target = .{ .id = .named("again") };
-    const draft: Target = .{ .id = .named("draft") };
     const Course = enum { clicked, entered, retried, clicked_beside, moved_on };
 
     for ([_]std.meta.Tag(Room.Content){ .video, .audio }) |kind| for (std.enums.values(Course)) |course| {
@@ -1242,6 +1257,7 @@ test "a video and a sound take the keys from the button that played them, and le
         // The message field takes the focus as the room opens.
         try proof.wait(16);
         const w = proof.driver;
+        const draft = proof.draft();
 
         switch (course) {
             .clicked, .retried, .moved_on => try w.click(play),
@@ -1476,11 +1492,51 @@ test "Ctrl+K finds a room by its name, and Enter opens it" {
     try w.key("escape");
     try proof.wait(16);
     try w.key("ctrl+k");
-    try proof.wait(16);
     try w.typeText("zig");
     try w.expectText("Matching rooms");
     try w.key("enter");
     try std.testing.expectEqual(proof.model.roomById("!zig:example.org").?.key, proof.state.shown.?);
+}
+
+test "what is typed right after a key or a click that moves the focus goes where the focus goes" {
+    var proof: Proof = undefined;
+    try proof.init(std.testing.allocator);
+    defer proof.deinit();
+    try proof.source.signInNow(&proof.model, proof.now_ms);
+    const r = proof.model.roomById("!zig:example.org").?;
+    proof.state.show(r);
+    try proof.open();
+    try proof.wait(16);
+    const w = proof.driver;
+    try std.testing.expect(try w.isFocused(proof.draft()));
+
+    // The letter comes before the window draws another frame.
+    const pressed = zui.input.keymap(.{ .{ "ctrl+k", keys.actions.find_room }, .{ "i", keys.actions.find_room } });
+    try w.act(&.{
+        .{ .key = .{ .keystroke = pressed[0].keystroke, .pressed = true, .repeat = false } },
+        .{ .key = .{ .keystroke = pressed[1].keystroke, .pressed = true, .repeat = false } },
+        .{ .text = .init("i") },
+    });
+    try std.testing.expectEqualStrings("i", proof.state.filter.bytes.items);
+    try std.testing.expectEqualStrings("", proof.state.draft.bytes.items);
+    try w.typeText("nes");
+
+    // The field of the room that Enter shows comes with the next frame.
+    try w.key("enter");
+    try std.testing.expectEqualStrings("!ines:example.org", proof.model.room(proof.state.shown.?).?.id);
+    try std.testing.expect(try w.isFocused(proof.draft()));
+
+    // Enter on the room that shows already goes back to its field.
+    try w.key("ctrl+k");
+    try std.testing.expect(!try w.isFocused(proof.draft()));
+    try w.key("enter");
+    try std.testing.expect(try w.isFocused(proof.draft()));
+
+    try w.click(.{ .id = .named("stickers-tool") });
+    try std.testing.expect(!try w.isFocused(proof.draft()));
+    try w.key("escape");
+    try w.typeText("hello");
+    try std.testing.expectEqualStrings("hello", proof.state.draft.bytes.items);
 }
 
 test "a dialog over a scrolled timeline takes the wheel and Tab, and Escape or a press outside closes it" {
@@ -1512,7 +1568,7 @@ test "a dialog over a scrolled timeline takes the wheel and Tab, and Escape or a
     for (0..12) |_| {
         try w.key("tab");
         try std.testing.expect(!try w.isFocused(.{ .id = .named("account") }));
-        try std.testing.expect(!try w.isFocused(.{ .id = .named("draft") }));
+        try std.testing.expect(!try w.isFocused(proof.draft()));
         if (try w.isFocused(close)) is_round = true;
     }
     try std.testing.expect(is_round);
@@ -1537,6 +1593,8 @@ test "a dialog that an offer opens gives the focus back to the offer when it clo
     proof.state.show(proof.model.roomById("!security:example.org").?);
     proof.model.trust.setSecurity(.{ .has_identity = true, .has_storage = true }, &.{});
     try proof.open();
+    // The message field takes the focus as the room opens.
+    try proof.wait(16);
     const w = proof.driver;
     const offer: zui.testing.Harness.Target = .{ .id = .named("recovery-key") };
     try w.click(offer);
@@ -1631,6 +1689,7 @@ test "Enter opens a message's menu, and presses the item that has the focus" {
     try w.key("enter");
     try std.testing.expect(proof.state.reply_to != null);
     try std.testing.expectError(error.TargetNotFound, w.find(reply));
+    try std.testing.expect(try w.isFocused(proof.draft()));
 }
 
 test "the message under the pointer shows its tools, and each does what it says" {
@@ -1867,7 +1926,7 @@ test "the draft runs from the side its first letter sets" {
     proof.state.show(proof.model.roomById("!random:example.org").?);
     try proof.open();
     const w = proof.driver;
-    const draft: zui.testing.Harness.Target = .{ .id = .named("draft") };
+    const draft = proof.draft();
     try w.click(draft);
 
     try w.typeText("(3) ");
@@ -1962,7 +2021,7 @@ test "no field grows with the text typed into it" {
         proof.state.show(proof.model.roomById("!random:example.org").?);
         w.window.invalidate();
         try proof.wait(16);
-        try expectHeld(w, .{ .id = .named("draft") });
+        try expectHeld(w, proof.draft());
         try w.click(.{ .id = .named("stickers-tool") });
         try proof.wait(16);
         try expectHeld(w, .{ .id = .named("find") });
@@ -2051,7 +2110,6 @@ test "the members take the place of the rooms where the window cannot hold all t
 
     // The key that finds a room brings the list back, beside the room.
     try w.key("ctrl+k");
-    try proof.wait(16);
     try std.testing.expect((try w.find(.{ .id = .named("room-list") })).rect.w == 320);
     try std.testing.expectEqual(780 - 320, (try w.find(.{ .id = .named("header") })).rect.w);
     try std.testing.expect(try w.isFocused(.{ .id = .named("filter") }));
@@ -2067,7 +2125,6 @@ test "the key that finds a room shows the list in a narrow window" {
     try proof.openSized(min_size);
     const w = proof.driver;
     try w.key("ctrl+k");
-    try proof.wait(16);
     try std.testing.expect(try w.isFocused(.{ .id = .named("filter") }));
     try std.testing.expect((try w.find(.{ .id = .named("room-list") })).rect.w == min_size.w);
 
@@ -2078,13 +2135,11 @@ test "the key that finds a room shows the list in a narrow window" {
     try w.click(.{ .id = .named("close") });
     try std.testing.expect((try w.find(.{ .id = .named("header") })).rect.w == min_size.w);
     try w.key("ctrl+k");
-    try proof.wait(16);
     try w.key("ctrl+a");
 
     // The room that Enter picks takes the list's place.
     try w.typeText("Meniscus");
     try w.key("enter");
-    try proof.wait(16);
     try std.testing.expectEqualStrings("!meniscus:example.org", proof.model.room(proof.state.shown.?).?.id);
-    try std.testing.expect(try w.isFocused(.{ .id = .named("draft") }));
+    try std.testing.expect(try w.isFocused(proof.draft()));
 }

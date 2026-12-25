@@ -33,7 +33,6 @@ pub const Props = struct {
     revision: u64,
     shown: ?Room.Key,
     is_keys_shown: bool,
-    wants_focus: bool,
     now_ms: i64,
 };
 
@@ -216,11 +215,6 @@ fn filterField(ui: *Ui, model: *Model, state: *State) !void {
         try state.filterRooms(model);
         const rooms = if (state.isFiltering()) state.matches.items else model.joined.items;
         if (rooms.len != 0) ui.dispatchAction(keys.JumpToRoom{ .key = rooms[0].key });
-    }
-    if (state.focus == .filter) ui.runNextFrame(.named("focus-filter"));
-    if (ui.isDue(.named("focus-filter"))) {
-        ui.focus(result.node);
-        state.focus = .none;
     }
     if (state.filter.bytes.items.len != 0) {
         const clear = look.tool(ui, .named("clear-filter"), icons.x, "Clear the filter", .icon, look.classes.tool_icon);

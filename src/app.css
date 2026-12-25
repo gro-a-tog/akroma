@@ -594,6 +594,7 @@
 
 .video .video-time,
 .theater .video-time {
+  font-variant-numeric: tabular-nums;
   color: #ffffffa6;
 }
 
@@ -671,6 +672,7 @@
 
 .chip.reaction {
   gap: var(--space-4);
+  font-variant-numeric: tabular-nums;
 }
 
 /* The pill that says older messages are on their way: frost, which floats

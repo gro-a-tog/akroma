@@ -47,7 +47,7 @@ pub fn render(_: *@This(), ui: *Ui, props: Props) !void {
         look.text(ui, r.name, if (is_unread) look.classes.strong else &.{}, .{ .width = .fill, .overflow = .ellipsis, .max_lines = 1 });
         if (r.latest()) |newest| {
             var buffer: [24]u8 = undefined;
-            look.text(ui, time.stamp(&buffer, newest.ts, props.now_ms, props.zone), look.classes.caption, .{});
+            look.text(ui, time.stamp(&buffer, newest.ts, props.now_ms, props.zone), look.classes.caption_numeric, .{});
         }
     }
     const bottom = ui.open(.{ .direction = .row, .width = .fill, .gap = 6, .align_cross = .center });

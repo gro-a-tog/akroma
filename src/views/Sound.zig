@@ -88,7 +88,7 @@ fn describeState(sound: *const Sound, ui: *Ui, props: Props, button: Ui.Node) !v
     const caption = look.classes.caption;
     if (sound.is_broken) return look.text(ui, "This cannot be played.", caption, .{});
     if (sound.is_wanted) if (props.media) |cache| {
-        switch (try playing.progress(ui, cache, props.attachment, .{ .text = caption, .again = look.classes.tool })) {
+        switch (try playing.progress(ui, cache, props.attachment, .{ .text = look.classes.caption_numeric, .again = look.classes.tool })) {
             .ready => {},
             .waiting => return,
             // The button that was clicked goes, and the focus with it.

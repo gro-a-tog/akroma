@@ -154,7 +154,7 @@ fn poster(video: *Video, ui: *Ui, props: Props) !void {
         const corner = ui.open(.{ .position = .absolute, .inset = &.{ .top = .{ .fixed = 8 }, .left = .{ .fixed = 8 } }, .classes = comptime &.{.named("length-badge")} });
         defer ui.close(corner);
         var buffer: [16]u8 = undefined;
-        look.text(ui, time.length(&buffer, ms), comptime &.{.named("type-caption")}, .{});
+        look.text(ui, time.length(&buffer, ms), comptime &.{ .named("type-caption"), .named("type-numeric") }, .{});
     }
     const button = over: {
         // Positioned after the thumbnail, so that it paints over it.
@@ -184,7 +184,7 @@ fn playButton(video: *Video, ui: *Ui, props: Props) !?Ui.Node {
         ui.describe(loading, .{ .role = .status, .name = "Loading" });
         playing.followFocus(ui, loading, &video.takes_focus);
         const progress = try playing.progress(ui, cache, props.attachment, .{
-            .text = comptime &.{ .named("type-caption"), .named("play") },
+            .text = comptime &.{ .named("type-caption"), .named("type-numeric"), .named("play") },
             .again = comptime &.{ .named("droplet"), .named("small") },
         });
         // The button that was clicked goes, and the focus with it.

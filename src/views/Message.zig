@@ -217,7 +217,7 @@ pub fn render(message: *Message, ui: *Ui, props: Props) !void {
         const head = ui.open(.{ .direction = .row, .gap = 8, .align_cross = .end, .width = .fill });
         look.text(ui, r.displayName(item.sender), look.senderClasses(item.sender), .{ .overflow = .ellipsis, .max_lines = 1 });
         var buffer: [8]u8 = undefined;
-        look.text(ui, time.clock(&buffer, item.ts, props.state.zone), look.classes.micro, .{});
+        look.text(ui, time.clock(&buffer, item.ts, props.state.zone), look.classes.micro_numeric, .{});
         if (item.sender_trust == .unknown_device) unknownMark(ui);
         ui.close(head);
     }
@@ -237,7 +237,7 @@ pub fn render(message: *Message, ui: *Ui, props: Props) !void {
         switch (item.send_state) {
             .remote => {},
             .sending, .sent => if (props.model.upload(item.event_id)) |sending| if (sending.size != 0) {
-                look.print(ui, "Sending… {d}%", .{sending.sent * 100 / sending.size}, look.classes.micro, .{});
+                look.print(ui, "Sending… {d}%", .{sending.sent * 100 / sending.size}, look.classes.micro_numeric, .{});
             } else look.text(ui, "Sending…", look.classes.micro, .{}) else look.text(ui, "Sending…", look.classes.micro, .{}),
             .failed => {
                 look.text(ui, "Not sent", comptime &.{ .named("type-micro"), .named("type-danger") }, .{});
@@ -669,7 +669,7 @@ fn readers(ui: *Ui, props: Props, item: *const Room.Item) !void {
     for (item.readers.items) |reader| {
         if (!std.mem.eql(u8, reader, user_id)) others += 1;
     }
-    if (others > shown_max) look.print(ui, "+{d}", .{others - shown_max}, comptime &.{ .named("type-micro"), .named("type-tertiary"), .named("readers-more") }, .{});
+    if (others > shown_max) look.print(ui, "+{d}", .{others - shown_max}, comptime &.{ .named("type-micro"), .named("type-tertiary"), .named("type-numeric"), .named("readers-more") }, .{});
     var shown: usize = 0;
     for (item.readers.items) |reader| {
         if (shown == shown_max) break;

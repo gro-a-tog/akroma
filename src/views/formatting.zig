@@ -57,6 +57,9 @@ const block_gap = 6;
 /// its message has scrolls.
 const min_cell_width = 96;
 
+/// The room between two cells of a row.
+const cell_gap = 16;
+
 /// The largest a picture in a line shows, the size of its thumbnail at two
 /// pixels to a point. `.inline-picture` of the sheet has the same bounds,
 /// for a picture whose size the sender does not say.
@@ -81,6 +84,8 @@ const Writer = struct {
     list_depth: u8 = 0,
     /// How many links hold it, inside which an address is no link.
     link_depth: u8 = 0,
+    /// How many cells the longest row of the table around it has.
+    columns: u32 = 0,
 
     fn blocks(w: *Writer, children: Formatted.Children) Allocator.Error!void {
         const nodes = w.formatted.nodes;
@@ -146,10 +151,13 @@ const Writer = struct {
             .table => {
                 const box = ui.open(.{ .id = .index(at), .width = .fill, .gap = 4, .classes = comptime &.{.named("formatted-table")} });
                 defer ui.close(box);
+                const around = w.columns;
+                defer w.columns = around;
+                w.columns = w.formatted.countColumns(at);
                 try w.blocks(children);
             },
             .row => {
-                const box = ui.open(.{ .id = .index(at), .direction = .row, .width = .fill, .gap = 16 });
+                const box = ui.open(.{ .id = .index(at), .direction = .row, .width = .fill, .gap = cell_gap });
                 defer ui.close(box);
                 var it = children;
                 while (it.next()) |cell| {
@@ -162,7 +170,18 @@ const Writer = struct {
                         .classes = if (is_header) comptime &.{.named("bold")} else &.{},
                     });
                     defer ui.close(cell_box);
-                    try w.blocks(.{ .nodes = w.formatted.nodes, .index = cell, .end = w.formatted.nodes[cell].end });
+                    try w.blocks(w.formatted.children(cell));
+                }
+                // One box takes the room of all the cells that the row
+                // lacks, so that its own keep to their columns.
+                const missing: f32 = @floatFromInt(w.columns -| children.count());
+                if (missing != 0) {
+                    const room = ui.open(.{
+                        .width = .{ .grow = missing },
+                        .min_width = .{ .fixed = missing * min_cell_width },
+                        .margin = .{ .left = .{ .fixed = (missing - 1) * cell_gap } },
+                    });
+                    ui.close(room);
                 }
             },
             .rule => {

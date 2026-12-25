@@ -127,7 +127,33 @@ pub const Children = struct {
         it.index = it.nodes[at].end;
         return at;
     }
+
+    /// How many are left.
+    pub fn count(it: Children) u32 {
+        var rest = it;
+        var total: u32 = 0;
+        while (rest.next()) |_| total += 1;
+        return total;
+    }
 };
+
+/// How many cells the longest row of the table at `table` has. The rows of
+/// a table in one of its cells do not count.
+pub fn countColumns(formatted: Formatted, table: u32) u32 {
+    const nodes = formatted.nodes;
+    var columns: u32 = 0;
+    var at = table + 1;
+    while (at < nodes[table].end) switch (nodes[at].kind) {
+        .row => {
+            columns = @max(columns, formatted.children(at).count());
+            at = nodes[at].end;
+        },
+        // A `thead` or a `tbody` may hold the rows.
+        .division => at += 1,
+        else => at = nodes[at].end,
+    };
+    return columns;
+}
 
 /// A copy whose nodes, texts and images `allocator` holds.
 pub fn clone(formatted: Formatted, allocator: Allocator) Allocator.Error!Formatted {
@@ -421,6 +447,23 @@ test "a tree writes the HTML that reads back as it" {
         try testing.expectEqual(a.number, b.number);
     }
     try testing.expectEqualDeep(tree.images, again.images);
+}
+
+test countColumns {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    for ([_]struct { []const u8, u32 }{
+        .{ "<table></table>", 0 },
+        .{ "<table><tr><td>a</td></tr><tr><td>b</td><td>c</td></tr></table>", 2 },
+        .{ "<table><caption>a</caption><thead><tr><th>b</th><th>c</th></tr></thead><tbody><tr><td>d</td></tr></tbody></table>", 2 },
+        .{ "<table><tr><td><table><tr><td>a</td><td>b</td></tr></table></td></tr></table>", 1 },
+    }) |case| {
+        const source, const expected = case;
+        const tree = try html.parse(arena, source);
+        try testing.expectEqual(.table, tree.nodes[0].kind);
+        try testing.expectEqual(expected, tree.countColumns(0));
+    }
 }
 
 test "a clone keeps its pictures when what it copied goes" {

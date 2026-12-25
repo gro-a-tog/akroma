@@ -1747,6 +1747,55 @@ test "the smallest window holds a message of any kind and its bar" {
     }
 }
 
+test "the cells of a short row keep to the columns of their table" {
+    const Formatted = @import("../Formatted.zig");
+    const source =
+        \\<table>
+        \\<caption>Plan</caption>
+        \\<thead>
+        \\<tr><th>Part</th><th>Now</th><th>Next</th><th>Notes</th></tr>
+        \\</thead>
+        \\<tbody>
+        \\<tr>
+        \\<td>zui</td>
+        \\<td>tables</td>
+        \\</tr>
+        \\<tr><td>Akroma</td></tr>
+        \\</tbody>
+        \\</table>
+    ;
+    for ([_]zui.geometry.Size{ .{ .w = 1120, .h = 740 }, min_size }) |size| {
+        var proof: Proof = undefined;
+        try proof.init(std.testing.allocator);
+        defer proof.deinit();
+        try proof.source.signInNow(&proof.model, proof.now_ms);
+        const r = proof.model.roomById("!random:example.org").?;
+        proof.state.show(r);
+        try proof.openSized(size);
+        const formatted = try Formatted.html.parse(proof.model.arena(), source);
+        _ = try r.append(proof.model.arena(), .{ .serial = 0, .event_id = "$table", .sender = "@ines:example.org", .ts = proof.now_ms, .content = .{ .text = .{ .body = source, .formatted = formatted } } });
+        proof.driver.window.invalidate();
+        try proof.wait(16);
+
+        var columns: [4]zui.geometry.Rect = undefined;
+        var column: usize = 0;
+        var count: usize = 0;
+        for (formatted.nodes, 0..) |node, index| switch (node.kind) {
+            .row => column = 0,
+            .cell, .header_cell => {
+                const cell = (try proof.driver.find(.{ .id = .index(index), .in = .named("formatted") })).rect;
+                if (count < columns.len) columns[column] = cell;
+                try std.testing.expectApproxEqAbs(columns[column].x, cell.x, 0.01);
+                try std.testing.expectApproxEqAbs(columns[column].w, cell.w, 0.01);
+                column += 1;
+                count += 1;
+            },
+            else => {},
+        };
+        try std.testing.expectEqual(7, count);
+    }
+}
+
 test "the bar stands at the end of its message, clear of who read it and, over a head, of who read the one above" {
     var proof: Proof = undefined;
     try proof.init(std.testing.allocator);

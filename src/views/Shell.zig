@@ -1796,6 +1796,107 @@ test "the cells of a short row keep to the columns of their table" {
     }
 }
 
+test "a message runs from the side its first letter sets, with its markers, bars and columns" {
+    const Formatted = @import("../Formatted.zig");
+    for ([_]struct { []const u8, ?[]const u8, bool }{
+        .{ "Shalom: שלום.", null, false },
+        .{ "שלום, Ines.", null, true },
+        .{ "Shalom.", "<ul><li>Shalom.</li></ul>", false },
+        .{ "שלום.", "<ul><li>שלום.</li></ul>", true },
+        .{ "שלום.", "<ol><li><p>שלום.</p><ul><li>שלום.</li></ul></li></ol>", true },
+        .{ "Shalom.", "<ul><li>Shalom.<ul><li>Shalom.</li></ul></li></ul>", false },
+        .{ "שלום.", "<h3><b>שלום</b>.</h3>", true },
+        .{ "שלום.", "<blockquote>שלום.</blockquote>", true },
+        .{ "שלום.", "<table><tr><td>שלום.</td><td></td><td></td><td></td></tr></table>", true },
+    }) |case| {
+        const source, const html, const is_right_to_left = case;
+        var proof: Proof = undefined;
+        try proof.init(std.testing.allocator);
+        defer proof.deinit();
+        try proof.source.signInNow(&proof.model, proof.now_ms);
+        const r = proof.model.roomById("!random:example.org").?;
+        proof.state.show(r);
+        try proof.open();
+        const formatted: ?Formatted = if (html) |tree| try Formatted.html.parse(proof.model.arena(), tree) else null;
+        // The second message goes on from the first, so it has no head and
+        // shows its words alone.
+        _ = try r.append(proof.model.arena(), .{ .serial = 0, .event_id = "$first", .sender = "@ines:example.org", .ts = proof.now_ms, .content = .{ .text = .{ .body = "First." } } });
+        _ = try r.append(proof.model.arena(), .{ .serial = 0, .event_id = "$words", .sender = "@ines:example.org", .ts = proof.now_ms, .content = .{ .text = .{ .body = source, .formatted = formatted } } });
+        proof.driver.window.invalidate();
+        try proof.wait(16);
+
+        const message = (try proof.driver.find(.{ .id = .named("message"), .in = .index(r.items.items[r.items.items.len - 1].serial) })).rect;
+        try expectSide(&proof, message, is_right_to_left);
+    }
+}
+
+test "a message quoted over a reply and over its draft runs from the side its first letter sets" {
+    for ([_]struct { []const u8, bool }{ .{ "Shalom: שלום.", false }, .{ "שלום, Ines.", true } }) |case| {
+        const words, const is_right_to_left = case;
+        var proof: Proof = undefined;
+        try proof.init(std.testing.allocator);
+        defer proof.deinit();
+        try proof.source.signInNow(&proof.model, proof.now_ms);
+        const r = proof.model.roomById("!random:example.org").?;
+        proof.state.show(r);
+        try proof.open();
+        _ = try r.append(proof.model.arena(), .{ .serial = 0, .event_id = "$first", .sender = "@ines:example.org", .ts = proof.now_ms, .content = .{ .text = .{ .body = words } } });
+        _ = try r.append(proof.model.arena(), .{ .serial = 0, .event_id = "$reply", .sender = "@sam:example.org", .ts = proof.now_ms, .reply_to = "$first", .content = .{ .text = .{ .body = "Yes." } } });
+        proof.state.replyTo("$first");
+        proof.driver.window.invalidate();
+        try proof.wait(16);
+
+        // The quoted words are under the name of who wrote them.
+        var quoted = (try proof.driver.find(.{ .id = .named("quote"), .in = .index(r.items.items[r.items.items.len - 1].serial) })).rect;
+        quoted.y += quoted.h / 2;
+        quoted.h /= 2;
+        try expectSide(&proof, quoted, is_right_to_left);
+        // Over the draft, under what the draft does and the name.
+        var banner = (try proof.driver.find(.{ .id = .named("banner") })).rect;
+        banner.y += banner.h * 2 / 3;
+        banner.h /= 3;
+        try expectSide(&proof, banner, is_right_to_left);
+    }
+}
+
+test "the draft runs from the side its first letter sets" {
+    var proof: Proof = undefined;
+    try proof.init(std.testing.allocator);
+    defer proof.deinit();
+    try proof.source.signInNow(&proof.model, proof.now_ms);
+    proof.state.show(proof.model.roomById("!random:example.org").?);
+    try proof.open();
+    const w = proof.driver;
+    const draft: zui.testing.Harness.Target = .{ .id = .named("draft") };
+    try w.click(draft);
+
+    try w.typeText("(3) ");
+    try expectSide(&proof, (try w.find(draft)).rect, false);
+    try w.typeText("שלום");
+    try expectSide(&proof, (try w.find(draft)).rect, true);
+    try w.key("shift+enter");
+    try w.typeText("hi");
+    try expectSide(&proof, (try w.find(draft)).rect, true);
+    try w.key("ctrl+a");
+    try w.typeText("Shalom: שלום");
+    try expectSide(&proof, (try w.find(draft)).rect, false);
+}
+
+/// Expects glyphs in `area`, and all of them in its right half, or all in
+/// its left half.
+fn expectSide(proof: *Proof, area: zui.geometry.Rect, is_right: bool) !void {
+    const records = try proof.driver.records(std.testing.allocator);
+    defer std.testing.allocator.free(records);
+    var count: usize = 0;
+    for (records) |record| {
+        const middle = record.rect.y + record.rect.h / 2;
+        if (record.kind != .glyph or record.rect.x < area.x or middle < area.y or middle >= area.y + area.h) continue;
+        count += 1;
+        try std.testing.expectEqual(is_right, record.rect.x > area.x + area.w / 2);
+    }
+    try std.testing.expect(count != 0);
+}
+
 test "the bar stands at the end of its message, clear of who read it and, over a head, of who read the one above" {
     var proof: Proof = undefined;
     try proof.init(std.testing.allocator);

@@ -220,6 +220,16 @@
   overflow-wrap: anywhere;
 }
 
+/* A paragraph runs from the side that its first letter sets, as HTML's
+   `dir="auto"` has it. */
+.body,
+.paragraph {
+  unicode-bidi: plaintext;
+}
+
+.ltr { direction: ltr; }
+.rtl { direction: rtl; }
+
 .emote {
   font-style: italic;
 }
@@ -278,14 +288,23 @@
   padding: 0 4px;
 }
 
+/* Code reads from the left, inside a list that does not too. */
 .code-block {
+  direction: ltr;
   background-color: var(--code-well);
   border-radius: var(--radius-button);
 }
 
 .formatted-quote {
-  border-left: 3px solid var(--line);
   color: var(--ink-secondary);
+}
+.formatted-quote.ltr {
+  border-left: 3px solid var(--line);
+  padding-left: 12px;
+}
+.formatted-quote.rtl {
+  border-right: 3px solid var(--line);
+  padding-right: 12px;
 }
 
 /* A table wider than its message scrolls sideways. */

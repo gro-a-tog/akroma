@@ -70,11 +70,12 @@ pub fn render(composer: *Composer, ui: *Ui, props: Props) !void {
     defer ui.close(row);
     try attach(ui, props);
     var buffer: [128]u8 = undefined;
+    const direction = look.directionOf(state.draft.bytes.items) orelse .left_to_right;
     const result = ui.textArea(.named("draft"), &state.draft.field, .{
         .text = &state.draft.bytes,
         .gpa = state.gpa,
         .placeholder = std.mem.print(&buffer, "Message {s}", .{props.name}) catch "Message",
-        .classes = look.classes.field,
+        .classes = &.{ .named("field"), look.directionClass(direction) },
         .name = "Message",
         .rows = .{ .least = 1, .most = 6 },
         .pastes = pastes,
@@ -256,7 +257,7 @@ fn banner(ui: *Ui, state: *State, what: []const u8, event_id: ?[]const u8, r: *c
         const quoted = r.items.items[index];
         look.text(ui, r.displayName(quoted.sender), look.classes.strong, .{ .overflow = .ellipsis, .max_lines = 1 });
         var buffer: [512]u8 = undefined;
-        look.text(ui, quoted.body() orelse quoted.summary(&buffer), look.classes.secondary, .{ .overflow = .ellipsis, .max_lines = 1, .width = .fill });
+        look.quoted(ui, quoted.body() orelse quoted.summary(&buffer), 1);
     };
     ui.close(words);
     const cancel = look.tool(ui, .named("cancel"), icons.x, "Stop (Escape)", .icon, look.classes.tool_icon);

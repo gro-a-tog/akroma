@@ -636,7 +636,7 @@ fn quote(ui: *Ui, r: *const Room, event_id: []const u8) void {
         .redacted => "This message was deleted.",
         else => quoted.plainText(&buffer) orelse quoted.summary(&buffer),
     };
-    look.text(ui, body, look.classes.secondary, .{ .overflow = .ellipsis, .max_lines = 2, .wrap = .words, .width = .fill });
+    look.quoted(ui, body, 2);
 }
 
 /// The reactions under the message: each key and how many gave it, lit

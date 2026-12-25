@@ -90,6 +90,37 @@ pub fn spacingOf(language: ?[]const u8) ?*const zui.style.TextSpacing {
 
 const languages = [_][]const u8{ "ja", "zh-Hans", "zh-Hant", "ko" };
 
+/// The direction of the first strong letter of `words` (UAX #9, rule P2),
+/// which HTML's `dir="auto"` takes, or null when it has none or is no valid
+/// UTF-8.
+pub fn directionOf(words: []const u8) ?zui.text.Direction {
+    const view = std.unicode.Utf8View.init(words) catch return null;
+    var it = view.iterator();
+    while (it.nextCodepoint()) |code_point| switch (zui.text.bidi.classOf(code_point)) {
+        .left_to_right => return .left_to_right,
+        .right_to_left, .right_to_left_arabic => return .right_to_left,
+        else => {},
+    };
+    return null;
+}
+
+/// Declares the first `max_lines` lines of `words`, which another message
+/// says, from the side their first letter sets.
+pub fn quoted(ui: *Ui, words: []const u8, max_lines: u32) void {
+    const direction = directionOf(words) orelse .left_to_right;
+    const node = ui.open(.{ .direction = .row, .width = .fill, .classes = &.{ directionClass(direction), .named("type-secondary") } });
+    defer ui.close(node);
+    ui.write(words, .{ .overflow = .ellipsis, .max_lines = max_lines, .wrap = .words });
+}
+
+/// The class that has an element, and what it holds, read in `direction`.
+pub fn directionClass(direction: zui.text.Direction) Class {
+    return switch (direction) {
+        .left_to_right => .named("ltr"),
+        .right_to_left => .named("rtl"),
+    };
+}
+
 /// A tool: a button with no face until the pointer is on it, holding an
 /// icon, its name, or both, as `shows` says. One that shows only its icon
 /// tells its name in a tooltip. Its key context, `button`, has Enter press
@@ -153,6 +184,14 @@ pub const classes = struct {
     pub const droplet: []const Class = &.{.named("droplet")};
     pub const field: []const Class = &.{.named("field")};
 };
+
+test directionOf {
+    try std.testing.expectEqual(.left_to_right, directionOf("(3) Shalom: שלום").?);
+    try std.testing.expectEqual(.right_to_left, directionOf("(3) שלום, Ines").?);
+    try std.testing.expectEqual(.right_to_left, directionOf("👋 مرحبا").?);
+    try std.testing.expectEqual(null, directionOf("12:30 👋"));
+    try std.testing.expectEqual(null, directionOf("\xd7"));
+}
 
 test "an avatar's letter skips the sigil and is upper case" {
     try std.testing.expectEqualStrings("A", initial("@ada:example.org"));

@@ -9,6 +9,7 @@ const zui = @import("zui");
 const Ui = zui.Ui;
 const Class = zui.Tape.Class;
 const Formatted = @import("../Formatted.zig");
+const look = @import("look.zig");
 const Message = @import("Message.zig");
 const Room = @import("../Room.zig");
 const media = @import("../media.zig");
@@ -66,8 +67,8 @@ const cell_gap = 16;
 const inline_bounds = [2]f32{ Message.media_width, 240 };
 
 const heading_classes = [6][]const Class{
-    &.{.named("heading-1")}, &.{.named("heading-2")}, &.{.named("heading-3")},
-    &.{.named("heading-4")}, &.{.named("heading-5")}, &.{.named("heading-6")},
+    &.{ .named("paragraph"), .named("heading-1") }, &.{ .named("paragraph"), .named("heading-2") }, &.{ .named("paragraph"), .named("heading-3") },
+    &.{ .named("paragraph"), .named("heading-4") }, &.{ .named("paragraph"), .named("heading-5") }, &.{ .named("paragraph"), .named("heading-6") },
 };
 
 /// The bullet of an item of a list inside as many lists, less one.
@@ -100,7 +101,7 @@ const Writer = struct {
             while (end < it.end and !nodes[end].kind.isBlock()) end = nodes[end].end;
             it.index = end;
             if (w.isBlank(at, end)) continue;
-            const anonymous = w.ui.openParagraph(.{ .id = .index(at), .width = .fill }, .{});
+            const anonymous = w.ui.openParagraph(.{ .id = .index(at), .width = .fill, .classes = comptime &.{.named("paragraph")} }, .{});
             defer w.ui.closeParagraph(anonymous);
             try w.runs(at, end);
         }
@@ -116,12 +117,23 @@ const Writer = struct {
         return true;
     }
 
+    /// The class that has what the node at `at` holds run from the side its
+    /// first strong letter sets.
+    fn directionClass(w: *const Writer, at: u32) Class {
+        const nodes = w.formatted.nodes;
+        for (nodes[at..nodes[at].end]) |node| {
+            if (node.kind != .text) continue;
+            if (look.directionOf(node.text)) |direction| return look.directionClass(direction);
+        }
+        return look.directionClass(.left_to_right);
+    }
+
     fn block(w: *Writer, at: u32) Allocator.Error!void {
         const ui = w.ui;
         const node = w.formatted.nodes[at];
         const children = w.formatted.children(at);
         switch (node.kind) {
-            .paragraph => try w.paragraph(at, &.{}),
+            .paragraph => try w.paragraph(at, comptime &.{.named("paragraph")}),
             .heading => try w.paragraph(at, heading_classes[std.math.clamp(node.number, 1, 6) - 1]),
             .code_block => {
                 const box = ui.open(.{
@@ -141,15 +153,15 @@ const Writer = struct {
                     .id = .index(at),
                     .width = .fill,
                     .gap = block_gap,
-                    .padding = .{ .left = 12, .top = 2, .bottom = 2 },
-                    .classes = comptime &.{.named("formatted-quote")},
+                    .padding = .{ .top = 2, .bottom = 2 },
+                    .classes = &.{ .named("formatted-quote"), w.directionClass(at) },
                 });
                 defer ui.close(box);
                 try w.blocks(children);
             },
             .list, .ordered_list => try w.list(at),
             .table => {
-                const box = ui.open(.{ .id = .index(at), .width = .fill, .gap = 4, .classes = comptime &.{.named("formatted-table")} });
+                const box = ui.open(.{ .id = .index(at), .width = .fill, .gap = 4, .classes = &.{ .named("formatted-table"), w.directionClass(at) } });
                 defer ui.close(box);
                 const around = w.columns;
                 defer w.columns = around;
@@ -218,7 +230,7 @@ const Writer = struct {
         var number = node.number;
         var it = w.formatted.children(at);
         while (it.next()) |child| {
-            const row = ui.open(.{ .id = .index(child), .direction = .row, .width = .fill, .gap = 6 });
+            const row = ui.open(.{ .id = .index(child), .direction = .row, .width = .fill, .gap = 6, .classes = &.{w.directionClass(child)} });
             defer ui.close(row);
             const marker = ui.openParagraph(.{
                 .width = .{ .fixed = if (is_ordered) 22 else 12 },

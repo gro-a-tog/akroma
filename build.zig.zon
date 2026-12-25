@@ -6,17 +6,17 @@
     .dependencies = .{
         // zui and the Meniscus sheets, taken as any program takes them.
         .zui = .{
-            .url = "git+https://github.com/gro-a-tog/zui#a70b14a7b70c02467f28f4540813bb3c991bf162",
-            .hash = "zui-0.0.0-KHwaPD4x1gAC6SoeOP7I6k4sC3J4MYQb1xxLyIOdWQmu",
+            .url = "git+https://github.com/gro-a-tog/zui#8a58eef83e359022f61d1830d2f69c14aa4ef38b",
+            .hash = "zui-0.0.0-KHwaPOyH-gDuYIstrFSkrn-sJSUAu7ePq6M5OhBZTZDy",
         },
         .meniscus = .{
-            .url = "git+https://github.com/gro-a-tog/meniscus#4d91416068ffda4bd16a223ba72e3ca2cdd7fb4a",
-            .hash = "meniscus-0.0.0-xbK-h4uKAABdOxGJdSzdmwTZqKqi5wz8IcFpxZtVidFE",
+            .url = "git+https://github.com/gro-a-tog/meniscus#a21500adb12e169eab0e194a252f6d891fea6329",
+            .hash = "meniscus-0.0.0-xbK-hz-KAABtDA8CDp7XNuI9U0yX2rTgg9SRft7boBA1",
         },
         // matrix-sdk, which brings olm.
         .matrix_sdk = .{
-            .url = "git+https://github.com/gro-a-tog/matrix-sdk#3c47dd1196786b4dea6e4a7eefb1952b939dea8e",
-            .hash = "matrix_sdk-0.0.0-B_-fslQSGAB3S0qSBeRE-SN5Y4hXodYQZa80nQNOn32j",
+            .url = "git+https://github.com/gro-a-tog/matrix-sdk#a35647cd53b5858a9eeba650e9cb2368d94ffd5c",
+            .hash = "matrix_sdk-0.0.0-B_-fsjsSGAB6H-xkEiqyPklGJKnrxDhh-PLolgYiUaC4",
         },
     },
     .paths = .{

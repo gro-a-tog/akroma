@@ -1949,7 +1949,8 @@ fn expectSide(proof: *Proof, area: zui.geometry.Rect, is_right: bool) !void {
     var count: usize = 0;
     for (records) |record| {
         const middle = record.rect.y + record.rect.h / 2;
-        if (record.kind != .glyph or record.rect.x < area.x or middle < area.y or middle >= area.y + area.h) continue;
+        if (record.kind != .glyph or middle < area.y or middle >= area.y + area.h) continue;
+        if (record.rect.x < area.x or record.rect.x >= area.x + area.w) continue;
         count += 1;
         try std.testing.expectEqual(is_right, record.rect.x > area.x + area.w / 2);
     }

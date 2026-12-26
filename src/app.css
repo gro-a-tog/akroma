@@ -89,6 +89,12 @@
   color: var(--ink-strong);
 }
 
+/* The list clips its rows, so the ring runs inside the row, as a
+   message's does. */
+.room-row:focus-visible {
+  outline-offset: -2px;
+}
+
 .invite-row {
   border-radius: var(--radius-chip);
   background-color: var(--wash);

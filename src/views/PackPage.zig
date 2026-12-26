@@ -259,14 +259,14 @@ fn toggle(ui: *Ui, id: zui.Tape.Id, name: []const u8, width: zui.style.Sizing, i
         .clickable = true,
         .focusable = true,
         .key_context = look.button_context,
-        .classes = if (is_on) comptime &.{ .named("switch"), .named("on") } else comptime &.{.named("switch")},
+        .classes = comptime &.{.named("pack-switch")},
     });
     defer ui.close(node);
     const words = ui.open(.{ .classes = comptime &.{.named("switch-name")} });
     ui.write(name, .{});
     ui.close(words);
-    const track = ui.open(.{ .width = .{ .fixed = 34 }, .height = .{ .fixed = 20 }, .padding = .all(2), .classes = comptime &.{.named("switch-track")} });
-    ui.close(ui.open(.{ .width = .{ .fixed = 16 }, .height = .{ .fixed = 16 }, .classes = comptime &.{.named("switch-knob")} }));
+    const track = ui.open(.{ .classes = if (is_on) comptime &.{ .named("switch"), .named("on") } else comptime &.{.named("switch")} });
+    ui.close(ui.open(.{ .classes = comptime &.{.named("switch-knob")} }));
     ui.close(track);
     ui.describe(node, .{ .role = .check_box, .name = name, .checked = if (is_on) .on else .off });
     return ui.wasClicked(node);

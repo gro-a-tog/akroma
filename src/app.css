@@ -7,6 +7,22 @@
 
 @import "meniscus/meniscus.css";
 
+/* A hover follows the pointer down a list of rooms, so it fades in less
+   time than Meniscus gives it. */
+:root {
+  --duration-small: 90ms;
+}
+
+/* Darker greys than Meniscus's, for small text at a contrast of 4.5 to 1
+   (WCAG 1.4.3). The first has the least on an invite, the second in a
+   field. */
+@media (prefers-color-scheme: light) {
+  :root {
+    --ink-secondary: #54585a;
+    --ink-tertiary: #5e6264;
+  }
+}
+
 /* The window. */
 /* The panes take the glass's ink from the shell, since the glass is a
    layer behind them (Shell.zig says why). */
@@ -110,10 +126,18 @@
    paper, inset from the glass around it as the reference's editor is. The
    sheet clips what it holds to its rounded corners (css-backgrounds-3
    §corner-clipping), so the timeline and the composer paint up to its
-   edge. */
+   edge. These paint one flat color, so the sheet drops its gradient, and
+   in the light it is Meniscus's warm paper. */
 .room-sheet {
   margin: 0 11px 11px;
   overflow: hidden;
+  background-image: none;
+}
+
+@media (prefers-color-scheme: light) {
+  .room-sheet {
+    --paper: var(--paper-sand);
+  }
 }
 
 /* With no room open, an empty sheet where the room would be. */
@@ -968,7 +992,7 @@ dialog::backdrop {
 }
 
 .segment:focus-visible,
-.switch:focus-visible {
+.pack-switch:focus-visible {
   outline: 2px solid var(--focus-ring);
   outline-offset: 2px;
 }
@@ -1006,34 +1030,12 @@ dialog::backdrop {
   outline-offset: 1px;
 }
 
-.switch {
+.pack-switch {
   padding: 4px 0;
   border-radius: var(--radius-chip);
   color: var(--ink-secondary);
   font-size: var(--type-caption);
   cursor: pointer;
-}
-
-.switch-track {
-  border-radius: 999px;
-  background-color: color-mix(in srgb, var(--ink) 22%, var(--paper));
-  transition: background-color var(--duration-small) var(--ease-out);
-}
-
-.switch.on .switch-track {
-  background-color: var(--accent);
-}
-
-.switch-knob {
-  border-radius: 999px;
-  background-color: #ffffff;
-  box-shadow: var(--shadow);
-  transform: translateX(0);
-  transition: transform var(--duration-small) var(--ease-out);
-}
-
-.switch.on .switch-knob {
-  transform: translateX(14px);
 }
 
 /* A narrow window has no room for the wide padding of a card. The emoji of
@@ -1059,6 +1061,11 @@ dialog::backdrop {
 
   .pack-shortcode {
     flex: 1 1 0;
+  }
+
+  .pack-card .segment {
+    padding: 0 4px;
+    font-size: var(--type-caption);
   }
 
   .pack-row .switch-name,

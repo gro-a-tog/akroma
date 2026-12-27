@@ -140,9 +140,11 @@
   }
 }
 
-/* With no room open, an empty sheet where the room would be. */
+/* With no room open, an empty sheet where the room would be, in the one
+   color that Meniscus gives it. */
 .room-pane.paper-empty {
   margin: 11px;
+  background-image: none;
 }
 
 .chip.encrypted {

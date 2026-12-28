@@ -25,11 +25,14 @@
 
 /* Lighter ones for the same in the dark. The first has the least on an
    invite, the second on the message that a draft answers. Frost takes the
-   light of what is behind it, so its greys are lighter still. */
+   light of what is behind it, so its greys are lighter still. zui's black
+   scrollbar gives way to one of 3 to 1 with what it runs over (WCAG
+   1.4.11). */
 @media (prefers-color-scheme: dark) {
   :root {
     --ink-secondary: #aebac5;
     --ink-tertiary: #9ca7b1;
+    scrollbar-color: rgb(255 255 255 / 50%) rgb(0 0 0 / 25%);
   }
 
   .frost {

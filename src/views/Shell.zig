@@ -2579,3 +2579,62 @@ test "the menu of a message copies what is selected, which stays selected" {
     try w.key("ctrl+c");
     try std.testing.expectEqualStrings(selected, try copied(w));
 }
+
+test "a selection that is dragged up past the first message that shows stays in the timeline" {
+    var proof: Proof = undefined;
+    try proof.init(std.testing.allocator);
+    defer proof.deinit();
+    const r = try addTalk(&proof, 80);
+    try proof.open();
+    const w = proof.driver;
+    try proof.wait(16);
+    const last = try partOf(w, r, 79, .named("message"));
+    const list = (try w.find(.{ .id = .named("messages") })).rect;
+    const from: zui.geometry.Point = .{ .x = last.x + last.w - 1, .y = last.y + last.h - 1 };
+    const above: zui.geometry.Point = .{ .x = list.x + 90, .y = list.y - 30 };
+    try w.act(&.{
+        .{ .pointer_move = from },
+        .{ .pointer_button = .{ .position = from, .button = .left, .pressed = true } },
+        .{ .pointer_move = above },
+    });
+    // It scrolls while the pointer is held above the list.
+    for (0..60) |_| try proof.wait(16);
+    try std.testing.expectError(error.TargetNotFound, w.find(.{ .id = .named("message"), .in = .index(r.items.items[79].serial) }));
+    try w.act(&.{.{ .pointer_button = .{ .position = above, .button = .left, .pressed = false } }});
+    try w.key("ctrl+c");
+    const text = try copied(w);
+    var wanted: std.Io.Writer.Allocating = .init(std.testing.allocator);
+    defer wanted.deinit();
+    try wordsOf(&proof, &wanted.writer, r, 0, 80);
+    // A run of rows that ends with the last, and not the name of the room
+    // in the header above the list.
+    try std.testing.expect(std.mem.endsWith(u8, wanted.written(), text[text.len - 200 ..]));
+    try std.testing.expect(text.len < wanted.written().len);
+    try std.testing.expect(std.mem.find(u8, text, "Talk") == null);
+}
+
+test "a selection stays on its messages when older ones come in front" {
+    var proof: Proof = undefined;
+    try proof.init(std.testing.allocator);
+    defer proof.deinit();
+    try proof.source.signInNow(&proof.model, proof.now_ms);
+    const r = proof.model.roomById("!zig:example.org").?;
+    try proof.state.show(r);
+    try proof.openSized(.{ .w = 1120, .h = 2400 });
+    const w = proof.driver;
+    try proof.wait(16);
+    const count = r.items.items.len;
+    const a = r.items.items[count - 9].serial;
+    const b = r.items.items[count - 2].serial;
+    const from = (try w.find(.{ .id = .named("message"), .in = .index(a) })).rect;
+    const to = (try w.find(.{ .id = .named("message"), .in = .index(b) })).rect;
+    try dragBetween(w, .{ .x = from.x + 1, .y = from.y + 1 }, .{ .x = to.x + to.w - 1, .y = to.y + to.h - 1 });
+    try w.key("ctrl+c");
+    const before = try std.testing.allocator.dupe(u8, try copied(w));
+    defer std.testing.allocator.free(before);
+    try w.scroll(.{ .id = .named("messages") }, .{ .x = 0, .y = -4000 });
+    for (0..40) |_| try proof.wait(100);
+    try std.testing.expect(r.items.items.len > count);
+    try w.key("ctrl+c");
+    try std.testing.expectEqualStrings(before, try copied(w));
+}

@@ -23,6 +23,21 @@
   }
 }
 
+/* Lighter ones for the same in the dark. The first has the least on an
+   invite, the second on the message that a draft answers. Frost takes the
+   light of what is behind it, so its greys are lighter still. */
+@media (prefers-color-scheme: dark) {
+  :root {
+    --ink-secondary: #aebac5;
+    --ink-tertiary: #9ca7b1;
+  }
+
+  .frost {
+    --ink-secondary: var(--ink-glass);
+    --ink-tertiary: #aebac5;
+  }
+}
+
 /* The window. */
 /* The panes take the glass's ink from the shell, since the glass is a
    layer behind them (Shell.zig says why). */

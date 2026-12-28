@@ -44,6 +44,7 @@ pub fn render(shell: *Shell, ui: *Ui, props: Props) !void {
 
     if (model.session == null) {
         state.dropPacks();
+        state.dropDrafts();
         _ = ui.mount(sign_in, .{ .model = model, .state = state, .revision = model.revision, .state_revision = state.revision }, .{
             .id = .named("sign-in"),
             .width = .fill,
@@ -62,7 +63,10 @@ pub fn render(shell: *Shell, ui: *Ui, props: Props) !void {
     try shell.takeActions(ui, model, state);
     const shown: ?*Room = if (state.shown) |key| model.room(key) else null;
     // A room left or forgotten is shown no more.
-    if (shown == null and state.shown != null) state.showList();
+    if (shown == null) if (state.shown) |gone| {
+        state.dropDraft(gone);
+        state.showList();
+    };
 
     // The window's glass is the shell around the panes, so a video in the
     // timeline plays inside its backdrop filter.
@@ -169,8 +173,8 @@ fn panes(ui: *Ui, model: *Model, state: *State, shown: ?*Room) !void {
             .revision = r.revision,
             .packs_revision = model.packs_revision,
             .is_members_shown = state.is_members_shown,
-            .reply_to = state.reply_to,
-            .editing = state.editing,
+            .reply_to = state.draft.reply_to,
+            .editing = state.draft.editing,
             .watching = state.shownVideo(),
             .now_ms = state.now_ms,
             .inviting = model.inviting,
@@ -199,20 +203,20 @@ fn takeActions(shell: *Shell, ui: *Ui, model: *Model, state: *State) !void {
     } else null else null;
 
     // The room the user made shows, ready for its first message.
-    if (model.takeCreated()) |key| if (model.room(key)) |r| state.show(r);
+    if (model.takeCreated()) |key| if (model.room(key)) |r| try state.show(r);
     if (ui.wasAction(keys.actions.find_room)) {
         state.find();
     }
     if (ui.wasAction(keys.actions.next_room) and list.len != 0) {
-        state.show(list[if (place) |at| @min(at + 1, list.len - 1) else 0]);
+        try state.show(list[if (place) |at| @min(at + 1, list.len - 1) else 0]);
     }
     if (ui.wasAction(keys.actions.previous_room) and list.len != 0) {
-        state.show(list[if (place) |at| at -| 1 else 0]);
+        try state.show(list[if (place) |at| at -| 1 else 0]);
     }
     if (ui.actionData(keys.JumpToRoom)) |jump| {
         if (jump.key) |key| {
-            if (model.room(key)) |r| state.show(r);
-        } else if (jump.place < list.len) state.show(list[jump.place]);
+            if (model.room(key)) |r| try state.show(r);
+        } else if (jump.place < list.len) try state.show(list[jump.place]);
     }
     if (ui.wasAction(keys.actions.toggle_members) and state.shown != null) state.toggleMembers();
     if (ui.wasAction(keys.actions.back)) state.showList();
@@ -378,7 +382,7 @@ pub const Proof = struct {
 
     /// Shows `r`, as a pick in the room list does, and lets one frame pass.
     fn switchTo(proof: *Proof, r: *Room) !void {
-        proof.state.show(r);
+        try proof.state.show(r);
         proof.driver.window.invalidate();
         try proof.wait(1);
     }
@@ -419,7 +423,7 @@ test "the demo account signs in, a room is chosen by keyboard, and a message sen
     try w.typeText("Hello from the harness");
     try w.key("enter");
     try std.testing.expectEqual(before + 1, r.items.items.len);
-    try std.testing.expectEqualStrings("", proof.state.draft.bytes.items);
+    try std.testing.expectEqualStrings("", proof.state.draft.text.bytes.items);
     try w.expectText("Hello from the harness");
     try proof.wait(Proof.Source.delays.echo);
     try std.testing.expectEqual(Room.SendState.remote, r.items.items[before].send_state);
@@ -471,7 +475,7 @@ test "older messages load above the one at the top, which stays where it was" {
     defer proof.deinit();
     try proof.source.signInNow(&proof.model, proof.now_ms);
     const r = proof.model.roomById("!zig:example.org").?;
-    proof.state.show(r);
+    try proof.state.show(r);
     try proof.open();
     const w = proof.driver;
 
@@ -508,7 +512,7 @@ test "a room shown again stands where it was left, and at its end with what came
     try proof.source.signInNow(&proof.model, proof.now_ms);
     const zig = proof.model.roomById("!zig:example.org").?;
     const ines = proof.model.roomById("!ines:example.org").?;
-    proof.state.show(zig);
+    try proof.state.show(zig);
     try proof.open();
     const w = proof.driver;
     try proof.wait(16);
@@ -564,7 +568,7 @@ test "a message the user sends brings the timeline to its end, which another mem
     defer proof.deinit();
     try proof.source.signInNow(&proof.model, proof.now_ms);
     const zig = proof.model.roomById("!zig:example.org").?;
-    proof.state.show(zig);
+    try proof.state.show(zig);
     try proof.open();
     const w = proof.driver;
     const far: zui.geometry.Point = .{ .x = 0, .y = -1500 };
@@ -605,7 +609,7 @@ test "a message taller than the timeline shows its end once the user sent it, an
     defer proof.deinit();
     try proof.source.signInNow(&proof.model, proof.now_ms);
     const zig = proof.model.roomById("!zig:example.org").?;
-    proof.state.show(zig);
+    try proof.state.show(zig);
     try proof.open();
     const w = proof.driver;
     const list: zui.testing.Harness.Target = .{ .id = .named("messages") };
@@ -633,7 +637,7 @@ test "a room left after a scroll that needs no other rows stands where that scro
     try proof.source.signInNow(&proof.model, proof.now_ms);
     const zig = proof.model.roomById("!zig:example.org").?;
     const ines = proof.model.roomById("!ines:example.org").?;
-    proof.state.show(zig);
+    try proof.state.show(zig);
     try proof.open();
     const w = proof.driver;
     try proof.wait(16);
@@ -690,7 +694,7 @@ test "the list of packs shows the one just made, however far down it was" {
         pack.place = .{ .room_id = "!ines:example.org", .state_key = key };
     }
     try model.setRoomPacks(model.roomById("!ines:example.org").?, &packs);
-    proof.state.show(r);
+    try proof.state.show(r);
     try proof.open();
     const w = proof.driver;
     const delays = Proof.Source.delays;
@@ -734,7 +738,7 @@ test "the smallest window holds the sign-in card, the packs and their editor" {
     try proof.expectCardFits();
 
     try proof.source.signInNow(&proof.model, proof.now_ms);
-    proof.state.show(proof.model.roomById("!random:example.org").?);
+    try proof.state.show(proof.model.roomById("!random:example.org").?);
     w.window.invalidate();
     try proof.wait(16);
     try w.click(.{ .id = .named("room-menu") });
@@ -758,7 +762,7 @@ test "reactions that fill a line go on to the next" {
     for ([_][]const u8{ "a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k", "l" }) |key| {
         try proof.model.toggleReaction(r, newest, key);
     }
-    proof.state.show(r);
+    try proof.state.show(r);
     try proof.openSized(min_size);
     try proof.wait(16);
 
@@ -776,7 +780,7 @@ test "a pack is made in a room, changed, used in every room, and deleted" {
     const model = &proof.model;
     const r = model.roomById("!random:example.org").?;
     const other = model.roomById("!ines:example.org").?;
-    proof.state.show(r);
+    try proof.state.show(r);
     try proof.open();
     const w = proof.driver;
     try proof.wait(16);
@@ -887,7 +891,7 @@ test "a picture pasted into the composer asks before it goes, and Ctrl+Shift+V p
     defer proof.deinit();
     try proof.source.signInNow(&proof.model, proof.now_ms);
     const r = proof.model.roomById("!ines:example.org").?;
-    proof.state.show(r);
+    try proof.state.show(r);
     try proof.open();
     const w = proof.driver;
     try proof.wait(16);
@@ -927,7 +931,7 @@ test "a picture pasted into the composer asks before it goes, and Ctrl+Shift+V p
     try w.key("ctrl+shift+v");
     try pasteFromClipboard(w, .init(.{ .png = true, .text = true }), png, "plain words");
     try std.testing.expectEqual(null, proof.state.pasted);
-    try std.testing.expectEqualStrings("plain words", proof.state.draft.bytes.items);
+    try std.testing.expectEqualStrings("plain words", proof.state.draft.text.bytes.items);
 }
 
 test "a colon and a name offer custom emoticons, which the keys pick, and the message shows the picture" {
@@ -940,7 +944,7 @@ test "a colon and a name offer custom emoticons, which the keys pick, and the me
     const r = proof.model.roomById("!wayland:example.org").?;
     try proof.switchTo(r);
     try proof.wait(16);
-    const draft = &proof.state.draft;
+    const draft = &proof.state.draft.text;
     const before = r.items.items.len;
 
     // Down goes past the account's cat to the room's, and the list says
@@ -966,14 +970,14 @@ test "a colon and a name offer custom emoticons, which the keys pick, and the me
     try std.testing.expectEqualStrings("so :cat: :cat/cats: ", draft.bytes.items);
 
     // Escape closes the list and leaves the reply, which the next drops.
-    proof.state.reply_to = r.items.items[0].event_id;
+    proof.state.draft.reply_to = r.items.items[0].event_id;
     try w.typeText(":mo");
     try w.expectText(":mountains:");
     try w.key("escape");
     try w.expectNoText(":mountains:");
-    try std.testing.expect(proof.state.reply_to != null);
+    try std.testing.expect(proof.state.draft.reply_to != null);
     try w.key("escape");
-    try std.testing.expectEqual(null, proof.state.reply_to);
+    try std.testing.expectEqual(null, proof.state.draft.reply_to);
 
     // Enter sends again, with a picture for each name picked and none for
     // the one that was only typed.
@@ -1027,7 +1031,7 @@ test "the emoticon tool opens every emoticon, a click picks one, and a press out
     try w.typeText("many_1");
     try w.expectNoText(":cat_gray:");
     try w.click(.{ .id = .index(2), .in = .named("rows") });
-    try std.testing.expectEqualStrings(":many_12: ", proof.state.draft.bytes.items);
+    try std.testing.expectEqualStrings(":many_12: ", proof.state.draft.text.bytes.items);
     try std.testing.expect(try w.isFocused(proof.draft()));
     try w.expectNoText(":many_13:");
 
@@ -1066,7 +1070,7 @@ test "the sticker tool opens the stickers, which a click or the keys send, as a 
     // Enter sends nothing before a sticker is chosen, and Escape goes back
     // to the draft, whose words and reply stay.
     try w.typeText("wait");
-    proof.state.reply_to = r.items.items[0].event_id;
+    proof.state.draft.reply_to = r.items.items[0].event_id;
     try w.click(tool);
     try std.testing.expect(try w.isFocused(.{ .id = .named("find") }));
     try w.expectText("Cats");
@@ -1078,7 +1082,7 @@ test "the sticker tool opens the stickers, which a click or the keys send, as a 
     try proof.wait(16);
     try std.testing.expectError(error.TargetNotFound, w.find(picker));
     try std.testing.expect(try w.isFocused(draft));
-    try std.testing.expect(proof.state.reply_to != null);
+    try std.testing.expect(proof.state.draft.reply_to != null);
 
     // A click sends the last of the big cats at once, and the draft waits.
     try w.click(tool);
@@ -1088,8 +1092,8 @@ test "the sticker tool opens the stickers, which a click or the keys send, as a 
     const first = r.items.items[before];
     try std.testing.expectEqualStrings("a big cat at midnight", first.content.sticker.body);
     try std.testing.expectEqualStrings(r.items.items[0].event_id, first.reply_to.?);
-    try std.testing.expectEqual(null, proof.state.reply_to);
-    try std.testing.expectEqualStrings("wait", proof.state.draft.bytes.items);
+    try std.testing.expectEqual(null, proof.state.draft.reply_to);
+    try std.testing.expectEqualStrings("wait", proof.state.draft.text.bytes.items);
     try std.testing.expectError(error.TargetNotFound, w.find(picker));
     try std.testing.expect(try w.isFocused(draft));
 
@@ -1158,7 +1162,7 @@ test "a video goes over the whole window in fullscreen and back to its message, 
         .ts = proof.now_ms,
         .content = .{ .video = .{ .source = .{ .url = "mxc://example.org/film" }, .name = "film.mp4", .width = 1280, .height = 720, .duration_ms = 16_400 } },
     });
-    proof.state.show(r);
+    try proof.state.show(r);
     try proof.open();
     const w = proof.driver;
     const asked = &w.window.core.shell.asked;
@@ -1252,7 +1256,7 @@ test "a video and a sound take the keys from the button that played them, and le
                 else => unreachable,
             },
         });
-        proof.state.show(r);
+        try proof.state.show(r);
         try proof.open();
         // The message field takes the focus as the room opens.
         try proof.wait(16);
@@ -1301,7 +1305,7 @@ test "a video and a sound take the keys from the button that played them, and le
             try std.testing.expect(try w.isFocused(draft));
             try w.key("space");
             _ = try w.findAccessible(pause);
-            try std.testing.expectEqualStrings("one ", proof.state.draft.bytes.items);
+            try std.testing.expectEqualStrings("one ", proof.state.draft.text.bytes.items);
         } else {
             try std.testing.expect(try w.isFocused(player));
             try w.key("space");
@@ -1355,7 +1359,7 @@ test "a portrait video shows whole in the timeline, with every corner of its box
         .ts = proof.now_ms,
         .content = .{ .video = .{ .source = .{ .url = "mxc://example.org/film" }, .name = "film.mp4", .width = 1080, .height = 1920 } },
     });
-    proof.state.show(r);
+    try proof.state.show(r);
     // The theater closed, so the message's view takes the player.
     const player = try zui.video.Player.createMade(std.testing.allocator, std.testing.io, .{ .width = 1080, .height = 1920, .count = 4 });
     proof.state.watch(.{ .room = r.key, .event_id = "$film", .player = player, .held = null });
@@ -1382,7 +1386,7 @@ test "a click opens the room's menu, whose last item asks before leaving" {
     defer proof.deinit();
     try proof.source.signInNow(&proof.model, proof.now_ms);
     const r = proof.model.roomById("!ines:example.org").?;
-    proof.state.show(r);
+    try proof.state.show(r);
     try proof.open();
     const w = proof.driver;
 
@@ -1416,7 +1420,7 @@ test "the room's menu and its composer offer only what the power levels allow" {
     const r = proof.model.roomById("!ines:example.org").?;
     r.allowed.invite = false;
     r.allowed.send = false;
-    proof.state.show(r);
+    try proof.state.show(r);
     try proof.open();
     const w = proof.driver;
 
@@ -1442,7 +1446,7 @@ test "a click on a picture shows it over the whole window, which a click on its 
     try proof.init(std.testing.allocator);
     defer proof.deinit();
     try proof.source.signInNow(&proof.model, proof.now_ms);
-    proof.state.show(proof.model.roomById("!zig:example.org").?);
+    try proof.state.show(proof.model.roomById("!zig:example.org").?);
     try proof.open();
     const w = proof.driver;
 
@@ -1481,7 +1485,7 @@ test "Ctrl+K finds a room by its name, and Enter opens it" {
     try proof.init(std.testing.allocator);
     defer proof.deinit();
     try proof.source.signInNow(&proof.model, proof.now_ms);
-    proof.state.show(proof.model.roomById("!ines:example.org").?);
+    try proof.state.show(proof.model.roomById("!ines:example.org").?);
     try proof.open();
     const w = proof.driver;
     try proof.wait(16);
@@ -1504,7 +1508,7 @@ test "what is typed right after a key or a click that moves the focus goes where
     defer proof.deinit();
     try proof.source.signInNow(&proof.model, proof.now_ms);
     const r = proof.model.roomById("!zig:example.org").?;
-    proof.state.show(r);
+    try proof.state.show(r);
     try proof.open();
     try proof.wait(16);
     const w = proof.driver;
@@ -1518,7 +1522,7 @@ test "what is typed right after a key or a click that moves the focus goes where
         .{ .text = .init("i") },
     });
     try std.testing.expectEqualStrings("i", proof.state.filter.bytes.items);
-    try std.testing.expectEqualStrings("", proof.state.draft.bytes.items);
+    try std.testing.expectEqualStrings("", proof.state.draft.text.bytes.items);
     try w.typeText("nes");
 
     // The field of the room that Enter shows comes with the next frame.
@@ -1536,7 +1540,7 @@ test "what is typed right after a key or a click that moves the focus goes where
     try std.testing.expect(!try w.isFocused(proof.draft()));
     try w.key("escape");
     try w.typeText("hello");
-    try std.testing.expectEqualStrings("hello", proof.state.draft.bytes.items);
+    try std.testing.expectEqualStrings("hello", proof.state.draft.text.bytes.items);
 }
 
 test "a dialog over a scrolled timeline takes the wheel and Tab, and Escape or a press outside closes it" {
@@ -1545,7 +1549,7 @@ test "a dialog over a scrolled timeline takes the wheel and Tab, and Escape or a
     try proof.init(std.testing.allocator);
     defer proof.deinit();
     try proof.source.signInNow(&proof.model, proof.now_ms);
-    proof.state.show(proof.model.roomById("!zig:example.org").?);
+    try proof.state.show(proof.model.roomById("!zig:example.org").?);
     proof.model.trust.setSecurity(.{ .has_identity = true, .is_verified = true, .holds_keys = true, .has_backup = true, .is_backing_up = true, .has_storage = true }, &.{});
     try proof.open();
     const w = proof.driver;
@@ -1590,7 +1594,7 @@ test "a dialog that an offer opens gives the focus back to the offer when it clo
     try proof.init(std.testing.allocator);
     defer proof.deinit();
     try proof.source.signInNow(&proof.model, proof.now_ms);
-    proof.state.show(proof.model.roomById("!security:example.org").?);
+    try proof.state.show(proof.model.roomById("!security:example.org").?);
     proof.model.trust.setSecurity(.{ .has_identity = true, .has_storage = true }, &.{});
     try proof.open();
     // The message field takes the focus as the room opens.
@@ -1639,7 +1643,7 @@ test "a dialog dims the whole window under it, whichever view declares it" {
     try proof.init(std.testing.allocator);
     defer proof.deinit();
     try proof.source.signInNow(&proof.model, proof.now_ms);
-    proof.state.show(proof.model.roomById("!security:example.org").?);
+    try proof.state.show(proof.model.roomById("!security:example.org").?);
     proof.model.trust.setSecurity(.{ .has_identity = true, .has_storage = true }, &.{});
     try proof.open();
     const w = proof.driver;
@@ -1665,7 +1669,7 @@ test "Enter opens a message's menu, and presses the item that has the focus" {
     defer proof.deinit();
     try proof.source.signInNow(&proof.model, proof.now_ms);
     const r = proof.model.roomById("!zig:example.org").?;
-    proof.state.show(r);
+    try proof.state.show(r);
     try proof.open();
     const w = proof.driver;
 
@@ -1687,7 +1691,7 @@ test "Enter opens a message's menu, and presses the item that has the focus" {
     _ = try w.find(reply);
     try w.focus(reply);
     try w.key("enter");
-    try std.testing.expect(proof.state.reply_to != null);
+    try std.testing.expect(proof.state.draft.reply_to != null);
     try std.testing.expectError(error.TargetNotFound, w.find(reply));
     try std.testing.expect(try w.isFocused(proof.draft()));
 }
@@ -1698,7 +1702,7 @@ test "a press of the right button on a picture or a reaction opens the menu of i
     defer proof.deinit();
     try proof.source.signInNow(&proof.model, proof.now_ms);
     const r = proof.model.roomById("!zig:example.org").?;
-    proof.state.show(r);
+    try proof.state.show(r);
     try proof.open();
     const w = proof.driver;
     const reply: zui.testing.Harness.Target = .{ .id = .named("reply"), .in = .named("menu") };
@@ -1721,13 +1725,68 @@ test "a press of the right button on a picture or a reaction opens the menu of i
     try std.testing.expectEqual(given, r.items.items[at].reactions.items[0].senders.items.len);
 }
 
+test "what is left unsent in a room waits there, with its caret and the message it answers, until it is sent" {
+    var proof: Proof = undefined;
+    try proof.init(std.testing.allocator);
+    defer proof.deinit();
+    try proof.source.signInNow(&proof.model, proof.now_ms);
+    const zig = proof.model.roomById("!zig:example.org").?;
+    const ines = proof.model.roomById("!ines:example.org").?;
+    try proof.state.show(zig);
+    try proof.open();
+    const w = proof.driver;
+    const draft = &proof.state.draft;
+    const field = &draft.text.field;
+    try proof.wait(16);
+    proof.state.replyTo(zig.items.items[0].event_id);
+    try w.typeText("Hello there");
+    for (0..5) |_| try w.key("left");
+    try proof.source.serve(&proof.model, proof.now_ms);
+
+    // The other room starts empty, and what is sent there leaves this one's.
+    try proof.switchTo(ines);
+    try proof.wait(16);
+    try std.testing.expectEqualStrings("", draft.text.bytes.items);
+    try std.testing.expectEqual(null, draft.reply_to);
+    try w.typeText("Hi");
+    try w.key("enter");
+    try std.testing.expectEqualStrings("Hi", ines.latest().?.body().?);
+    try std.testing.expectEqual(null, ines.latest().?.reply_to);
+    try proof.source.serve(&proof.model, proof.now_ms);
+
+    // Back in its room it goes on where the caret was, and coming back is
+    // no typing.
+    proof.state.showList();
+    try proof.switchTo(zig);
+    try proof.wait(16);
+    for (proof.model.requests.items) |request| try std.testing.expect(request != .typing);
+    try std.testing.expectEqualStrings("Hello there", draft.text.bytes.items);
+    try std.testing.expectEqual(6, field.caret);
+    try std.testing.expectEqualStrings(zig.items.items[0].event_id, draft.reply_to.?);
+    try w.typeText("over ");
+    try w.key("enter");
+    try std.testing.expectEqualStrings("Hello over there", zig.latest().?.body().?);
+    try std.testing.expectEqualStrings(zig.items.items[0].event_id, zig.latest().?.reply_to.?);
+
+    // Sent, it is forgotten, and so is one that the user cleared.
+    try proof.switchTo(ines);
+    try proof.switchTo(zig);
+    try proof.wait(16);
+    try std.testing.expect(draft.reply_to == null and draft.text.bytes.items.len == 0);
+    try w.typeText("Never mind");
+    try w.key("ctrl+a");
+    try w.key("delete");
+    try proof.switchTo(ines);
+    try std.testing.expectEqual(0, proof.state.drafts.count());
+}
+
 test "the message under the pointer shows its tools, and each does what it says" {
     var proof: Proof = undefined;
     try proof.init(std.testing.allocator);
     defer proof.deinit();
     try proof.source.signInNow(&proof.model, proof.now_ms);
     const r = proof.model.roomById("!zig:example.org").?;
-    proof.state.show(r);
+    try proof.state.show(r);
     const arena = proof.model.arena();
     var serials: [3]u64 = undefined;
     for (&serials, [_][]const u8{ "@ines:example.org", proof.model.userId(), proof.model.userId() }, [_][]const u8{ "$theirs", "$mine", "$continued" }) |*serial, sender, event_id| {
@@ -1766,7 +1825,7 @@ test "the message under the pointer shows its tools, and each does what it says"
     try std.testing.expectEqualStrings("Words to copy", w.takeCopy(.clipboard) orelse "");
 
     try click(w, theirs, .reply);
-    try std.testing.expectEqualStrings("$theirs", proof.state.reply_to.?);
+    try std.testing.expectEqualStrings("$theirs", proof.state.draft.reply_to.?);
 
     // Someone else's message has no tool to edit it, nor one to delete it
     // where the room's power levels do not allow that.
@@ -1782,7 +1841,7 @@ test "the message under the pointer shows its tools, and each does what it says"
     try std.testing.expectError(error.TargetNotFound, w.find(thumb));
 
     try click(w, mine, .edit);
-    try std.testing.expectEqualStrings("$mine", proof.state.editing.?);
+    try std.testing.expectEqualStrings("$mine", proof.state.draft.editing.?);
     try click(w, mine, .delete);
     try w.expectText("Delete this message?");
 }
@@ -1798,7 +1857,7 @@ test "the smallest window holds a message of any kind and its bar" {
     const arena = proof.model.arena();
     const r = proof.model.roomById("!hiking:example.org").?;
     const picture = r.items.items[r.items.items.len - 1].content;
-    proof.state.show(r);
+    try proof.state.show(r);
     try proof.openSized(min_size);
     const w = proof.driver;
     const list = (try w.find(.{ .id = .named("messages") })).rect;
@@ -1858,7 +1917,7 @@ test "the cells of a short row keep to the columns of their table" {
         defer proof.deinit();
         try proof.source.signInNow(&proof.model, proof.now_ms);
         const r = proof.model.roomById("!random:example.org").?;
-        proof.state.show(r);
+        try proof.state.show(r);
         try proof.openSized(size);
         const formatted = try Formatted.html.parse(proof.model.arena(), source);
         _ = try r.append(proof.model.arena(), .{ .serial = 0, .event_id = "$table", .sender = "@ines:example.org", .ts = proof.now_ms, .content = .{ .text = .{ .body = source, .formatted = formatted } } });
@@ -1903,7 +1962,7 @@ test "a message runs from the side its first letter sets, with its markers, bars
         defer proof.deinit();
         try proof.source.signInNow(&proof.model, proof.now_ms);
         const r = proof.model.roomById("!random:example.org").?;
-        proof.state.show(r);
+        try proof.state.show(r);
         try proof.open();
         const formatted: ?Formatted = if (html) |tree| try Formatted.html.parse(proof.model.arena(), tree) else null;
         // The second message goes on from the first, so it has no head and
@@ -1926,7 +1985,7 @@ test "a message quoted over a reply and over its draft runs from the side its fi
         defer proof.deinit();
         try proof.source.signInNow(&proof.model, proof.now_ms);
         const r = proof.model.roomById("!random:example.org").?;
-        proof.state.show(r);
+        try proof.state.show(r);
         try proof.open();
         _ = try r.append(proof.model.arena(), .{ .serial = 0, .event_id = "$first", .sender = "@ines:example.org", .ts = proof.now_ms, .content = .{ .text = .{ .body = words } } });
         _ = try r.append(proof.model.arena(), .{ .serial = 0, .event_id = "$reply", .sender = "@sam:example.org", .ts = proof.now_ms, .reply_to = "$first", .content = .{ .text = .{ .body = "Yes." } } });
@@ -1952,7 +2011,7 @@ test "the draft runs from the side its first letter sets" {
     try proof.init(std.testing.allocator);
     defer proof.deinit();
     try proof.source.signInNow(&proof.model, proof.now_ms);
-    proof.state.show(proof.model.roomById("!random:example.org").?);
+    try proof.state.show(proof.model.roomById("!random:example.org").?);
     try proof.open();
     const w = proof.driver;
     const draft = proof.draft();
@@ -1996,7 +2055,7 @@ test "the bar stands at the end of its message, clear of who read it and, over a
     // A message with a head, and one that goes on from it.
     const first = try r.append(arena, .{ .serial = 0, .event_id = "$first", .sender = "@ines:example.org", .ts = proof.now_ms, .content = .{ .text = .{ .body = "First" } } });
     const second = try r.append(arena, .{ .serial = 0, .event_id = "$second", .sender = "@ines:example.org", .ts = proof.now_ms, .content = .{ .text = .{ .body = "Second" } } });
-    proof.state.show(r);
+    try proof.state.show(r);
     try proof.open();
     const w = proof.driver;
 
@@ -2048,7 +2107,7 @@ test "no field grows with the text typed into it" {
         try expectHeld(w, .{ .id = .named("field") });
         try w.key("escape");
 
-        proof.state.show(proof.model.roomById("!random:example.org").?);
+        try proof.state.show(proof.model.roomById("!random:example.org").?);
         w.window.invalidate();
         try proof.wait(16);
         try expectHeld(w, proof.draft());
@@ -2094,7 +2153,7 @@ test "the fields draw in the face of the text around them" {
     try expectOneFace(proof.driver);
 
     try proof.source.signInNow(&proof.model, proof.now_ms);
-    proof.state.show(proof.model.roomById("!random:example.org").?);
+    try proof.state.show(proof.model.roomById("!random:example.org").?);
     proof.driver.window.invalidate();
     try proof.wait(16);
     try expectOneFace(proof.driver);
@@ -2109,7 +2168,7 @@ test "the smallest window holds the tools of every room" {
     const w = proof.driver;
     for (proof.model.rooms.items) |r| {
         if (r.membership == .invite) continue;
-        proof.state.show(r);
+        try proof.state.show(r);
         w.window.invalidate();
         try proof.wait(16);
         const header = (try w.find(.{ .id = .named("header") })).rect;
@@ -2124,7 +2183,7 @@ test "the members take the place of the rooms where the window cannot hold all t
     defer proof.deinit();
     try proof.source.signInNow(&proof.model, proof.now_ms);
     const r = proof.model.roomById("!zig:example.org").?;
-    proof.state.show(r);
+    try proof.state.show(r);
     try proof.openSized(.{ .w = 780, .h = 480 });
     const w = proof.driver;
     try std.testing.expect((try w.find(.{ .id = .named("room-list") })).rect.w == 320);
@@ -2150,7 +2209,7 @@ test "the key that finds a room shows the list in a narrow window" {
     try proof.init(std.testing.allocator);
     defer proof.deinit();
     try proof.source.signInNow(&proof.model, proof.now_ms);
-    proof.state.show(proof.model.roomById("!zig:example.org").?);
+    try proof.state.show(proof.model.roomById("!zig:example.org").?);
     proof.state.is_members_shown = true;
     try proof.openSized(min_size);
     const w = proof.driver;

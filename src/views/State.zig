@@ -54,16 +54,13 @@ invitee: Text = .{},
 /// hold it, which the list fills as it renders.
 filter: Text = .{},
 matches: std.ArrayList(*Room) = .empty,
-/// The draft of the composer, and the message it replies to or edits, by
-/// event id.
-draft: Text = .{},
-reply_to: ?[]const u8 = null,
-editing: ?[]const u8 = null,
-/// The emoticons that the draft names, and those the composer offers.
-emoticons: Completion,
-stickers: StickerPicker,
-/// The room whose draft it is, so that another room starts empty.
+/// What the composer shows, and the room it is for: the one shown last.
+draft: Draft,
 draft_room: ?Room.Key = null,
+/// What the user left unsent in the other rooms, none of it empty. Only
+/// memory holds it, and a sign-out forgets it.
+drafts: std.array_hash_map.Auto(Room.Key, Draft) = .empty,
+stickers: StickerPicker,
 /// The element that `Shell` gives the focus to, once the panes and the
 /// dialogs have run.
 focus: Focus = .none,
@@ -105,6 +102,38 @@ pub const Text = struct {
 
     pub fn deinit(text: *Text, gpa: Allocator) void {
         text.bytes.deinit(gpa);
+    }
+};
+
+/// What the composer holds for one room.
+pub const Draft = struct {
+    text: Text = .{},
+    /// The emoticons that the text names, and those the composer offers.
+    emoticons: Completion,
+    /// The message it replies to or edits, by event id, which the model
+    /// keeps. At most one of the two is set.
+    reply_to: ?[]const u8 = null,
+    editing: ?[]const u8 = null,
+
+    fn init(gpa: Allocator) Draft {
+        return .{ .emoticons = .init(gpa) };
+    }
+
+    fn deinit(draft: *Draft, gpa: Allocator) void {
+        draft.text.deinit(gpa);
+        draft.emoticons.deinit();
+        draft.* = undefined;
+    }
+
+    fn isEmpty(draft: *const Draft) bool {
+        return draft.text.bytes.items.len == 0 and draft.reply_to == null and draft.editing == null;
+    }
+
+    fn clear(draft: *Draft) void {
+        draft.text.clear();
+        draft.emoticons.clear();
+        draft.reply_to = null;
+        draft.editing = null;
     }
 };
 
@@ -163,7 +192,7 @@ pub const Watching = struct {
 };
 
 pub fn init(gpa: Allocator) Allocator.Error!State {
-    var state: State = .{ .gpa = gpa, .emoticons = .init(gpa), .stickers = .init(gpa) };
+    var state: State = .{ .gpa = gpa, .draft = .init(gpa), .stickers = .init(gpa) };
     errdefer state.deinit();
     try state.homeserver.set(gpa, "example.org");
     return state;
@@ -181,7 +210,8 @@ pub fn deinit(state: *State) void {
     state.filter.deinit(state.gpa);
     state.matches.deinit(state.gpa);
     state.draft.deinit(state.gpa);
-    state.emoticons.deinit();
+    for (state.drafts.values()) |*draft| draft.deinit(state.gpa);
+    state.drafts.deinit(state.gpa);
     state.stickers.deinit();
     if (state.pack_editor) |*editor| editor.deinit();
     state.pack_rows.deinit(state.gpa);
@@ -196,19 +226,55 @@ pub fn touch(state: *State) void {
     state.revision +%= 1;
 }
 
-/// Shows `r`, and starts its draft empty when it is another room's.
-pub fn show(state: *State, r: *const Room) void {
+/// Shows `r` with what the user left unsent in it.
+pub fn show(state: *State, r: *const Room) Allocator.Error!void {
     if (state.is_finding) {
         state.is_finding = false;
         state.touch();
     }
     state.focus = .composer;
     if (state.shown == r.key) return;
+    try state.openDraft(r.key);
     state.shown = r.key;
-    state.clearDraft();
-    state.cancelDraft();
     state.stickers.close();
     state.touch();
+}
+
+/// Puts the draft of the room with `key` in the composer, and keeps the one
+/// it takes the place of for its own room.
+fn openDraft(state: *State, key: Room.Key) Allocator.Error!void {
+    if (state.draft_room == key) return;
+    if (state.draft_room) |other| if (!state.draft.isEmpty()) {
+        // What it offers points into packs that may go before it shows again.
+        state.draft.emoticons.close();
+        try state.drafts.putNoClobber(state.gpa, other, state.draft);
+        state.draft = .init(state.gpa);
+    };
+    if (state.drafts.fetchSwapRemove(key)) |kept| {
+        state.draft.deinit(state.gpa);
+        state.draft = kept.value;
+    } else state.draft.clear();
+    state.draft_room = key;
+}
+
+/// Forgets the draft of the room with `key`, which the user left.
+pub fn dropDraft(state: *State, key: Room.Key) void {
+    if (state.draft_room == key) {
+        state.draft.clear();
+        state.draft_room = null;
+    }
+    if (state.drafts.fetchSwapRemove(key)) |kept| {
+        var draft = kept.value;
+        draft.deinit(state.gpa);
+    }
+}
+
+/// Forgets the draft of every room, as a sign-out does.
+pub fn dropDrafts(state: *State) void {
+    state.draft.clear();
+    state.draft_room = null;
+    for (state.drafts.values()) |*draft| draft.deinit(state.gpa);
+    state.drafts.clearAndFree(state.gpa);
 }
 
 /// Shows no room: the narrow window goes back to the list.
@@ -279,58 +345,48 @@ pub fn find(state: *State) void {
 
 /// Makes the draft a reply to the message with `event_id`.
 pub fn replyTo(state: *State, event_id: []const u8) void {
-    if (state.editing != null) state.clearDraft();
-    state.editing = null;
-    state.reply_to = event_id;
+    if (state.draft.editing != null) state.draft.clear();
+    state.draft.reply_to = event_id;
     state.focus = .composer;
     state.touch();
-}
-
-/// Empties the draft and forgets the emoticons it named.
-fn clearDraft(state: *State) void {
-    state.draft.clear();
-    state.emoticons.clear();
 }
 
 /// Puts the text of the message with `event_id` in the draft to edit it,
 /// where the names of its emoticons stand for them again.
 pub fn startEdit(state: *State, event_id: []const u8, text: Room.Content.Text) Allocator.Error!void {
-    state.reply_to = null;
-    state.editing = event_id;
-    state.clearDraft();
-    try state.draft.set(state.gpa, text.body);
-    if (text.formatted) |formatted| try state.emoticons.recall(text.body, formatted);
+    state.draft.clear();
+    state.draft.editing = event_id;
+    try state.draft.text.set(state.gpa, text.body);
+    if (text.formatted) |formatted| try state.draft.emoticons.recall(text.body, formatted);
     state.focus = .composer;
     state.touch();
 }
 
-/// Drops the reply or the edit and empties the draft.
+/// Drops the reply, whose text stays, or the edit with its text.
 pub fn cancelDraft(state: *State) void {
-    if (state.editing != null) state.clearDraft();
-    state.reply_to = null;
-    state.editing = null;
+    if (state.draft.editing != null) state.draft.clear();
+    state.draft.reply_to = null;
     state.touch();
 }
 
 /// Sends the draft to `r`, or puts it in place of the message it edits,
 /// and empties the composer. A draft of nothing sends nothing.
 pub fn sendDraft(state: *State, model: *Model, r: *Room) Allocator.Error!void {
-    if (state.editing) |event_id| {
-        if (r.findItem(event_id)) |index| try model.editText(r, index, state.draft.bytes.items, state.emoticons.picks.items);
+    const draft = &state.draft;
+    if (draft.editing) |event_id| {
+        if (r.findItem(event_id)) |index| try model.editText(r, index, draft.text.bytes.items, draft.emoticons.picks.items);
     } else {
-        try model.sendText(r, state.draft.bytes.items, .{ .reply_to = state.reply_to, .emoticons = state.emoticons.picks.items });
+        try model.sendText(r, draft.text.bytes.items, .{ .reply_to = draft.reply_to, .emoticons = draft.emoticons.picks.items });
     }
-    state.clearDraft();
-    state.reply_to = null;
-    state.editing = null;
+    draft.clear();
     state.touch();
 }
 
 /// Sends the sticker of `image` to `r`, as the reply that the composer
 /// holds if it holds one, and closes the picker. The draft's text stays.
 pub fn sendSticker(state: *State, model: *Model, r: *Room, image: Model.Pack.Image) Allocator.Error!void {
-    try model.sendSticker(r, image, state.reply_to);
-    state.reply_to = null;
+    try model.sendSticker(r, image, state.draft.reply_to);
+    state.draft.reply_to = null;
     state.closeStickers();
 }
 
@@ -546,12 +602,51 @@ test "an edit takes the message's text into the draft, and a cancel empties it" 
     var state: State = try .init(testing.allocator);
     defer state.deinit();
     try state.startEdit("$1", .{ .body = "hello" });
-    try testing.expectEqualStrings("hello", state.draft.bytes.items);
+    try testing.expectEqualStrings("hello", state.draft.text.bytes.items);
     state.replyTo("$2");
-    try testing.expectEqual(0, state.draft.bytes.items.len);
-    try testing.expectEqualStrings("$2", state.reply_to.?);
+    try testing.expectEqual(0, state.draft.text.bytes.items.len);
+    try testing.expectEqualStrings("$2", state.draft.reply_to.?);
     state.cancelDraft();
-    try testing.expectEqual(null, state.reply_to);
+    try testing.expectEqual(null, state.draft.reply_to);
+}
+
+test "each room keeps what it edits and its emoticons, until the user leaves the room or signs out" {
+    var model: Model = .init(testing.allocator);
+    defer model.deinit();
+    var state: State = try .init(testing.allocator);
+    defer state.deinit();
+    const a = try model.addRoom(.{ .id = "!a:example.org", .name = "Zig Club" });
+    const b = try model.addRoom(.{ .id = "!b:example.org", .name = "Coffee" });
+    const c = try model.addRoom(.{ .id = "!c:example.org", .name = "Lunch" });
+
+    try state.show(a);
+    try state.startEdit("$1", .{ .body = "hello" });
+    try state.draft.emoticons.picks.append(testing.allocator, .{ .key = "cat", .image = .{ .source = "mxc://a/1", .alt = "cat", .title = "cat" } });
+    try state.show(b);
+    try testing.expect(state.draft.isEmpty());
+    try testing.expectEqual(0, state.draft.emoticons.picks.items.len);
+    try state.draft.text.set(testing.allocator, "tea");
+    try state.show(a);
+    try testing.expectEqualStrings("$1", state.draft.editing.?);
+    try testing.expectEqualStrings("hello", state.draft.text.bytes.items);
+    try testing.expectEqualStrings("cat", state.draft.emoticons.picks.items[0].key);
+
+    // The room shown and one that is not, each left.
+    state.dropDraft(a.key);
+    state.showList();
+    state.dropDraft(b.key);
+    try state.show(a);
+    try testing.expect(state.draft.isEmpty());
+    try state.show(b);
+    try testing.expect(state.draft.isEmpty());
+
+    try state.draft.text.set(testing.allocator, "coffee");
+    try state.show(c);
+    try state.draft.text.set(testing.allocator, "soup");
+    state.dropDrafts();
+    try testing.expect(state.draft.isEmpty());
+    try state.show(b);
+    try testing.expect(state.draft.isEmpty());
 }
 
 test "a pasted picture waits for the dialog, and goes to the program once confirmed" {

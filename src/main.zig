@@ -191,7 +191,7 @@ pub fn main(init: std.process.Init) !void {
             log.err("no room has the id {s}", .{id});
             return error.InvalidArgument;
         };
-        state.show(r);
+        try state.show(r);
         state.is_members_shown = options.is_members_shown;
     }
     const window = try app.openWindow(Shell, .{ .model = &model, .state = &state }, .{
@@ -224,7 +224,7 @@ pub fn main(init: std.process.Init) !void {
             switch (event) {
                 .secret => |answered| if (source == .homeserver) try source.homeserver.answerSecret(&model, answered),
                 .notification => |acted| if (Notifier.roomOf(&model, acted)) |r| {
-                    state.show(r);
+                    try state.show(r);
                     try window.activate(acted.token);
                     window.invalidate();
                 },

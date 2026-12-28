@@ -630,7 +630,7 @@ test "the security page opens from the account's menu, and members and messages 
     defer proof.deinit();
     try proof.source.signInNow(&proof.model, proof.now_ms);
     const r = proof.model.roomById("!ines:example.org").?;
-    proof.state.show(r);
+    try proof.state.show(r);
     proof.state.is_members_shown = true;
     const devices: []const Trust.Device = &.{
         .{ .id = "THISONE", .trust = .verified, .is_this = true },

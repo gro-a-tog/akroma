@@ -60,8 +60,8 @@ pub fn render(composer: *Composer, ui: *Ui, props: Props) !void {
         banner(ui, state, "Replying to", event_id, r);
     }
 
-    const emoticons = &state.emoticons;
-    try emoticons.update(props.model, r, &state.draft);
+    const emoticons = &state.draft.emoticons;
+    try emoticons.update(props.model, r, &state.draft.text);
     const picked = try takeKeys(ui, state);
 
     const row = ui.open(.{
@@ -75,9 +75,9 @@ pub fn render(composer: *Composer, ui: *Ui, props: Props) !void {
     defer ui.close(row);
     try attach(ui, props);
     var buffer: [128]u8 = undefined;
-    const direction = look.directionOf(state.draft.bytes.items) orelse .left_to_right;
-    const result = ui.textArea(fieldId(r.key), &state.draft.field, .{
-        .text = &state.draft.bytes,
+    const direction = look.directionOf(state.draft.text.bytes.items) orelse .left_to_right;
+    const result = ui.textArea(fieldId(r.key), &state.draft.text.field, .{
+        .text = &state.draft.text.bytes,
         .gpa = state.gpa,
         .placeholder = std.mem.print(&buffer, "Message {s}", .{props.name}) catch "Message",
         .classes = &.{ .named("field"), look.directionClass(direction) },
@@ -96,7 +96,7 @@ pub fn render(composer: *Composer, ui: *Ui, props: Props) !void {
     if (props.model.hasImages(r, .emoticon)) {
         const tool = look.tool(ui, .named("emoticons-tool"), icons.smile, "Custom emoticons", .icon, if (emoticons.asked_at != null) look.classes.tool_icon_on else look.classes.tool_icon);
         if (ui.wasClicked(tool)) {
-            emoticons.ask(&state.draft);
+            emoticons.ask(&state.draft.text);
             ui.focus(result.node);
         }
     }
@@ -114,9 +114,11 @@ pub fn render(composer: *Composer, ui: *Ui, props: Props) !void {
         try state.sendDraft(props.model, r);
         ui.focus(result.node);
     }
-    const is_typing = std.mem.trim(u8, state.draft.bytes.items, " \n").len != 0 and props.editing == null;
+    const is_typing = std.mem.trim(u8, state.draft.text.bytes.items, " \n").len != 0 and props.editing == null;
     const is_changed = result.changed or is_clicked or picked == .inserted;
-    if (is_typing != composer.is_typing or (is_typing and is_changed)) {
+    // A draft that waited in its room is no typing until it changes.
+    const is_news = if (is_typing) is_changed else composer.is_typing;
+    if (is_news) {
         composer.is_typing = is_typing;
         try props.model.setTyping(r, is_typing);
     }
@@ -127,7 +129,7 @@ const Key = enum { none, moved, inserted, closed };
 
 /// Takes the keys of the list while it shows.
 fn takeKeys(ui: *Ui, state: *State) !Key {
-    const emoticons = &state.emoticons;
+    const emoticons = &state.draft.emoticons;
     if (!emoticons.isOpen()) return .none;
     if (ui.wasAction(keys.actions.next_emoticon)) {
         emoticons.move(.next);
@@ -138,7 +140,7 @@ fn takeKeys(ui: *Ui, state: *State) !Key {
         return .moved;
     }
     if (ui.wasAction(keys.actions.pick_emoticon)) {
-        try emoticons.pick(&state.draft, emoticons.selected);
+        try emoticons.pick(&state.draft.text, emoticons.selected);
         return .inserted;
     }
     if (ui.wasAction(keys.actions.close_emoticons)) {
@@ -156,7 +158,7 @@ const emoticon_rows = 7;
 /// keeps the focus. Scrolls to the one selected when `is_moved`. Returns
 /// whether a click put one in the draft.
 fn emoticonList(ui: *Ui, props: Props, anchor: zui.Tape.Node, is_moved: bool) !bool {
-    const emoticons = &props.state.emoticons;
+    const emoticons = &props.state.draft.emoticons;
     if (!emoticons.isOpen()) return false;
     const offers = emoticons.offers.items;
     const popover = ui.open(.{
@@ -219,7 +221,7 @@ fn emoticonList(ui: *Ui, props: Props, anchor: zui.Tape.Node, is_moved: bool) !b
         if (ui.wasDismissed(popover)) emoticons.close();
         return false;
     };
-    try emoticons.pick(&props.state.draft, index);
+    try emoticons.pick(&props.state.draft.text, index);
     ui.focus(anchor);
     return true;
 }

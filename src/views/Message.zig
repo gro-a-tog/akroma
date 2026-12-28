@@ -738,7 +738,7 @@ test "a message this device cannot read says why, and offers the key once for a 
     try proof.init(std.testing.allocator);
     defer proof.deinit();
     try proof.source.signInNow(&proof.model, proof.now_ms);
-    proof.state.show(proof.model.roomById("!security:example.org").?);
+    try proof.state.show(proof.model.roomById("!security:example.org").?);
     // A device that is not verified, of an account with a backup.
     proof.model.trust.setSecurity(.{ .has_identity = true, .has_storage = true }, &.{});
     try proof.open();

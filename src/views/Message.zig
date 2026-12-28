@@ -10,6 +10,7 @@ const std = @import("std");
 const zui = @import("zui");
 const icons = @import("icons");
 const Ui = zui.Ui;
+const Point = zui.geometry.Point;
 const Class = zui.Tape.Class;
 const Model = @import("../Model.zig");
 const Room = Model.Room;
@@ -27,8 +28,10 @@ const pictures = @import("pictures.zig");
 
 opened: Opened = .none,
 
-/// What the message has open: its menu, or the reactions its bar offers.
-const Opened = enum { none, menu, reactions };
+/// What the message has open: its menu, at the point of the window where a
+/// press of the right button asked for it, or at its bar when a key did, or
+/// the reactions its bar offers.
+const Opened = union(enum) { none, menu: ?Point, reactions };
 
 pub const Props = struct {
     model: *Model,
@@ -191,8 +194,8 @@ pub fn render(message: *Message, ui: *Ui, props: Props) !void {
         .classes = classes,
     });
     defer ui.close(box);
-    if (ui.askedForMenu(box) != null) message.opened = .menu;
-    if (ui.takeAction(box) == keys.actions.message_menu) message.opened = .menu;
+    if (ui.askedForMenu(box)) |at| message.opened = .{ .menu = at };
+    if (ui.takeAction(box) == keys.actions.message_menu) message.opened = .{ .menu = null };
 
     {
         const side = ui.open(.{ .width = .{ .fixed = gutter }, .align_cross = .center });
@@ -307,7 +310,10 @@ fn bar(message: *Message, ui: *Ui, props: Props, item: *const Room.Item) !void {
     // Beside the bar and not in it, so that they show without it.
     switch (message.opened) {
         .none => {},
-        .menu => try message.menu(ui, props, item, actions, node),
+        .menu => |at| try message.menu(ui, props, item, actions, if (at) |point|
+            .{ .to = spotAt(ui, point) }
+        else
+            .{ .to = node, .alignment = .end, .gap = 4 }),
         .reactions => if (actions.contains(.react)) try message.reactionPicker(ui, props, react) else {
             message.opened = .none;
         },
@@ -374,12 +380,20 @@ fn pickReaction(ui: *Ui, props: Props) !bool {
     return is_picked;
 }
 
-/// The menu of the message, below its bar `anchor`: the reactions, then
-/// those of `actions` that it names.
-fn menu(message: *Message, ui: *Ui, props: Props, item: *const Room.Item, actions: std.EnumSet(Action), anchor: Ui.Node) !void {
+/// An element of no size at the point `at` of the window, for a menu to
+/// open at.
+fn spotAt(ui: *Ui, at: Point) Ui.Node {
+    const spot = ui.open(.{ .id = .named("menu-spot"), .position = .fixed, .inset = &.{ .left = .{ .fixed = at.x }, .top = .{ .fixed = at.y } } });
+    ui.close(spot);
+    return spot;
+}
+
+/// The menu of the message, at `anchor`: the reactions, then those of
+/// `actions` that it names.
+fn menu(message: *Message, ui: *Ui, props: Props, item: *const Room.Item, actions: std.EnumSet(Action), anchor: zui.style.Anchor) !void {
     const node = ui.open(.{
         .id = .named("menu"),
-        .position = .{ .anchored = .{ .to = anchor, .side = .bottom, .alignment = .end, .gap = 4 } },
+        .position = .{ .anchored = anchor },
         .dismiss = .outside_press,
         .key_context = .named("menu"),
         .autofocus = true,

@@ -1725,6 +1725,63 @@ test "a press of the right button on a picture or a reaction opens the menu of i
     try std.testing.expectEqual(given, r.items.items[at].reactions.items[0].senders.items.len);
 }
 
+test "the menu of a message opens at the pointer inside the window, and at the message's bar from the keyboard" {
+    var proof: Proof = undefined;
+    try proof.init(std.testing.allocator);
+    defer proof.deinit();
+    try proof.source.signInNow(&proof.model, proof.now_ms);
+    const r = proof.model.roomById("!zig:example.org").?;
+    try proof.state.show(r);
+    const arena = proof.model.arena();
+    var serials: [2]u64 = undefined;
+    for (&serials, [_][]const u8{ "$above", "$below" }) |*serial, event_id| {
+        const at = try r.append(arena, .{ .serial = 0, .event_id = event_id, .sender = "@ines:example.org", .ts = proof.now_ms, .content = .{ .text = .{ .body = "one\ntwo\nthree\nfour\nfive\nsix\nseven" } } });
+        serial.* = r.items.items[at].serial;
+    }
+    try proof.open();
+    const w = proof.driver;
+    const view = w.window.core.scene.viewport;
+    const above = (try w.find(.{ .id = .named("message"), .in = .index(serials[0]) })).rect;
+    const below = (try w.find(.{ .id = .named("message"), .in = .index(serials[1]) })).rect;
+
+    // On the message above, elsewhere on it, and on the one below, beside
+    // the menu that is open, each press moves the menu to its point.
+    try expectMenuAt(&proof, serials[0], .{ .x = above.x + 60, .y = above.y + 20 }, .right_and_down);
+    try expectMenuAt(&proof, serials[0], .{ .x = above.x + 360, .y = above.y + 40 }, .right_and_down);
+    try std.testing.expectError(error.TargetNotFound, w.find(.{ .id = .named("menu"), .in = .index(serials[1]) }));
+    // Where it does not fit on one side of the pointer it takes the other.
+    try expectMenuAt(&proof, serials[1], .{ .x = below.x + 60, .y = below.y + below.h - 6 }, .right_and_up);
+    try std.testing.expectError(error.TargetNotFound, w.find(.{ .id = .named("menu"), .in = .index(serials[0]) }));
+    try std.testing.expect(below.x + below.w > view.w - 100);
+    try expectMenuAt(&proof, serials[1], .{ .x = below.x + below.w - 4, .y = below.y + below.h - 6 }, .left_and_up);
+    try w.key("escape");
+    try std.testing.expectError(error.TargetNotFound, w.find(.{ .id = .named("menu") }));
+
+    // The keyboard has no pointer to follow.
+    try w.focus(.{ .id = .named("message"), .in = .index(serials[0]) });
+    try w.key("enter");
+    const bar = (try w.find(.{ .id = .named("message-bar"), .in = .index(serials[0]) })).rect;
+    const menu = (try w.find(.{ .id = .named("menu"), .in = .index(serials[0]) })).rect;
+    try std.testing.expectEqual(bar.x + bar.w, menu.x + menu.w);
+    try std.testing.expectEqual(bar.y + bar.h + 4, menu.y);
+}
+
+/// Presses the right button at `at` on the message `serial` and expects its
+/// menu to start there, run to the sides that `runs` names, and have the
+/// focus.
+fn expectMenuAt(proof: *Proof, serial: u64, at: zui.geometry.Point, runs: enum { right_and_down, right_and_up, left_and_up }) !void {
+    const w = proof.driver;
+    try w.act(&.{
+        .{ .pointer_move = at },
+        .{ .pointer_button = .{ .position = at, .button = .right, .pressed = true } },
+        .{ .pointer_button = .{ .position = at, .button = .right, .pressed = false } },
+    });
+    const menu = (try w.find(.{ .id = .named("menu"), .in = .index(serial) })).rect;
+    try std.testing.expectApproxEqAbs(at.x, if (runs == .left_and_up) menu.x + menu.w else menu.x, 0.01);
+    try std.testing.expectApproxEqAbs(at.y, if (runs == .right_and_down) menu.y else menu.y + menu.h, 0.01);
+    try std.testing.expect(try w.isFocused(.{ .id = .index(0), .in = .named("quick-reactions") }));
+}
+
 test "what is left unsent in a room waits there, with its caret and the message it answers, until it is sent" {
     var proof: Proof = undefined;
     try proof.init(std.testing.allocator);

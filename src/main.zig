@@ -207,12 +207,16 @@ pub fn main(init: std.process.Init) !void {
     for (diagnostics.errors) |dropped| log.warn("app.css:{f}", .{diagnostics.fmt(dropped)});
     if (options.color_scheme) |scheme| window.content.setPreferences(.{ .color_scheme = scheme });
 
+    // Also where the compositor goes away and `poll` fails.
+    defer keepLastDrafts(&state, &model, &source);
+
     var seen = model.revision;
     while (app.isRunning()) {
         const now_ms = clock.now(io);
         const next_minute = toMinute(now_ms) + std.time.ms_per_min;
         var wake_ms = if (source.nextDue(&model)) |due| @min(due, next_minute) else next_minute;
         if (notifier.nextDue()) |due| wake_ms = @min(wake_ms, due);
+        if (state.draft_due_ms) |due| wake_ms = @min(wake_ms, due);
         try app.poll(.{ .duration = .{ .raw = .fromMilliseconds(@max(1, wake_ms - now_ms)), .clock = .awake } });
         // The frames ran in the poll, so no body holds bytes of the cache.
         cache.trim();
@@ -239,6 +243,7 @@ pub fn main(init: std.process.Init) !void {
         }
 
         const after_ms = clock.now(io);
+        try state.keepDrafts(&model, after_ms);
         try source.serve(&model, after_ms);
         if (source == .homeserver) try source.homeserver.askDesktop(&app);
         // The room shown is the one looked at while the window is active.
@@ -256,6 +261,14 @@ pub fn main(init: std.process.Init) !void {
         }
         if (is_changed) window.invalidate();
     }
+}
+
+/// Hands the source every draft that changed since it took one, which it
+/// writes as it ends.
+fn keepLastDrafts(state: *State, model: *Model, source: *Source) void {
+    if (source.* != .homeserver) return;
+    state.keepDrafts(model, null) catch |err| return log.warn("the last draft is not kept: {t}", .{err});
+    source.homeserver.handDrafts(model) catch |err| log.warn("the last draft is not kept: {t}", .{err});
 }
 
 /// Writes the pasted picture to a file of the runtime directory and sends

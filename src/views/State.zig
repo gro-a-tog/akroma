@@ -57,9 +57,17 @@ matches: std.ArrayList(*Room) = .empty,
 /// What the composer shows, and the room it is for: the one shown last.
 draft: Draft,
 draft_room: ?Room.Key = null,
-/// What the user left unsent in the other rooms, none of it empty. Only
-/// memory holds it, and a sign-out forgets it.
+/// What the user left unsent in the other rooms, none of it empty. A
+/// sign-out forgets it.
 drafts: std.array_hash_map.Auto(Room.Key, Draft) = .empty,
+/// The rooms whose drafts changed since `keepDrafts` handed them over.
+unkept: std.array_hash_map.Auto(Room.Key, void) = .empty,
+/// When the draft shown has rested, or null until `keepDrafts` saw its last
+/// change.
+draft_due_ms: ?i64 = null,
+/// Whether the draft shown gave up what it held to a message, so that it
+/// goes to the source before that message does.
+is_draft_sent: bool = false,
 stickers: StickerPicker,
 /// The element that `Shell` gives the focus to, once the panes and the
 /// dialogs have run.
@@ -126,7 +134,28 @@ pub const Draft = struct {
     }
 
     fn isEmpty(draft: *const Draft) bool {
-        return draft.text.bytes.items.len == 0 and draft.reply_to == null and draft.editing == null;
+        return draft.unsent().isEmpty();
+    }
+
+    /// What of it the source keeps, in slices of the draft's memory.
+    fn unsent(draft: *const Draft) Model.Draft {
+        return .{
+            .text = draft.text.bytes.items,
+            .caret = draft.text.field.caret,
+            .anchor = draft.text.field.anchor,
+            .emoticons = draft.emoticons.picks.items,
+            .reply_to = draft.reply_to,
+            .editing = draft.editing,
+        };
+    }
+
+    /// Makes an empty draft what `kept` was.
+    fn restore(draft: *Draft, gpa: Allocator, kept: Model.Draft) Allocator.Error!void {
+        try draft.text.set(gpa, kept.text);
+        draft.text.field = .{ .caret = kept.caret, .anchor = kept.anchor };
+        try draft.emoticons.restore(kept.emoticons);
+        draft.reply_to = kept.reply_to;
+        draft.editing = kept.editing;
     }
 
     fn clear(draft: *Draft) void {
@@ -136,6 +165,9 @@ pub const Draft = struct {
         draft.editing = null;
     }
 };
+
+/// How long a draft rests before `keepDrafts` hands it over.
+pub const draft_rest_ms = 1000;
 
 pub const Focus = enum { none, filter, composer };
 
@@ -212,6 +244,7 @@ pub fn deinit(state: *State) void {
     state.draft.deinit(state.gpa);
     for (state.drafts.values()) |*draft| draft.deinit(state.gpa);
     state.drafts.deinit(state.gpa);
+    state.unkept.deinit(state.gpa);
     state.stickers.deinit();
     if (state.pack_editor) |*editor| editor.deinit();
     state.pack_rows.deinit(state.gpa);
@@ -227,22 +260,23 @@ pub fn touch(state: *State) void {
 }
 
 /// Shows `r` with what the user left unsent in it.
-pub fn show(state: *State, r: *const Room) Allocator.Error!void {
+pub fn show(state: *State, r: *Room) Allocator.Error!void {
     if (state.is_finding) {
         state.is_finding = false;
         state.touch();
     }
     state.focus = .composer;
     if (state.shown == r.key) return;
-    try state.openDraft(r.key);
+    try state.openDraft(r);
     state.shown = r.key;
     state.stickers.close();
     state.touch();
 }
 
-/// Puts the draft of the room with `key` in the composer, and keeps the one
-/// it takes the place of for its own room.
-fn openDraft(state: *State, key: Room.Key) Allocator.Error!void {
+/// Puts the draft of `r` in the composer, from this run or the last, and
+/// keeps the one it takes the place of for its own room.
+fn openDraft(state: *State, r: *Room) Allocator.Error!void {
+    const key = r.key;
     if (state.draft_room == key) return;
     if (state.draft_room) |other| if (!state.draft.isEmpty()) {
         // What it offers points into packs that may go before it shows again.
@@ -253,12 +287,59 @@ fn openDraft(state: *State, key: Room.Key) Allocator.Error!void {
     if (state.drafts.fetchSwapRemove(key)) |kept| {
         state.draft.deinit(state.gpa);
         state.draft = kept.value;
-    } else state.draft.clear();
+    } else {
+        state.draft.clear();
+        if (r.draft) |kept| {
+            r.draft = null;
+            try state.draft.restore(state.gpa, kept);
+        }
+    }
     state.draft_room = key;
+    state.draft_due_ms = null;
+    state.is_draft_sent = false;
+}
+
+/// Marks the draft shown changed, in its text, its caret or its message,
+/// which `keepDrafts` hands over once it rests.
+pub fn touchDraft(state: *State) Allocator.Error!void {
+    const key = state.draft_room orelse return;
+    try state.unkept.put(state.gpa, key, {});
+    state.draft_due_ms = null;
+}
+
+/// Has the model keep each draft that changed: the one shown when it has
+/// rested or was sent, and that of another room at once. Without `now_ms`
+/// all go at once, as when the window closes. The program calls it after
+/// each poll, before the source takes the model's requests, and again at
+/// `draft_due_ms`.
+pub fn keepDrafts(state: *State, model: *Model, now_ms: ?i64) Allocator.Error!void {
+    var i = state.unkept.count();
+    while (i > 0) {
+        i -= 1;
+        const key = state.unkept.keys()[i];
+        const is_shown = key == state.draft_room;
+        if (is_shown) if (now_ms) |now| if (!state.hasDraftRested(now)) continue;
+        const draft = if (is_shown) &state.draft else state.drafts.getPtr(key);
+        if (model.room(key)) |r| try model.keepDraft(r, if (draft) |changed| changed.unsent() else .{});
+        state.unkept.swapRemoveAt(i);
+        if (is_shown) {
+            state.draft_due_ms = null;
+            state.is_draft_sent = false;
+        }
+    }
+}
+
+fn hasDraftRested(state: *State, now_ms: i64) bool {
+    if (state.is_draft_sent) return true;
+    const due_ms = state.draft_due_ms orelse (now_ms + draft_rest_ms);
+    state.draft_due_ms = due_ms;
+    // A clock that was set back makes no draft wait for the old time.
+    return now_ms >= due_ms or due_ms - now_ms > draft_rest_ms;
 }
 
 /// Forgets the draft of the room with `key`, which the user left.
 pub fn dropDraft(state: *State, key: Room.Key) void {
+    _ = state.unkept.swapRemove(key);
     if (state.draft_room == key) {
         state.draft.clear();
         state.draft_room = null;
@@ -271,6 +352,7 @@ pub fn dropDraft(state: *State, key: Room.Key) void {
 
 /// Forgets the draft of every room, as a sign-out does.
 pub fn dropDrafts(state: *State) void {
+    state.unkept.clearRetainingCapacity();
     state.draft.clear();
     state.draft_room = null;
     for (state.drafts.values()) |*draft| draft.deinit(state.gpa);
@@ -344,9 +426,10 @@ pub fn find(state: *State) void {
 }
 
 /// Makes the draft a reply to the message with `event_id`.
-pub fn replyTo(state: *State, event_id: []const u8) void {
+pub fn replyTo(state: *State, event_id: []const u8) Allocator.Error!void {
     if (state.draft.editing != null) state.draft.clear();
     state.draft.reply_to = event_id;
+    try state.touchDraft();
     state.focus = .composer;
     state.touch();
 }
@@ -358,27 +441,42 @@ pub fn startEdit(state: *State, event_id: []const u8, text: Room.Content.Text) A
     state.draft.editing = event_id;
     try state.draft.text.set(state.gpa, text.body);
     if (text.formatted) |formatted| try state.draft.emoticons.recall(text.body, formatted);
+    try state.touchDraft();
     state.focus = .composer;
     state.touch();
 }
 
-/// Drops the reply, whose text stays, or the edit with its text.
-pub fn cancelDraft(state: *State) void {
-    if (state.draft.editing != null) state.draft.clear();
+/// Drops the reply, whose text stays, or the edit with its text. The text
+/// of an edit whose message was deleted in `r` stays, as a new message.
+pub fn cancelDraft(state: *State, r: *const Room) Allocator.Error!void {
+    if (state.draft.editing) |event_id| if (!isDeleted(r, event_id)) state.draft.clear();
+    state.draft.editing = null;
     state.draft.reply_to = null;
+    try state.touchDraft();
     state.touch();
 }
 
+/// Whether `r` shows the message `event_id` as deleted, which no edit
+/// brings back.
+pub fn isDeleted(r: *const Room, event_id: []const u8) bool {
+    const index = r.findItem(event_id) orelse return false;
+    return r.items.items[index].content == .redacted;
+}
+
 /// Sends the draft to `r`, or puts it in place of the message it edits,
-/// and empties the composer. A draft of nothing sends nothing.
+/// and empties the composer. A draft of nothing sends nothing, and one that
+/// edits a deleted message stays as it is.
 pub fn sendDraft(state: *State, model: *Model, r: *Room) Allocator.Error!void {
     const draft = &state.draft;
     if (draft.editing) |event_id| {
-        if (r.findItem(event_id)) |index| try model.editText(r, index, draft.text.bytes.items, draft.emoticons.picks.items);
+        if (isDeleted(r, event_id)) return;
+        try model.editText(r, event_id, draft.text.bytes.items, draft.emoticons.picks.items);
     } else {
         try model.sendText(r, draft.text.bytes.items, .{ .reply_to = draft.reply_to, .emoticons = draft.emoticons.picks.items });
     }
     draft.clear();
+    state.is_draft_sent = true;
+    try state.touchDraft();
     state.touch();
 }
 
@@ -386,7 +484,11 @@ pub fn sendDraft(state: *State, model: *Model, r: *Room) Allocator.Error!void {
 /// holds if it holds one, and closes the picker. The draft's text stays.
 pub fn sendSticker(state: *State, model: *Model, r: *Room, image: Model.Pack.Image) Allocator.Error!void {
     try model.sendSticker(r, image, state.draft.reply_to);
-    state.draft.reply_to = null;
+    if (state.draft.reply_to != null) {
+        state.draft.reply_to = null;
+        state.is_draft_sent = true;
+        try state.touchDraft();
+    }
     state.closeStickers();
 }
 
@@ -599,14 +701,17 @@ test "the filter keeps the rooms whose names hold it, whatever the case" {
 }
 
 test "an edit takes the message's text into the draft, and a cancel empties it" {
+    var model: Model = .init(testing.allocator);
+    defer model.deinit();
+    const r = try model.addRoom(.{ .id = "!a:example.org", .name = "Zig Club" });
     var state: State = try .init(testing.allocator);
     defer state.deinit();
     try state.startEdit("$1", .{ .body = "hello" });
     try testing.expectEqualStrings("hello", state.draft.text.bytes.items);
-    state.replyTo("$2");
+    try state.replyTo("$2");
     try testing.expectEqual(0, state.draft.text.bytes.items.len);
     try testing.expectEqualStrings("$2", state.draft.reply_to.?);
-    state.cancelDraft();
+    try state.cancelDraft(r);
     try testing.expectEqual(null, state.draft.reply_to);
 }
 
@@ -646,6 +751,105 @@ test "each room keeps what it edits and its emoticons, until the user leaves the
     state.dropDrafts();
     try testing.expect(state.draft.isEmpty());
     try state.show(b);
+    try testing.expect(state.draft.isEmpty());
+}
+
+/// Takes the one change of a draft that `model` has, and fails unless it
+/// keeps `text` for `r`, or deletes the draft for null.
+fn expectChange(model: *Model, r: *const Room, text: ?[]const u8) !void {
+    const change = model.takeDraft() orelse return error.TestUnexpectedResult;
+    try testing.expectEqual(r.key, change.room);
+    try testing.expectEqual(text == null, change.json == null);
+    if (change.json) |json| {
+        defer testing.allocator.free(json);
+        var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+        defer arena_state.deinit();
+        try testing.expectEqualStrings(text.?, (try Model.Draft.fromJson(arena_state.allocator(), json)).text);
+    }
+    try testing.expectEqual(null, model.takeDraft());
+}
+
+test "the model keeps a draft once it rests, at once when its room is left or it is sent, and all as the window closes" {
+    var model: Model = .init(testing.allocator);
+    defer model.deinit();
+    var state: State = try .init(testing.allocator);
+    defer state.deinit();
+    const a = try model.addRoom(.{ .id = "!a:example.org", .name = "Zig Club" });
+    const b = try model.addRoom(.{ .id = "!b:example.org", .name = "Coffee" });
+
+    try state.show(a);
+    try state.draft.text.set(testing.allocator, "one");
+    try state.touchDraft();
+    try state.keepDrafts(&model, 5000);
+    try state.keepDrafts(&model, 5000 + draft_rest_ms - 1);
+    try testing.expectEqual(null, model.takeDraft());
+    try state.keepDrafts(&model, 5000 + draft_rest_ms);
+    try expectChange(&model, a, "one");
+    try state.keepDrafts(&model, 9000);
+    try testing.expectEqual(null, model.takeDraft());
+
+    // The clock goes back an hour.
+    try state.touchDraft();
+    try state.keepDrafts(&model, 9_000_000);
+    try state.keepDrafts(&model, 5_400_000);
+    try expectChange(&model, a, "one");
+
+    try state.touchDraft();
+    try state.show(b);
+    try state.keepDrafts(&model, 10_000_000);
+    try expectChange(&model, a, "one");
+    try state.show(a);
+    state.draft.text.clear();
+    try state.touchDraft();
+    try state.show(b);
+    try state.keepDrafts(&model, 10_000_000);
+    try expectChange(&model, a, null);
+
+    try state.draft.text.set(testing.allocator, "two");
+    try state.sendDraft(&model, b);
+    try state.touchDraft();
+    try state.keepDrafts(&model, 10_000_000);
+    try expectChange(&model, b, null);
+
+    try state.draft.text.set(testing.allocator, "three");
+    try state.touchDraft();
+    try state.keepDrafts(&model, null);
+    try expectChange(&model, b, "three");
+
+    // A room that the user left has none to keep.
+    try state.touchDraft();
+    state.dropDraft(b.key);
+    try state.keepDrafts(&model, null);
+    try testing.expectEqual(null, model.takeDraft());
+}
+
+test "a room shows what the last run left in it once" {
+    var model: Model = .init(testing.allocator);
+    defer model.deinit();
+    var state: State = try .init(testing.allocator);
+    defer state.deinit();
+    const a = try model.addRoom(.{ .id = "!a:example.org", .name = "Zig Club" });
+    const b = try model.addRoom(.{ .id = "!b:example.org", .name = "Coffee" });
+    const kept: Model.Draft = .{
+        .text = "so :cat:",
+        .caret = 3,
+        .anchor = 1,
+        .emoticons = &.{.{ .key = "cat", .image = .{ .source = "mxc://a/1", .title = "cat", .is_emoticon = true } }},
+        .reply_to = "$1",
+    };
+    a.draft = kept;
+    try state.show(a);
+    try testing.expectEqualDeep(kept, state.draft.unsent());
+    // It is what the disk holds, so nothing is kept again.
+    try state.keepDrafts(&model, null);
+    try testing.expectEqual(null, model.takeDraft());
+    try state.show(b);
+    try testing.expect(state.draft.isEmpty());
+    try state.show(a);
+    try testing.expectEqualDeep(kept, state.draft.unsent());
+    try state.sendDraft(&model, a);
+    try state.show(b);
+    try state.show(a);
     try testing.expect(state.draft.isEmpty());
 }
 

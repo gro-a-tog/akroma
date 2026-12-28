@@ -327,7 +327,7 @@ fn perform(message: *Message, ui: *Ui, props: Props, item: *const Room.Item, act
     message.opened = .none;
     switch (action) {
         .copy => ui.copy(.clipboard, item.body().?),
-        .reply => props.state.replyTo(item.event_id),
+        .reply => try props.state.replyTo(item.event_id),
         .react => message.opened = .reactions,
         .edit => try props.state.startEdit(item.event_id, switch (item.content) {
             .text, .emote, .notice => |text| text,

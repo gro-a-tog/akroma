@@ -3,6 +3,7 @@
 
 pub const Model = @import("Model.zig");
 pub const Room = @import("Room.zig");
+pub const Draft = @import("Draft.zig");
 pub const Formatted = @import("Formatted.zig");
 pub const Pack = @import("Pack.zig");
 pub const media = @import("media.zig");
@@ -28,6 +29,7 @@ pub const demo = struct {
 test {
     _ = Model;
     _ = Room;
+    _ = Draft;
     _ = Formatted;
     _ = Formatted.html;
     _ = Formatted.markdown;
@@ -36,6 +38,7 @@ test {
     _ = Notifier;
     _ = Trust;
     _ = @import("homeserver/trust.zig");
+    _ = @import("homeserver/Drafts.zig");
     _ = demo.Source;
     _ = homeserver.Source;
     _ = homeserver.Accounts;

@@ -32,7 +32,15 @@ pub const Props = struct {
     packs_revision: u64,
     reply_to: ?[]const u8,
     editing: ?[]const u8,
+    /// `targetRevision` of the message that the draft replies to or edits.
+    target_revision: ?u64,
 };
+
+/// The revision of the message `event_id`, or null while it is not loaded.
+pub fn targetRevision(r: *const Room, event_id: ?[]const u8) ?u64 {
+    const index = r.findItem(event_id orelse return null) orelse return null;
+    return r.items.items[index].revision;
+}
 
 /// The id of the field that writes to the room with `key`. Each room has its
 /// own, so that the focus asked for by id waits for the field of that room.
@@ -52,14 +60,11 @@ pub fn render(composer: *Composer, ui: *Ui, props: Props) !void {
         .classes = comptime &.{.named("composer")},
     });
     defer ui.close(box);
-    if (ui.takeAction(box) == keys.actions.cancel_draft) state.cancelDraft();
+    if (ui.takeAction(box) == keys.actions.cancel_draft) try state.cancelDraft(r);
 
-    if (props.editing != null) {
-        banner(ui, state, "Editing your message", null, r);
-    } else if (props.reply_to) |event_id| {
-        banner(ui, state, "Replying to", event_id, r);
-    }
+    if (props.editing != null or props.reply_to != null) try banner(ui, props);
 
+    const caret = state.draft.text.field;
     const emoticons = &state.draft.emoticons;
     try emoticons.update(props.model, r, &state.draft.text);
     const picked = try takeKeys(ui, state);
@@ -116,6 +121,7 @@ pub fn render(composer: *Composer, ui: *Ui, props: Props) !void {
     }
     const is_typing = std.mem.trim(u8, state.draft.text.bytes.items, " \n").len != 0 and props.editing == null;
     const is_changed = result.changed or is_clicked or picked == .inserted;
+    if (is_changed or !std.meta.eql(caret, state.draft.text.field)) try state.touchDraft();
     // A draft that waited in its room is no typing until it changes.
     const is_news = if (is_typing) is_changed else composer.is_typing;
     if (is_news) {
@@ -250,18 +256,30 @@ fn attach(ui: *Ui, props: Props) !void {
 }
 
 /// What the draft does to another message, with a button that drops it.
-fn banner(ui: *Ui, state: *State, what: []const u8, event_id: ?[]const u8, r: *const Room) void {
+fn banner(ui: *Ui, props: Props) !void {
+    const state = props.state;
+    const r = props.room;
     const node = ui.open(.{ .id = .named("banner"), .direction = .row, .width = .fill, .align_cross = .center, .gap = 8, .padding = .symmetric(10, 6), .classes = comptime &.{.named("banner")} });
     defer ui.close(node);
     const words = ui.open(.{ .width = .fill, .gap = 1 });
-    look.text(ui, what, comptime &.{ .named("type-caption"), .named("type-accent") }, .{});
-    if (event_id) |id| if (r.findItem(id)) |index| {
-        const quoted = r.items.items[index];
+    const index = r.findItem(props.editing orelse props.reply_to.?);
+    if (props.editing) |event_id| {
+        const is_deleted = State.isDeleted(r, event_id);
+        look.text(ui, if (index == null)
+            "Editing a message not loaded"
+        else if (is_deleted)
+            "The message you were editing was deleted"
+        else
+            "Editing your message", comptime &.{ .named("type-caption"), .named("type-accent") }, .{});
+        if (is_deleted) look.text(ui, "Stop editing to send this as a new message.", look.classes.secondary, .{});
+    } else if (index) |i| {
+        look.text(ui, "Replying to", comptime &.{ .named("type-caption"), .named("type-accent") }, .{});
+        const quoted = r.items.items[i];
         look.text(ui, r.displayName(quoted.sender), look.classes.strong, .{ .overflow = .ellipsis, .max_lines = 1 });
         var buffer: [512]u8 = undefined;
         look.quoted(ui, quoted.body() orelse quoted.summary(&buffer), 1);
-    };
+    } else look.text(ui, "Replying to a message not loaded", comptime &.{ .named("type-caption"), .named("type-accent") }, .{});
     ui.close(words);
     const cancel = look.tool(ui, .named("cancel"), icons.x, "Stop (Escape)", .icon, look.classes.tool_icon);
-    if (ui.wasClicked(cancel)) state.cancelDraft();
+    if (ui.wasClicked(cancel)) try state.cancelDraft(r);
 }

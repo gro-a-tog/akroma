@@ -12,6 +12,7 @@ const media = @import("media.zig");
 const Trust = @import("Trust.zig");
 const Formatted = @import("Formatted.zig");
 const Pack = @import("Pack.zig");
+const Draft = @import("Draft.zig");
 
 /// Names a room for as long as the program runs, so that a view or an
 /// action can name it while rooms come and go and the list reorders.
@@ -69,6 +70,9 @@ is_paginating: bool = false,
 /// The time of the newest message, in milliseconds since the epoch, which
 /// orders the room list.
 latest_ts: i64 = 0,
+/// What the user left unsent when the program last ran, until the composer
+/// takes it.
+draft: ?Draft = null,
 /// Moves with every change of the room.
 revision: u64 = 0,
 next_serial: u64 = 0,

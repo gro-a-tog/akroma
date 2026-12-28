@@ -210,6 +210,12 @@ fn keyOf(completion: *Completion, offer: Offer) Allocator.Error![]const u8 {
     return key;
 }
 
+/// Has the names in the draft stand for `picks` again, as they did when the
+/// program last ran.
+pub fn restore(completion: *Completion, picks: []const Emoticon) Allocator.Error!void {
+    for (picks) |each| try completion.add(try completion.arena_state.allocator().dupe(u8, each.key), each.image);
+}
+
 fn add(completion: *Completion, key: []const u8, image: Formatted.Image) Allocator.Error!void {
     const arena = completion.arena_state.allocator();
     var kept = image;

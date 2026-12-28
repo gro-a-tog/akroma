@@ -18,6 +18,7 @@ const media = @import("../media.zig");
 const media_content = @import("media_content.zig");
 const send_media = @import("send_media.zig");
 pub const Fetcher = @import("Fetcher.zig");
+const Drafts = @import("Drafts.zig");
 const trust = @import("trust.zig");
 const packs = @import("packs.zig");
 const Pack = Model.Pack;
@@ -47,6 +48,9 @@ is_stopping: std.atomic.Value(bool) = .init(false),
 /// The account's store that `open` handed over, which the worker has not
 /// opened. `mutex` guards it.
 opening: ?Store = null,
+/// What the user left unsent in the rooms of the account, which the window's
+/// thread changes with `Drafts.put`.
+drafts: Drafts,
 
 // The worker's own, which no other thread reads.
 
@@ -236,6 +240,9 @@ pub const RoomUpdate = struct {
     /// Whether the events came while the program listened, in a sync after
     /// the session's first, to a room it was in: what may notify.
     is_live: bool = false,
+    /// What the user left unsent in the room when the program last ran, for
+    /// a restore.
+    draft: ?Model.Draft = null,
 
     pub const State = struct {
         name: []const u8,
@@ -276,6 +283,7 @@ pub fn create(gpa: Allocator, io: Io, options: Options) !*Worker {
         .io = io,
         .client = try openClient(gpa, io, options.store_path, options.pickle_key),
         .options = options,
+        .drafts = .init(gpa, io),
         .signals = undefined,
         .direct_arena = .init(gpa),
     };
@@ -296,6 +304,7 @@ fn openClient(gpa: Allocator, io: Io, store_path: [:0]const u8, pickle_key: ?[]c
 /// Frees the worker, after `run` returned.
 pub fn destroy(w: *Worker) void {
     const gpa = w.gpa;
+    w.drafts.deinit();
     if (w.fetcher) |f| f.destroy();
     w.client.deinit();
     w.jobs.deinit(gpa);
@@ -480,6 +489,11 @@ fn publish(w: *Worker, batch: *Batch) void {
 
 fn runJob(w: *Worker, batch: *Batch, job: Job) !void {
     switch (job.request) {
+        // The draft of what goes out is gone from the disk before it goes.
+        .send, .send_sticker, .edit => w.drafts.flush(),
+        else => {},
+    }
+    switch (job.request) {
         .sign_in => |form| try w.signIn(batch, form.homeserver, form.user, form.password, job.store),
         .sign_out => try w.signOut(batch),
         .send => |send| try w.sendMessage(batch, job.room_id, send.transaction_id, send.body, send.formatted_body, send.reply_to),
@@ -619,7 +633,28 @@ fn signIn(w: *Worker, batch: *Batch, homeserver: []const u8, user: []const u8, p
         if (store != null) try w.restart();
         return batch.add(.{ .sign_in_failed = why });
     }
+    if (store) |s| w.openDrafts(s);
     try w.addSession(batch);
+}
+
+/// Opens the drafts beside `store`. An account whose drafts do not open
+/// keeps none.
+fn openDrafts(w: *Worker, store: Store) void {
+    w.drafts.open(store.path, store.pickle_key) catch |err| log.warn("no draft outlives this run: {t}", .{err});
+}
+
+/// The drafts that the last run kept for the rooms the account is in, by
+/// room id.
+fn readDrafts(w: *Worker, batch: *Batch) Allocator.Error!std.hash_map.String(Model.Draft) {
+    var room_ids: std.ArrayList([]const u8) = .empty;
+    for (w.client.rooms.values()) |r| if (r.membership == .join) try room_ids.append(batch.arena(), r.id);
+    return w.drafts.read(batch.arena(), room_ids.items) catch |err| switch (err) {
+        error.OutOfMemory => |e| return e,
+        else => {
+            log.warn("cannot read the drafts of the last run: {t}", .{err});
+            return .empty;
+        },
+    };
 }
 
 /// Opens the store of an account that signed in before in place of the
@@ -639,6 +674,8 @@ fn restore(w: *Worker, batch: *Batch, store: Store) !void {
     w.replaceClient(client);
     try w.addSession(batch);
     try w.readDirect();
+    w.openDrafts(store);
+    const drafts = try w.readDrafts(batch);
     for (w.client.rooms.values()) |r| {
         if (r.membership != .join and r.membership != .invite) continue;
         try w.client.load(r);
@@ -650,7 +687,9 @@ fn restore(w: *Worker, batch: *Batch, store: Store) !void {
             };
             change.new_events = @intCast(page.count);
         }
-        try batch.add(.{ .room = try w.roomUpdateOf(batch, change) });
+        var update = try w.roomUpdateOf(batch, change);
+        update.draft = drafts.get(r.id);
+        try batch.add(.{ .room = update });
     }
     try batch.add(.{ .packs = try packs.ofAccount(w, batch) });
 }
@@ -734,6 +773,7 @@ fn restart(w: *Worker) !void {
 /// Puts `client`, which has made no request, in place of the old one, and
 /// forgets what the worker knew of the old one's rooms.
 fn replaceClient(w: *Worker, client: matrix.Client) void {
+    w.drafts.close();
     w.client.deinit();
     w.client = client;
     if (w.fetcher) |f| f.clearSession();

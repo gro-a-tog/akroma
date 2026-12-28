@@ -229,7 +229,8 @@ fn prepareAccount(source: *Source) Allocator.Error!?Worker.Store {
 
 /// Follows what `update` means for the account on disk: a sign-in keeps
 /// it and asks the desktop to keep its key, a failed one deletes it, and a
-/// sign-out deletes it with its key. An account that does not open stays.
+/// sign-out deletes it with its key. An account that does not open stays. A
+/// room that the user left loses its draft.
 fn followAccount(source: *Source, update: Worker.Update) Allocator.Error!void {
     const accounts = source.accounts orelse return;
     switch (update) {
@@ -263,6 +264,7 @@ fn followAccount(source: *Source, update: Worker.Update) Allocator.Error!void {
             }
         },
         .signed_out => try source.removeAccount(),
+        .room => |room_update| if (room_update.membership == .leave) try source.worker.drafts.put(room_update.id, null),
         else => {},
     }
 }
@@ -319,7 +321,19 @@ pub fn serve(source: *Source, model: *Model, now_ms: i64) Allocator.Error!void {
     try source.handRequests(model, now_ms);
 }
 
+/// Hands over the drafts that the model asks to keep, which are on the disk
+/// before the worker sends anything asked later, and at the latest when
+/// `deinit` returns.
+pub fn handDrafts(source: *Source, model: *Model) Allocator.Error!void {
+    while (model.takeDraft()) |change| {
+        defer if (change.json) |json| model.gpa.free(json);
+        const r = model.room(change.room) orelse continue;
+        try source.worker.drafts.put(r.id, change.json);
+    }
+}
+
 fn handRequests(source: *Source, model: *Model, now_ms: i64) Allocator.Error!void {
+    try source.handDrafts(model);
     try model.takeRequests(&source.requests);
     if (source.requests.items.len == 0) return;
     source.jobs.clearRetainingCapacity();
@@ -452,6 +466,7 @@ fn applyRoom(model: *Model, update: Worker.RoomUpdate) Allocator.Error!void {
         r.joined_member_count = joined;
         r.invited_member_count = invited;
     }
+    if (update.draft) |draft| r.draft = try draft.clone(arena);
     if (update.inviter) |inviter| r.inviter = try keepMember(model, inviter);
     if (update.allowed) |allowed| r.allowed = allowed;
     if (update.packs) |packs| {
@@ -864,6 +879,118 @@ test "an account opens at the next launch from its store, and a sign-out deletes
     try testing.expectEqual(key_delete, desktop.ids[1]);
     try testing.expectEqualStrings(&name, &desktop.accounts[1]);
     try testing.expect(desktop.is_by_account[1]);
+}
+
+/// A run of the program on the accounts of a directory, whose pickle key is
+/// in a file.
+const Run = struct {
+    model: Model,
+    source: Source,
+
+    fn start(run: *Run, accounts: *Accounts) !void {
+        run.model = .init(testing.allocator);
+        errdefer run.model.deinit();
+        run.source = try .init(testing.allocator, testing.io, .{ .timeout_ms = 200 });
+        errdefer run.source.deinit();
+        try run.source.keepAccounts(&run.model, accounts);
+        run.source.asks.clearRetainingCapacity();
+        if (!run.source.is_restoring) return;
+        try run.source.answerSecret(&run.model, .{ .id = key_lookup, .result = .{ .failed = error.NoSessionBus } });
+        try serveUntil(&run.source, &run.model, {}, isRestored);
+    }
+
+    fn end(run: *Run) void {
+        run.source.deinit();
+        run.model.deinit();
+    }
+};
+
+/// How many drafts the account `name` has on the disk.
+fn countDrafts(accounts: *Accounts, name: Accounts.Name) !usize {
+    var account = try accounts.handle.openDir(testing.io, &name, .{});
+    defer account.close(testing.io);
+    var dir = try account.openDir(testing.io, "drafts", .{ .iterate = true });
+    defer dir.close(testing.io);
+    var count: usize = 0;
+    var it = dir.iterate();
+    while (try it.next(testing.io)) |_| count += 1;
+    return count;
+}
+
+/// Whether a file of the account `name` holds `words`.
+fn isOnDisk(accounts: *Accounts, name: Accounts.Name, words: []const u8) !bool {
+    var account = try accounts.handle.openDir(testing.io, &name, .{ .iterate = true });
+    defer account.close(testing.io);
+    var walker = try account.walk(testing.allocator);
+    defer walker.deinit(testing.io);
+    while (try walker.next(testing.io)) |entry| {
+        if (entry.kind != .file) continue;
+        const bytes = try entry.dir.readFileAlloc(testing.io, entry.basename, testing.allocator, .unlimited);
+        defer testing.allocator.free(bytes);
+        if (std.mem.find(u8, bytes, words) != null) return true;
+    }
+    return false;
+}
+
+test "drafts open again with their rooms, encrypted on the disk, until they are sent, their room is left, or the account signs out" {
+    const s = try Server.start();
+    defer s.stop();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const data_home = try tmp.dir.realPathFileAlloc(testing.io, ".", testing.allocator);
+    defer testing.allocator.free(data_home);
+    var accounts: Accounts = try .open(testing.allocator, testing.io, .{ .data_home = data_home });
+    defer accounts.close(testing.allocator);
+    var run: Run = undefined;
+    const reply: Model.Draft = .{
+        .text = "tulips :rose:",
+        .caret = 6,
+        .anchor = 2,
+        .emoticons = &.{.{ .key = "rose", .image = .{ .source = "mxc://fake.local/rose", .alt = "rose", .title = "rose", .is_emoticon = true } }},
+        .reply_to = "$asked",
+    };
+    const edit: Model.Draft = .{ .text = "mended words", .caret = 12, .anchor = 12, .editing = "$sent" };
+    {
+        try run.start(&accounts);
+        defer run.end();
+        try signInAlice(&run.source, &run.model, s);
+        try run.source.answerSecret(&run.model, .{ .id = key_store, .result = .{ .failed = error.NoSessionBus } });
+        try run.model.keepDraft(run.model.roomById(garden_id).?, .{ .text = "daisies" });
+        try run.model.keepDraft(run.model.roomById(garden_id).?, reply);
+        try run.model.keepDraft(run.model.roomById(chat_id).?, edit);
+        try run.model.keepDraft(run.model.roomById(vault_id).?, .{ .text = "the combination" });
+        try run.source.handDrafts(&run.model);
+    }
+    const name = accounts.readLast().?;
+    try testing.expectEqual(3, try countDrafts(&accounts, name));
+    try testing.expect(try isOnDisk(&accounts, name, "garden message 59"));
+    for ([_][]const u8{ "daisies", "tulips", "mended words", "combination", "$asked" }) |words| {
+        try testing.expect(!try isOnDisk(&accounts, name, words));
+    }
+    {
+        try run.start(&accounts);
+        defer run.end();
+        const chat = run.model.roomById(chat_id).?;
+        try testing.expectEqualDeep(reply, run.model.roomById(garden_id).?.draft.?);
+        try testing.expectEqualDeep(edit, chat.draft.?);
+        // What goes out takes its draft along, while the program still runs.
+        try run.model.keepDraft(chat, .{});
+        try run.model.sendText(chat, "hello bob", .{});
+        try serveUntil(&run.source, &run.model, chat, isSent);
+        try testing.expectEqual(2, try countDrafts(&accounts, name));
+        try run.model.leave(run.model.roomById(vault_id).?, .{});
+        try serveUntil(&run.source, &run.model, {}, isVaultGone);
+        run.source.worker.drafts.flush();
+        try testing.expectEqual(1, try countDrafts(&accounts, name));
+    }
+    try run.start(&accounts);
+    defer run.end();
+    try testing.expectEqual(null, run.model.roomById(chat_id).?.draft);
+    try testing.expectEqualDeep(reply, run.model.roomById(garden_id).?.draft.?);
+    try run.model.keepDraft(run.model.roomById(garden_id).?, .{ .text = "too late" });
+    try run.model.signOut();
+    try serveUntil(&run.source, &run.model, {}, isSignedOut);
+    try testing.expectError(error.FileNotFound, accounts.handle.openDir(testing.io, &name, .{}));
 }
 
 /// A desktop that keeps the id and the account of each request the source

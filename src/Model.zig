@@ -11,6 +11,7 @@ const Allocator = std.mem.Allocator;
 pub const Room = @import("Room.zig");
 pub const Formatted = @import("Formatted.zig");
 pub const Pack = @import("Pack.zig");
+pub const Draft = @import("Draft.zig");
 const Emoticon = Formatted.markdown.Emoticon;
 // The model's field `media` holds the cache, so the parts of the media
 // namespace come by their own names.
@@ -47,6 +48,9 @@ joined: std.ArrayList(*Room) = .empty,
 invites: std.ArrayList(*Room) = .empty,
 /// What the views asked of the source, oldest first.
 requests: std.ArrayList(Request) = .empty,
+/// The drafts that changed since the source took them, each as its JSON, or
+/// null for one that is gone.
+drafts: std.array_hash_map.Auto(Room.Key, ?[]u8) = .empty,
 /// The files the account sends, while they go up or after they failed.
 uploads: std.ArrayList(Upload) = .empty,
 /// The messages that raised their room's unread count as they came,
@@ -269,6 +273,8 @@ pub fn deinit(model: *Model) void {
     model.joined.deinit(model.gpa);
     model.invites.deinit(model.gpa);
     model.requests.deinit(model.gpa);
+    model.forgetDrafts();
+    model.drafts.deinit(model.gpa);
     model.uploads.deinit(model.gpa);
     model.alerts.deinit(model.gpa);
     model.saving.uploaded.deinit(model.gpa);
@@ -492,18 +498,19 @@ pub fn retrySend(model: *Model, r: *Room, index: usize) Allocator.Error!void {
     model.touch();
 }
 
-/// Replaces the body of the message at `index` of `r` with `body`, shown
-/// at once, where `emoticons` are those of `TextOptions`.
-pub fn editText(model: *Model, r: *Room, index: usize, body: []const u8, emoticons: []const Emoticon) Allocator.Error!void {
+/// Replaces the body of the message `event_id` of `r` with `body`, where
+/// `emoticons` are those of `TextOptions`. It shows at once, unless the
+/// message is not loaded.
+pub fn editText(model: *Model, r: *Room, event_id: []const u8, body: []const u8, emoticons: []const Emoticon) Allocator.Error!void {
     const trimmed = std.mem.trim(u8, body, " \n");
     if (trimmed.len == 0) return;
     const kept = try model.keep(trimmed);
     const formatted = try model.readMarkdown(kept, emoticons);
-    r.edit(index, kept, formatted);
+    if (r.findItem(event_id)) |index| r.edit(index, kept, formatted);
     model.touch();
     try model.queue(.{ .edit = .{
         .room = r.key,
-        .event_id = r.items.items[index].event_id,
+        .event_id = event_id,
         .body = kept,
         .formatted_body = try model.htmlOf(formatted),
     } });
@@ -553,6 +560,15 @@ fn hasRead(r: *const Room, item: *const Room.Item, user_id: []const u8) bool {
         if (std.mem.eql(u8, reader, user_id)) return true;
     }
     return false;
+}
+
+/// Asks the source to keep `draft` for the next run as what the user left
+/// unsent in `r`, or to delete the one it keeps when `draft` is empty.
+pub fn keepDraft(model: *Model, r: *const Room, draft: Draft) Allocator.Error!void {
+    const json = if (draft.isEmpty()) null else try draft.toJson(model.gpa);
+    errdefer if (json) |bytes| model.gpa.free(bytes);
+    const old = try model.drafts.fetchPut(model.gpa, r.key, json) orelse return;
+    if (old.value) |bytes| model.gpa.free(bytes);
 }
 
 /// Says whether the user is typing in `r`, which a view says again on
@@ -721,6 +737,21 @@ pub fn takeRequests(model: *Model, buffer: *std.ArrayList(Request)) Allocator.Er
     model.requests.clearRetainingCapacity();
 }
 
+/// A change that `keepDraft` asked for: the JSON of the draft of `room`, or
+/// null for one to delete.
+pub const DraftChange = struct { room: Room.Key, json: ?[]u8 };
+
+/// One change that `keepDraft` asked for and that no call returned yet, or
+/// null for none. Caller owns `json`, in the model's `gpa`.
+pub fn takeDraft(model: *Model) ?DraftChange {
+    const change = model.drafts.pop() orelse return null;
+    return .{ .room = change.key, .json = change.value };
+}
+
+fn forgetDrafts(model: *Model) void {
+    while (model.takeDraft()) |change| if (change.json) |json| model.gpa.free(json);
+}
+
 // What the source writes.
 
 /// Signs the user in once the server agrees, and zeroes the password the
@@ -809,6 +840,7 @@ pub fn finishSignOut(model: *Model) void {
     model.invites.clearRetainingCapacity();
     model.ids.clearRetainingCapacity();
     model.uploads.clearRetainingCapacity();
+    model.forgetDrafts();
     model.alerts.clearRetainingCapacity();
     model.session = null;
     model.creating = .{};
@@ -1114,10 +1146,20 @@ test "Markdown sends as HTML beside its body, shows formatted at once, and text 
     try testing.expectEqualStrings("run `zig build` **now**", requests.items[0].send.body);
     try testing.expectEqualStrings("run <code>zig build</code> <strong>now</strong>", requests.items[0].send.formatted_body.?);
     try testing.expectEqual(null, requests.items[1].send.formatted_body);
-    try model.editText(r, 1, "*plain* words", &.{});
+    try model.editText(r, r.items.items[1].event_id, "*plain* words", &.{});
     try model.takeRequests(&requests);
     try testing.expectEqualStrings("<em>plain</em> words", requests.items[requests.items.len - 1].edit.formatted_body.?);
     try testing.expectEqual(Formatted.Kind.italic, r.items.items[1].content.text.formatted.?.nodes[0].kind);
+}
+
+test "an edit of a message that is not loaded goes to the source by its id" {
+    var model: Model = .init(testing.allocator);
+    defer model.deinit();
+    const r = try model.addRoom(.{ .id = "!a:example.org", .name = "A" });
+    try model.editText(r, "$old", " mended ", &.{});
+    try testing.expectEqual(0, r.items.items.len);
+    try testing.expectEqualStrings("$old", model.requests.items[0].edit.event_id);
+    try testing.expectEqualStrings("mended", model.requests.items[0].edit.body);
 }
 
 test "a message sent shows at once and asks the source to send it" {

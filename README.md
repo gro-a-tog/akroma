@@ -36,7 +36,8 @@ a public homeserver.
   where you left it.
 - **Composer.** Enter sends and Shift+Enter starts a new line. Markdown
   goes out as HTML, as Element sends it. A message's menu reacts, replies,
-  edits, copies and deletes.
+  edits, copies and deletes. What you leave unsent waits in its room, also
+  after you close the app.
 - **Media.** Avatars, pictures with a full-size viewer, and files that you
   save through the desktop's file chooser. MP4 and WebM videos and sound
   files play in the timeline, and videos also play full screen. You send
@@ -195,8 +196,11 @@ These need `--demo`, and set up a state for a screenshot or a check:
 - `$XDG_DATA_HOME/akroma/`, or `~/.local/share/akroma/` when
   that is unset, holds a directory for each account. It contains
   matrix-sdk's SQLite store, which holds the access token and the device's
-  encrypted keys. Directories have mode 0700 and files 0600. Signing out
-  deletes the account's directory and its key.
+  encrypted keys, and `drafts/`, with what you typed and did not send. Each
+  draft is encrypted under a key made from the one in the Secret Service,
+  and goes when you send it, empty the box or leave the room. Directories
+  have mode 0700 and files 0600. Signing out deletes the account's
+  directory and its key.
 - `$XDG_RUNTIME_DIR/akroma/` holds matrix-sdk's media cache for the
   current run. An encrypted file waits there as ciphertext while its hash
   is checked. The app deletes its directory when it exits, and a later run

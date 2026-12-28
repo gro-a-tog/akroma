@@ -297,9 +297,11 @@ pub const Proof = struct {
     /// what changed.
     pub fn wait(proof: *Proof, ms: i64) !void {
         const seen = proof.model.revision;
+        try proof.state.keepDrafts(&proof.model, proof.now_ms);
         try proof.source.serve(&proof.model, proof.now_ms);
         try proof.harness.advance(.fromMilliseconds(ms));
         proof.now_ms += ms;
+        try proof.state.keepDrafts(&proof.model, proof.now_ms);
         try proof.source.serve(&proof.model, proof.now_ms);
         if (proof.model.revision != seen) proof.driver.window.invalidate();
         try proof.driver.settle();
@@ -1140,7 +1142,7 @@ test "the sticker tool opens the stickers, which a click or the keys send, as a 
     w.window.invalidate();
     try w.settle();
     try std.testing.expectError(error.TargetNotFound, w.find(tool));
-    proof.state.cancelDraft();
+    try proof.state.cancelDraft(r);
     r.allowed.send_sticker = false;
     r.touch();
     w.window.invalidate();
@@ -1502,6 +1504,98 @@ test "Ctrl+K finds a room by its name, and Enter opens it" {
     try std.testing.expectEqual(proof.model.roomById("!zig:example.org").?.key, proof.state.shown.?);
 }
 
+/// The change of a draft that the model has for the source, read from its
+/// JSON into `arena`, or null for none.
+fn takeDraft(proof: *Proof, arena: std.mem.Allocator) !?Model.Draft {
+    const change = proof.model.takeDraft() orelse return null;
+    const json = change.json orelse return .{};
+    defer proof.model.gpa.free(json);
+    return try .fromJson(arena, json);
+}
+
+test "typing asks for one save once it pauses, a move of the caret for another, and a message sent for none" {
+    var proof: Proof = undefined;
+    try proof.init(std.testing.allocator);
+    defer proof.deinit();
+    var arena_state: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    try proof.source.signInNow(&proof.model, proof.now_ms);
+    const r = proof.model.roomById("!zig:example.org").?;
+    try proof.state.show(r);
+    try proof.open();
+    try proof.wait(16);
+    const w = proof.driver;
+
+    for ("tulips") |letter| {
+        try w.typeText(&.{letter});
+        try proof.wait(State.draft_rest_ms / 2);
+        try std.testing.expectEqual(null, try takeDraft(&proof, arena));
+    }
+    try proof.wait(State.draft_rest_ms);
+    try std.testing.expectEqualDeep(Model.Draft{ .text = "tulips", .caret = 6, .anchor = 6 }, (try takeDraft(&proof, arena)).?);
+    try std.testing.expectEqual(null, proof.state.draft_due_ms);
+
+    try w.key("shift+left");
+    try proof.wait(0);
+    try proof.wait(State.draft_rest_ms);
+    try std.testing.expectEqualDeep(Model.Draft{ .text = "tulips", .caret = 5, .anchor = 6 }, (try takeDraft(&proof, arena)).?);
+
+    // The message takes its draft along, whatever comes in the same frame.
+    try w.key("end");
+    try w.key("enter");
+    try w.typeText("n");
+    try proof.wait(0);
+    try std.testing.expectEqualStrings("n", (try takeDraft(&proof, arena)).?.text);
+    try w.key("backspace");
+    try proof.wait(0);
+    try proof.wait(State.draft_rest_ms);
+    try std.testing.expect((try takeDraft(&proof, arena)).?.isEmpty());
+}
+
+test "the composer shows what the last run left, and says what became of the message it edits" {
+    var proof: Proof = undefined;
+    try proof.init(std.testing.allocator);
+    defer proof.deinit();
+    try proof.source.signInNow(&proof.model, proof.now_ms);
+    const zig = proof.model.roomById("!zig:example.org").?;
+    const ines = proof.model.roomById("!ines:example.org").?;
+    const mine = for (zig.items.items) |item| {
+        if (item.isText() and std.mem.eql(u8, item.sender, proof.model.userId())) break item.event_id;
+    } else unreachable;
+    zig.draft = .{ .text = "mended", .caret = 3, .anchor = 3, .editing = mine };
+    ines.draft = .{ .text = "so late", .caret = 7, .anchor = 7, .reply_to = "$long-ago" };
+    try proof.state.show(zig);
+    try proof.open();
+    try proof.wait(16);
+    const w = proof.driver;
+    try w.expectText("Editing your message");
+    try w.typeText("!");
+    try std.testing.expectEqualStrings("men!ded", proof.state.draft.text.bytes.items);
+
+    // The message goes, and the words stay an edit until the user says so.
+    zig.redact(zig.findItem(mine).?);
+    proof.model.touch();
+    w.window.invalidate();
+    try proof.wait(16);
+    try w.expectText("The message you were editing was deleted");
+    try w.key("enter");
+    try std.testing.expectEqualStrings("men!ded", proof.state.draft.text.bytes.items);
+    try std.testing.expectEqual(0, proof.model.requests.items.len);
+    try w.key("escape");
+    try std.testing.expectEqualStrings("men!ded", proof.state.draft.text.bytes.items);
+    try std.testing.expectEqual(null, proof.state.draft.editing);
+
+    try proof.switchTo(ines);
+    try w.expectText("Replying to a message not loaded");
+    try std.testing.expectEqualStrings("so late", proof.state.draft.text.bytes.items);
+    try proof.wait(16);
+    try std.testing.expect(try w.isFocused(proof.draft()));
+    try w.key("enter");
+    try std.testing.expectEqualStrings("$long-ago", ines.latest().?.reply_to.?);
+    try std.testing.expectEqual(null, ines.draft);
+}
+
 test "what is typed right after a key or a click that moves the focus goes where the focus goes" {
     var proof: Proof = undefined;
     try proof.init(std.testing.allocator);
@@ -1795,7 +1889,7 @@ test "what is left unsent in a room waits there, with its caret and the message 
     const draft = &proof.state.draft;
     const field = &draft.text.field;
     try proof.wait(16);
-    proof.state.replyTo(zig.items.items[0].event_id);
+    try proof.state.replyTo(zig.items.items[0].event_id);
     try w.typeText("Hello there");
     for (0..5) |_| try w.key("left");
     try proof.source.serve(&proof.model, proof.now_ms);
@@ -2046,7 +2140,7 @@ test "a message quoted over a reply and over its draft runs from the side its fi
         try proof.open();
         _ = try r.append(proof.model.arena(), .{ .serial = 0, .event_id = "$first", .sender = "@ines:example.org", .ts = proof.now_ms, .content = .{ .text = .{ .body = words } } });
         _ = try r.append(proof.model.arena(), .{ .serial = 0, .event_id = "$reply", .sender = "@sam:example.org", .ts = proof.now_ms, .reply_to = "$first", .content = .{ .text = .{ .body = "Yes." } } });
-        proof.state.replyTo("$first");
+        try proof.state.replyTo("$first");
         proof.driver.window.invalidate();
         try proof.wait(16);
 

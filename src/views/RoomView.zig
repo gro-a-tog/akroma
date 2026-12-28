@@ -88,6 +88,7 @@ pub fn render(view: *RoomView, ui: *Ui, props: Props) !void {
             .packs_revision = props.packs_revision,
             .reply_to = props.reply_to,
             .editing = props.editing,
+            .target_revision = Composer.targetRevision(r, props.editing orelse props.reply_to),
         }, .{ .id = .named("composer"), .width = .fill });
     } else {
         // The room's power levels keep the account from sending, so the

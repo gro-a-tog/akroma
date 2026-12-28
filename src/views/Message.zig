@@ -191,9 +191,7 @@ pub fn render(message: *Message, ui: *Ui, props: Props) !void {
         .classes = classes,
     });
     defer ui.close(box);
-    if (ui.clicked(box)) |click| if (click.button == .right) {
-        message.opened = .menu;
-    };
+    if (ui.askedForMenu(box) != null) message.opened = .menu;
     if (ui.takeAction(box) == keys.actions.message_menu) message.opened = .menu;
 
     {

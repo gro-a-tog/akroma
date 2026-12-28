@@ -1692,6 +1692,35 @@ test "Enter opens a message's menu, and presses the item that has the focus" {
     try std.testing.expect(try w.isFocused(proof.draft()));
 }
 
+test "a press of the right button on a picture or a reaction opens the menu of its message, and is no click on it" {
+    var proof: Proof = undefined;
+    try proof.init(std.testing.allocator);
+    defer proof.deinit();
+    try proof.source.signInNow(&proof.model, proof.now_ms);
+    const r = proof.model.roomById("!zig:example.org").?;
+    proof.state.show(r);
+    try proof.open();
+    const w = proof.driver;
+    const reply: zui.testing.Harness.Target = .{ .id = .named("reply"), .in = .named("menu") };
+
+    // The wheel brings the picture whole into view, as for a click on it.
+    try w.scroll(.{ .id = .named("messages") }, .{ .x = 0, .y = -200 });
+    try proof.wait(500);
+    try w.clickWith(.{ .id = .named("picture") }, .right);
+    _ = try w.find(reply);
+    try std.testing.expectEqual(null, proof.state.viewing);
+    try w.key("escape");
+    try std.testing.expectError(error.TargetNotFound, w.find(reply));
+
+    const at = for (r.items.items, 0..) |*item, i| {
+        if (item.reactions.items.len == 2) break i;
+    } else return error.TestUnexpectedResult;
+    const given = r.items.items[at].reactions.items[0].senders.items.len;
+    try w.clickWith(.{ .id = .index(0), .in = .index(r.items.items[at].serial) }, .right);
+    _ = try w.find(reply);
+    try std.testing.expectEqual(given, r.items.items[at].reactions.items[0].senders.items.len);
+}
+
 test "the message under the pointer shows its tools, and each does what it says" {
     var proof: Proof = undefined;
     try proof.init(std.testing.allocator);

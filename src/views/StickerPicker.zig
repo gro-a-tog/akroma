@@ -164,14 +164,14 @@ pub fn render(picker: *StickerPicker, ui: *Ui, model: *Model, state: *State, r: 
 
     const popover = ui.open(.{
         .id = .named("stickers"),
-        .position = .{ .anchored = .{ .to = tool, .side = .top, .alignment = .end, .gap = 6 } },
+        .position = .{ .anchored = .{ .to = tool, .side = .top, .alignment = .end, .gap = look.nub_gap } },
         .dismiss = .outside_press,
         .key_context = .named("popover"),
         .autofocus = true,
         .width = .{ .fixed = 344 },
         .padding = .all(8),
         .gap = 6,
-        .classes = comptime &.{.named("frost")},
+        .classes = look.classes.popover_end_above,
     });
     defer ui.close(popover);
     ui.describe(popover, .{ .role = .dialog, .name = "Stickers" });

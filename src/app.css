@@ -70,6 +70,18 @@
   display: none;
 }
 
+/* A popover that points at the tool that opened it reaches 12px past the
+   tool, so that the tip of its nub is under the middle of the tool. */
+.at-start {
+  --nub-at: 27px;
+  margin-left: -12px;
+}
+
+.at-end {
+  --nub-at: calc(100% - 27px);
+  margin-right: -12px;
+}
+
 /* A window that cannot hold all three panes shows the members in place of
    the list, so that the room keeps its width. */
 @media (width < 1080px) {
@@ -82,6 +94,13 @@
 /* A narrow window shows one pane at a time: the list, or the room, or its
    members, with a way back from the room to the list. */
 @media (width < 760px) {
+  /* A popover may turn to the other end of its tool here. */
+  .nub,
+  .nub.below {
+    margin: 0;
+    border-shape: none;
+  }
+
   .sidebar,
   .members-pane {
     width: auto;

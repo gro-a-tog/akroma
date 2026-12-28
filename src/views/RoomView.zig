@@ -153,13 +153,13 @@ fn header(view: *RoomView, ui: *Ui, props: Props) !void {
     if (!view.is_menu_open) return;
     const menu = ui.open(.{
         .id = .named("menu"),
-        .position = .{ .anchored = .{ .to = more, .side = .bottom, .alignment = .end, .gap = 6 } },
+        .position = .{ .anchored = .{ .to = more, .side = .bottom, .alignment = .end, .gap = look.nub_gap } },
         .dismiss = .outside_press,
         .key_context = .named("menu"),
         .autofocus = true,
         .width = .{ .fixed = 236 },
         .padding = .all(5),
-        .classes = comptime &.{.named("frost")},
+        .classes = look.classes.popover_end,
     });
     defer ui.close(menu);
     ui.describe(menu, .{ .role = .menu, .name = "Room" });
@@ -204,6 +204,7 @@ fn inviteForm(view: *RoomView, ui: *Ui, props: Props, tool: zui.Tape.Node) !void
     const form = popover_form.render(ui, &state.invitee, state.gpa, .{
         .id = .named("invite-form"),
         .anchor = tool,
+        .alignment = .end,
         .title = "Invite someone",
         .placeholder = "@name:example.org",
         .action = "Invite",

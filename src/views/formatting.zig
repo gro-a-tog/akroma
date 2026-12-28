@@ -285,14 +285,11 @@ const Writer = struct {
                 try w.runs(at + 1, node.end);
             },
             .link => {
-                const link = ui.open(.{ .id = .index(at), .clickable = true, .cursor = .pointer, .classes = comptime &.{.named("link")} });
-                ui.decorateText(.underline);
+                const link = Message.openLink(ui, .index(at), node.text);
+                defer ui.close(link);
                 w.link_depth += 1;
+                defer w.link_depth -= 1;
                 try w.runs(at + 1, node.end);
-                w.link_depth -= 1;
-                ui.describe(link, .{ .role = .link, .name = node.text });
-                ui.close(link);
-                if (ui.wasClicked(link)) ui.openLink(node.text);
             },
             // A block inside a run, as a paragraph in a `b`, shows its runs.
             .code_block, .paragraph, .heading, .quote, .list, .ordered_list, .list_item, .division, .table, .row, .cell, .header_cell => try w.runs(at + 1, node.end),
@@ -395,12 +392,9 @@ const Writer = struct {
             const uri = rest[found.start..found.end];
             const id: u64 = w.formatted.nodes.len + w.found_links;
             w.found_links += 1;
-            const link = ui.open(.{ .id = .index(id), .clickable = true, .cursor = .pointer, .classes = comptime &.{.named("link")} });
-            ui.decorateText(.underline);
+            const link = Message.openLink(ui, .index(id), uri);
             ui.write(uri, .{ .wrap = .words });
-            ui.describe(link, .{ .role = .link, .name = uri });
             ui.close(link);
-            if (ui.wasClicked(link)) ui.openLink(uri);
             rest = rest[found.end..];
         }
     }

@@ -188,7 +188,7 @@ pub const Item = struct {
             .text, .emote, .notice => |text| {
                 const tree = text.formatted orelse return text.body;
                 var w: std.Io.Writer = .fixed(buffer);
-                tree.writePlain(&w) catch {};
+                tree.writePlain(&w, .{}) catch {};
                 return wholeCharacters(w.buffered());
             },
             else => return item.body(),

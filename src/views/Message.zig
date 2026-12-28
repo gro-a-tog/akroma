@@ -166,7 +166,7 @@ pub fn render(message: *Message, ui: *Ui, props: Props) !void {
     if (layout.is_start) {
         const start = ui.open(.{ .width = .fill, .align_cross = .center, .padding = .symmetric(0, 16), .gap = 4 });
         look.text(ui, r.name, look.classes.title, .{});
-        look.text(ui, "This is the beginning of the room.", look.classes.secondary, .{});
+        look.text(ui, beginning, look.classes.secondary, .{});
         ui.close(start);
         daySeparator(ui, item.ts, props.now_ms, props.state.zone);
     }
@@ -188,12 +188,14 @@ pub fn render(message: *Message, ui: *Ui, props: Props) !void {
         .gap = 8,
         .padding = .symmetric(6, 3),
         .position = .relative,
-        .clickable = true,
+        // Not `clickable`, since a press on what it says may start a
+        // selection of its text.
         .focusable = true,
         .key_context = .named("message"),
         .classes = classes,
     });
     defer ui.close(box);
+    try typeOn(ui, props.state, r, box);
     if (ui.askedForMenu(box)) |at| message.opened = .{ .menu = at };
     if (ui.takeAction(box) == keys.actions.message_menu) message.opened = .{ .menu = null };
 
@@ -218,14 +220,14 @@ pub fn render(message: *Message, ui: *Ui, props: Props) !void {
         const head = ui.open(.{ .direction = .row, .gap = 8, .align_cross = .end, .width = .fill });
         look.text(ui, r.displayName(item.sender), look.senderClasses(item.sender), .{ .overflow = .ellipsis, .max_lines = 1 });
         var buffer: [8]u8 = undefined;
-        look.text(ui, time.clock(&buffer, item.ts, props.state.zone), look.classes.micro_numeric, .{});
+        look.text(ui, time.clock(&buffer, item.ts, props.state.zone), comptime &.{ .named("type-micro"), .named("type-tertiary"), .named("type-numeric"), .named("message-time") }, .{});
         if (item.sender_trust == .unknown_device) unknownMark(ui);
         ui.close(head);
     }
     if (item.reply_to) |quoted| quote(ui, r, quoted);
     try content(ui, props, item);
     {
-        const notes = ui.open(.{ .direction = .row, .gap = 8, .align_cross = .center });
+        const notes = ui.open(.{ .direction = .row, .gap = 8, .align_cross = .center, .classes = comptime &.{.named("message-notes")} });
         if (item.is_edited) look.text(ui, "(edited)", look.classes.micro, .{});
         if (item.sender_trust) |sender_trust| switch (sender_trust) {
             .unverified => unverifiedMark(ui),
@@ -388,8 +390,9 @@ fn spotAt(ui: *Ui, at: Point) Ui.Node {
     return spot;
 }
 
-/// The menu of the message, at `anchor`: the reactions, then those of
-/// `actions` that it names.
+/// The menu of the message, at `anchor`: the reactions, a copy of the text
+/// that is selected in the window, if any is, then those of `actions` that
+/// it names.
 fn menu(message: *Message, ui: *Ui, props: Props, item: *const Room.Item, actions: std.EnumSet(Action), anchor: zui.style.Anchor) !void {
     const node = ui.open(.{
         .id = .named("menu"),
@@ -410,6 +413,12 @@ fn menu(message: *Message, ui: *Ui, props: Props, item: *const Room.Item, action
         if (try pickReaction(ui, props)) is_done = true;
     }
     if (is_done) message.opened = .none;
+    if (ui.selectedText().len != 0) {
+        if (RoomList.menuItem(ui, .named("copy-selection"), icons.copy, "Copy", false)) {
+            ui.copy(.clipboard, ui.selectedText());
+            message.opened = .none;
+        }
+    }
     inline for (.{ Action.reply, Action.edit, Action.copy, Action.delete }) |action| if (actions.contains(action)) {
         if (action == .delete) ui.close(ui.open(.{ .width = .fill, .classes = comptime &.{.named("menu-separator")} }));
         if (RoomList.menuItem(ui, .named(@tagName(action)), action.icon(), action.name(), action == .delete)) try message.perform(ui, props, item, action);
@@ -461,7 +470,7 @@ fn content(ui: *Ui, props: Props, item: *const Room.Item) !void {
             }, .{ .id = .named("video"), .width = .fill });
             if (attachment.caption) |caption| writeBody(ui, caption, null, false);
         },
-        .redacted => look.text(ui, "This message was deleted.", comptime &.{ .named("type-tertiary"), .named("deleted") }, .{}),
+        .redacted => look.text(ui, deleted, comptime &.{ .named("type-tertiary"), .named("deleted") }, .{}),
         .unreadable => |why| unreadable(ui, props.model, why, props.key_offers),
         .membership => {},
     }
@@ -588,15 +597,32 @@ fn writeBody(ui: *Ui, body: []const u8, language: ?[]const u8, is_emote: bool) v
         };
         if (at.start != 0) ui.write(rest[0..at.start], .{ .wrap = .words });
         const uri = rest[at.start..at.end];
-        const link = ui.open(.{ .id = .index(link_index), .clickable = true, .cursor = .pointer, .classes = comptime &.{.named("link")} });
-        ui.decorateText(.underline);
+        const link = openLink(ui, .index(link_index), uri);
         ui.write(uri, .{ .wrap = .words });
-        ui.describe(link, .{ .role = .link, .name = uri });
         ui.close(link);
-        if (ui.wasClicked(link)) ui.openLink(uri);
         link_index += 1;
         rest = rest[at.end..];
     }
+}
+
+/// Opens a link to `uri` in a line, which the caller writes and closes. A
+/// click opens it, and a drag carries `uri` to where it is dropped.
+pub fn openLink(ui: *Ui, id: zui.Tape.Id, uri: []const u8) Ui.Node {
+    const link = ui.open(.{ .id = id, .clickable = true, .draggable = true, .cursor = .pointer, .classes = comptime &.{.named("link")} });
+    ui.decorateText(.underline);
+    ui.describe(link, .{ .role = .link, .name = uri });
+    if (ui.wasClicked(link)) ui.openLink(uri);
+    if (ui.dragged(link)) |drag| if (drag.phase == .start) ui.carry(link, uri);
+    return link;
+}
+
+/// Puts what the user types while `node`, a part of the timeline, has the
+/// focus into the draft of `r`, as Element does.
+pub fn typeOn(ui: *Ui, state: *State, r: *const Room, node: Ui.Node) !void {
+    const text = ui.typedText(node) orelse return;
+    if (!r.allowed.send) return;
+    ui.clearSelection();
+    try state.typeOn(text);
 }
 
 const Span = struct { start: usize, end: usize };
@@ -637,19 +663,89 @@ fn quote(ui: *Ui, r: *const Room, event_id: []const u8) void {
     const node = ui.open(.{ .id = .named("quote"), .width = .fill, .padding = .{ .left = 10, .right = 8, .top = 4, .bottom = 4 }, .gap = 1, .classes = comptime &.{.named("quote")} });
     defer ui.close(node);
     const index = r.findItem(event_id) orelse {
-        look.text(ui, "In reply to a message not loaded", look.classes.tertiary, .{});
+        look.text(ui, not_loaded, look.classes.tertiary, .{});
         return;
     };
     const quoted = r.items.items[index];
     look.text(ui, r.displayName(quoted.sender), look.senderClasses(quoted.sender), .{ .overflow = .ellipsis, .max_lines = 1 });
-    // Two lines of text fit in 512 bytes.
-    var buffer: [512]u8 = undefined;
-    const body = switch (quoted.content) {
-        .redacted => "This message was deleted.",
-        else => quoted.plainText(&buffer) orelse quoted.summary(&buffer),
-    };
-    look.quoted(ui, body, 2);
+    var buffer: [quoted_len]u8 = undefined;
+    look.quoted(ui, quotedText(quoted, &buffer), 2);
 }
+
+/// Two lines of text fit in as many bytes.
+const quoted_len = 512;
+
+fn quotedText(quoted: Room.Item, buffer: *[quoted_len]u8) []const u8 {
+    return switch (quoted.content) {
+        .redacted => deleted,
+        else => quoted.plainText(buffer) orelse quoted.summary(buffer),
+    };
+}
+
+const beginning = "This is the beginning of the room.";
+const deleted = "This message was deleted.";
+const not_loaded = "In reply to a message not loaded";
+
+/// Writes what a selection over the whole row of the message at `index` of
+/// `r` holds, each text on a line of its own, for a copy of rows that the
+/// list no longer declares.
+pub fn writeSelected(w: *std.Io.Writer, r: *const Room, index: usize, layout: Layout, now_ms: i64, zone: *const time.Zone) std.Io.Writer.Error!void {
+    const item = &r.items.items[index];
+    var lines: Lines = .{ .w = w };
+    var day_buffer: [48]u8 = undefined;
+    if (layout.is_start) {
+        try lines.add(r.name);
+        try lines.add(beginning);
+        try lines.add(time.day(&day_buffer, item.ts, now_ms, zone));
+    }
+    if (item.content == .membership) {
+        const change = item.content.membership;
+        try lines.start();
+        try w.print("{s} {s}", .{ r.changedName(item.sender, change), change.phrase() });
+    } else {
+        if (!layout.is_continuation) try lines.add(r.displayName(item.sender));
+        if (item.reply_to) |event_id| {
+            if (r.findItem(event_id)) |at| {
+                const quoted = r.items.items[at];
+                var buffer: [quoted_len]u8 = undefined;
+                try lines.add(r.displayName(quoted.sender));
+                try lines.add(quotedText(quoted, &buffer));
+            } else try lines.add(not_loaded);
+        }
+        switch (item.content) {
+            .text, .emote, .notice => |text| if (text.formatted) |tree| {
+                try lines.start();
+                try tree.writePlain(w, .{ .shows_spoilers = true });
+            } else try lines.add(text.body),
+            .file, .audio => |attachment| {
+                try lines.add(attachment.name);
+                try lines.add(attachment.caption orelse "");
+            },
+            .image, .video => try lines.add(item.body() orelse ""),
+            .redacted => try lines.add(deleted),
+            .unreadable => |why| try lines.add(reason(why)),
+            .sticker => {},
+            .membership => unreachable,
+        }
+    }
+    if (layout.day_below) |ts| try lines.add(time.day(&day_buffer, ts, now_ms, zone));
+}
+
+const Lines = struct {
+    w: *std.Io.Writer,
+    is_first: bool = true,
+
+    fn start(lines: *Lines) std.Io.Writer.Error!void {
+        if (!lines.is_first) try lines.w.writeByte('\n');
+        lines.is_first = false;
+    }
+
+    fn add(lines: *Lines, text: []const u8) std.Io.Writer.Error!void {
+        if (text.len == 0) return;
+        try lines.start();
+        try lines.w.writeAll(text);
+    }
+};
 
 /// The reactions under the message: each key and how many gave it, lit
 /// where the account did. A click gives or takes back the account's.

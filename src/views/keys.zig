@@ -76,6 +76,7 @@ pub const keymap = zui.input.default_keymap ++ zui.field.keymap ++ zui.field.are
     .{ "right", actions.sticker_right, "stickers zui.field" },
     .{ "up", actions.sticker_up, "stickers zui.field" },
     .{ "down", actions.sticker_down, "stickers zui.field" },
+    .{ "ctrl+shift+v", zui.input.actions.paste_text, "timeline" },
     .{ "shift+f10", actions.message_menu, "message" },
     .{ "enter", actions.message_menu, "message" },
     // A button or a menu inside a message, such as its picture, an offer
@@ -104,6 +105,7 @@ pub const help = [_][2][]const u8{
     .{ "Shift+Enter", "New line" },
     .{ ":name", "Find a custom emoticon" },
     .{ "Escape", "Stop replying or editing" },
+    .{ "Ctrl+C", "Copy the selected text" },
     .{ "Ctrl+V", "Paste text, a picture or files" },
     .{ "Ctrl+Shift+V", "Paste without formatting" },
     .{ "F", "A video over the whole window, or back" },

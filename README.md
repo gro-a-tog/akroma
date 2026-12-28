@@ -33,7 +33,8 @@ a public homeserver.
   edits, reactions, read receipts and typing notices. Formatted messages
   show headings, lists, quotes, code, tables, spoilers and links. Older
   history loads as you scroll up, with no jump, and each room reopens
-  where you left it.
+  where you left it. The mouse selects text within a message and across
+  several, and Ctrl+C or the message's menu copies it.
 - **Composer.** Enter sends and Shift+Enter starts a new line. Markdown
   goes out as HTML, as Element sends it. A message's menu reacts, replies,
   edits, copies and deletes. What you leave unsent waits in its room, also
@@ -186,6 +187,7 @@ These need `--demo`, and set up a state for a screenshot or a check:
 | Enter | Sends, or opens the menu of the focused message. |
 | Shift+Enter | Starts a new line. |
 | Escape | Stops replying or editing. |
+| Ctrl+C | Copies the selected text. |
 | Ctrl+V | Pastes text, a picture or files. |
 | Ctrl+Shift+V | Pastes text only. |
 | F | Shows a video full screen, or leaves full screen. |

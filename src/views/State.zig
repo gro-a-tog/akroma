@@ -425,6 +425,15 @@ pub fn find(state: *State) void {
     state.touch();
 }
 
+/// Puts `text`, which the user typed with the focus on no field, at the
+/// caret of the draft, and gives the composer the focus.
+pub fn typeOn(state: *State, text: []const u8) Allocator.Error!void {
+    try state.draft.text.field.insert(state.gpa, &state.draft.text.bytes, text);
+    try state.touchDraft();
+    state.focus = .composer;
+    state.touch();
+}
+
 /// Makes the draft a reply to the message with `event_id`.
 pub fn replyTo(state: *State, event_id: []const u8) Allocator.Error!void {
     if (state.draft.editing != null) state.draft.clear();

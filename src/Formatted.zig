@@ -274,9 +274,10 @@ fn tagOf(kind: Kind) []const u8 {
 }
 
 /// Writes the tree's text with no formatting, each block on a line of its
-/// own, a picture as its words and a spoiler as `spoiler_text`. A writer of a fixed
-/// buffer that fills ends it with `error.WriteFailed`, and keeps what fit.
-pub fn writePlain(formatted: Formatted, w: *Writer) Writer.Error!void {
+/// own, a picture as its words and a spoiler as `spoiler_text`, unless
+/// `options` shows it. A writer of a fixed buffer that fills ends it with
+/// `error.WriteFailed`, and keeps what fit.
+pub fn writePlain(formatted: Formatted, w: *Writer, options: PlainOptions) Writer.Error!void {
     var is_line_start = true;
     var i: usize = 0;
     while (i < formatted.nodes.len) {
@@ -294,7 +295,7 @@ pub fn writePlain(formatted: Formatted, w: *Writer) Writer.Error!void {
                 try w.writeByte('\n');
                 is_line_start = true;
             },
-            .spoiler => {
+            .spoiler => if (!options.shows_spoilers) {
                 try w.writeAll(spoiler_text);
                 is_line_start = false;
                 i = node.end;
@@ -309,6 +310,10 @@ pub fn writePlain(formatted: Formatted, w: *Writer) Writer.Error!void {
         i += 1;
     }
 }
+
+pub const PlainOptions = struct {
+    shows_spoilers: bool = false,
+};
 
 /// What plain text shows of a spoiler, which it must not give away.
 pub const spoiler_text = "(spoiler)";
@@ -485,17 +490,17 @@ test writePlain {
     const tree = try html.parse(arena_state.allocator(), "<p>Try <strong>this</strong>:</p><pre><code>ls\n-l</code></pre><ul><li>one</li><li>two<br>three</li></ul>");
     var buffer: [64]u8 = undefined;
     var w: Writer = .fixed(&buffer);
-    try tree.writePlain(&w);
+    try tree.writePlain(&w, .{});
     try testing.expectEqualStrings("Try this:\nls\n-l\none\ntwo\nthree", w.buffered());
 
     const hidden = try html.parse(arena_state.allocator(), "It was <span data-mx-spoiler>the <em>butler</em></span>!");
     w = .fixed(&buffer);
-    try hidden.writePlain(&w);
+    try hidden.writePlain(&w, .{});
     try testing.expectEqualStrings("It was (spoiler)!", w.buffered());
 
     const pictured = try html.parse(arena_state.allocator(), "Hi <img data-mx-emoticon src=\"mxc://x/y\" title=\":wave:\"> <img src=\"mxc://x/z\">");
     w = .fixed(&buffer);
-    try pictured.writePlain(&w);
+    try pictured.writePlain(&w, .{});
     try testing.expectEqualStrings("Hi :wave: (picture)", w.buffered());
 }
 

@@ -170,12 +170,32 @@
   color: var(--success);
 }
 
-.timeline {
-  background-color: var(--paper);
-}
-
 .day-line {
   background-color: var(--line);
+}
+
+/* The mouse selects what messages say, and who says it, within the
+   timeline. The rest stays out of a copy, as in Element. */
+.timeline {
+  background-color: var(--paper);
+  user-select: contain;
+  outline: none;
+}
+
+::selection {
+  background-color: var(--selection);
+  color: var(--ink-strong);
+}
+
+.avatar,
+.message-time,
+.message-notes,
+.readers-more,
+.list-marker,
+.video,
+.tooltip,
+.file-card .type-caption {
+  user-select: none;
 }
 
 .message {

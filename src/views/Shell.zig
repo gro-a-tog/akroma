@@ -14,6 +14,7 @@ const Room = Model.Room;
 const State = @import("State.zig");
 const keys = @import("keys.zig");
 const look = @import("look.zig");
+const Timeline = @import("Timeline.zig");
 const sign_in = @import("sign_in.zig");
 const RoomList = @import("RoomList.zig");
 const RoomView = @import("RoomView.zig");
@@ -2382,4 +2383,199 @@ test "the key that finds a room shows the list in a narrow window" {
     try w.key("enter");
     try std.testing.expectEqualStrings("!meniscus:example.org", proof.model.room(proof.state.shown.?).?.id);
     try std.testing.expect(try w.isFocused(proof.draft()));
+}
+
+/// The room of the tests of a selection, `count` rows of all that a message
+/// says, from two people in turns.
+fn addTalk(proof: *Proof, count: usize) !*Room {
+    try proof.source.signInNow(&proof.model, proof.now_ms);
+    const r = try proof.model.addRoom(.{ .id = "!talk:example.org", .name = "Talk" });
+    const arena = proof.model.arena();
+    const day = std.time.ms_per_day;
+    const tree = try @import("../Formatted.zig").html.parse(arena, "<p>a <b>bold</b> <span data-mx-spoiler>secret</span></p><ol><li>first</li><li>second <a href=\"https://ziglang.org\">Zig</a></li></ol><pre><code>one\ntwo</code></pre>");
+    for (0..count) |i| {
+        const event_id = try std.mem.concat(arena, u8, &.{ "$talk", &std.fmt.hex(@as(u16, @intCast(i))) });
+        const words = try std.mem.concat(arena, u8, &.{ "words ", &std.fmt.hex(@as(u16, @intCast(i))), " see https://example.org/a now" });
+        const at = try r.append(arena, .{
+            .serial = 0,
+            .event_id = event_id,
+            .sender = if ((i / 3) % 2 == 0) "@ines:example.org" else "@omar:example.org",
+            .ts = proof.now_ms - (if (i < count / 2) @as(i64, day) else 0) + @as(i64, @intCast(i)),
+            .reply_to = if (i % 7 == 5) "$talk0100" else null,
+            .content = switch (i % 5) {
+                0, 1, 3 => .{ .text = .{ .body = words } },
+                2 => .{ .text = .{ .body = "a bold secret", .formatted = tree } },
+                else => .{ .file = .{ .name = "notes.txt", .source = .{ .url = "mxc://example.org/notes" }, .size = 1200, .caption = "read this" } },
+            },
+        });
+        r.items.items[at].is_edited = i % 4 == 1;
+        if (i % 3 == 0) try r.items.items[at].reactions.append(arena, .{ .key = "+1", .senders = .empty });
+    }
+    try proof.state.show(r);
+    return r;
+}
+
+/// The box of what `Message` declares as `id` in the message at `index` of `r`.
+fn partOf(w: *zui.testing.Harness.Driver, r: *const Room, index: usize, id: zui.Tape.Id) !zui.geometry.Rect {
+    return (try w.find(.{ .id = id, .in = .index(r.items.items[index].serial) })).rect;
+}
+
+/// Presses the left button at `from`, moves it to `to` in two steps, and
+/// lets it go.
+fn dragBetween(w: *zui.testing.Harness.Driver, from: zui.geometry.Point, to: zui.geometry.Point) !void {
+    try w.act(&.{
+        .{ .pointer_move = from },
+        .{ .pointer_button = .{ .position = from, .button = .left, .pressed = true } },
+        .{ .pointer_move = .{ .x = (from.x + to.x) / 2, .y = (from.y + to.y) / 2 } },
+        .{ .pointer_move = to },
+        .{ .pointer_button = .{ .position = to, .button = .left, .pressed = false } },
+    });
+}
+
+/// What the last copy put on the clipboard.
+fn copied(w: *zui.testing.Harness.Driver) ![]const u8 {
+    return w.takeCopy(.clipboard) orelse error.TestExpectedCopy;
+}
+
+/// What the rows of `r` from `first` to before `end` say in a selection.
+fn wordsOf(proof: *Proof, w: *std.Io.Writer, r: *const Room, first: usize, end: usize) !void {
+    for (first..end) |i| {
+        if (i != first) try w.writeByte('\n');
+        try Message.writeSelected(w, r, i, Timeline.layoutOf(r, i, proof.state.zone), proof.state.now_ms, proof.state.zone);
+    }
+}
+
+test "a drag across messages selects who says what and what they say, and the copy key copies it" {
+    var proof: Proof = undefined;
+    try proof.init(std.testing.allocator);
+    defer proof.deinit();
+    const r = try addTalk(&proof, 12);
+    // Tall enough for every row, so that zui copies each as it shows.
+    try proof.openSized(.{ .w = 1120, .h = 2400 });
+    const w = proof.driver;
+    const first = try partOf(w, r, 0, .named("message"));
+    const last = try partOf(w, r, 11, .named("message"));
+    try dragBetween(w, .{ .x = first.x + 1, .y = first.y + 1 }, .{ .x = last.x + last.w - 1, .y = last.y + last.h - 1 });
+    try w.key("ctrl+c");
+    var wanted: std.Io.Writer.Allocating = .init(std.testing.allocator);
+    defer wanted.deinit();
+    try wordsOf(&proof, &wanted.writer, r, 0, 12);
+    // The day before the first message stands above its row.
+    const above = std.mem.find(u8, wanted.written(), r.displayName(r.items.items[0].sender)) orelse return error.TestUnexpectedResult;
+    try std.testing.expectEqualStrings(wanted.written()[above..], try copied(w));
+}
+
+test "a selection across more messages than the list declares copies them all" {
+    var proof: Proof = undefined;
+    try proof.init(std.testing.allocator);
+    defer proof.deinit();
+    const r = try addTalk(&proof, 80);
+    try proof.open();
+    const w = proof.driver;
+    try proof.wait(16);
+    const last = try partOf(w, r, 79, .named("message"));
+    const end: zui.geometry.Point = .{ .x = last.x + last.w - 1, .y = last.y + last.h - 1 };
+    try dragBetween(w, .{ .x = end.x - 4, .y = end.y }, end);
+    for (0..40) |_| try w.scroll(.{ .id = .named("messages") }, .{ .x = 0, .y = -400 });
+    const first = try partOf(w, r, 0, .named("message"));
+    const start: zui.geometry.Point = .{ .x = first.x + 1, .y = first.y + 1 };
+    try w.setModifiers(.{ .shift = true });
+    try w.act(&.{
+        .{ .pointer_move = start },
+        .{ .pointer_button = .{ .position = start, .button = .left, .pressed = true } },
+        .{ .pointer_button = .{ .position = start, .button = .left, .pressed = false } },
+    });
+    try w.setModifiers(.{});
+    try w.key("ctrl+c");
+    var wanted: std.Io.Writer.Allocating = .init(std.testing.allocator);
+    defer wanted.deinit();
+    try wordsOf(&proof, &wanted.writer, r, 0, 80);
+    const above = std.mem.find(u8, wanted.written(), r.displayName(r.items.items[0].sender)) orelse return error.TestUnexpectedResult;
+    try std.testing.expectEqualStrings(wanted.written()[above..], try copied(w));
+}
+
+test "a click on a message focuses it, and what the user types then goes into the draft" {
+    var proof: Proof = undefined;
+    try proof.init(std.testing.allocator);
+    defer proof.deinit();
+    const r = try addTalk(&proof, 12);
+    try proof.open();
+    const w = proof.driver;
+    try proof.wait(16);
+    const at = try partOf(w, r, 11, .named("message"));
+    const message: zui.testing.Harness.Target = .{ .id = .named("message"), .in = .index(r.items.items[11].serial) };
+    try w.click(message);
+    try std.testing.expect(try w.isFocused(message));
+    try w.act(&.{.{ .pointer_move = .{ .x = at.x + 60, .y = at.y + 8 } }});
+    try dragBetween(w, .{ .x = at.x + 60, .y = at.y + 8 }, .{ .x = at.x + 200, .y = at.y + 8 });
+    try w.key("ctrl+c");
+    try std.testing.expect((try copied(w)).len != 0);
+    try w.typeText("h");
+    try proof.wait(16);
+    try std.testing.expect(try w.isFocused(proof.draft()));
+    try w.typeText("i");
+    try std.testing.expectEqualStrings("hi", proof.state.draft.text.bytes.items);
+
+    // A paste goes there as well, and the one without formatting takes the
+    // text where the clipboard holds a picture too.
+    const offered: zui.desktop.Contents = .initMany(&.{ .png, .text });
+    inline for ([_][]const u8{ "ctrl+v", "ctrl+shift+v" }, [_][]const u8{ " all", " of you" }, [_]zui.desktop.Contents{ .initOne(.text), offered }) |key, words, holds| {
+        try w.click(message);
+        try w.key(key);
+        try std.testing.expect(try w.isFocused(proof.draft()));
+        try pasteFromClipboard(w, holds, "", words);
+    }
+    try std.testing.expectEqualStrings("hi all of you", proof.state.draft.text.bytes.items);
+}
+
+test "a drag that begins on a link carries it and opens nothing, and a click opens it" {
+    var proof: Proof = undefined;
+    try proof.init(std.testing.allocator);
+    defer proof.deinit();
+    const r = try addTalk(&proof, 4);
+    try proof.open();
+    const w = proof.driver;
+    try proof.wait(16);
+    // The first point along its first line where the pointer is over a link.
+    const row = try partOf(w, r, 1, .named("message"));
+    var at: zui.geometry.Point = .{ .x = row.x + 50, .y = row.y + 12 };
+    while (at.x < row.x + 300) : (at.x += 4) {
+        try w.moveTo(at);
+        if (w.cursor() == .pointer) break;
+    }
+    at.x += 4;
+    try dragBetween(w, at, .{ .x = at.x + 40, .y = at.y });
+    try std.testing.expectEqual(0, w.window.core.exchange.asked.items.len);
+    try w.act(&.{
+        .{ .pointer_button = .{ .position = at, .button = .left, .pressed = true } },
+        .{ .pointer_button = .{ .position = at, .button = .left, .pressed = false } },
+    });
+    try std.testing.expectEqualStrings("https://example.org/a", w.window.core.exchange.asked.items[0].request.link);
+}
+
+test "the menu of a message copies what is selected, which stays selected" {
+    var proof: Proof = undefined;
+    try proof.init(std.testing.allocator);
+    defer proof.deinit();
+    const r = try addTalk(&proof, 12);
+    try proof.open();
+    const w = proof.driver;
+    try proof.wait(16);
+    const serial = r.items.items[8].serial;
+    const rect = try partOf(w, r, 8, .named("message"));
+    const at: zui.geometry.Point = .{ .x = rect.x + 60, .y = rect.y + 8 };
+    try w.click(.{ .id = .named("message"), .in = .index(serial) });
+    try expectMenuAt(&proof, serial, at, .right_and_down);
+    try std.testing.expectError(error.TargetNotFound, w.find(.{ .id = .named("copy-selection") }));
+    try w.key("escape");
+    try dragBetween(w, at, .{ .x = at.x + 140, .y = at.y });
+    try w.key("ctrl+c");
+    const selected = try std.testing.allocator.dupe(u8, try copied(w));
+    defer std.testing.allocator.free(selected);
+    try expectMenuAt(&proof, serial, at, .right_and_down);
+    try w.click(.{ .id = .named("copy-selection") });
+    try std.testing.expectEqualStrings(selected, try copied(w));
+    try std.testing.expectError(error.TargetNotFound, w.find(.{ .id = .named("menu") }));
+    try w.key("ctrl+c");
+    try std.testing.expectEqualStrings(selected, try copied(w));
 }

@@ -14,6 +14,7 @@ const Model = @import("../Model.zig");
 const Room = Model.Room;
 const State = @import("State.zig");
 const time = @import("time.zig");
+const Composer = @import("Composer.zig");
 const Message = @import("Message.zig");
 
 /// The room's `front` when the list was last told of the rows in front,
@@ -67,8 +68,19 @@ pub fn render(timeline: *Timeline, ui: *Ui, props: Props) !void {
         .estimate = 64,
         .alignment = .bottom,
         .follow = .end,
-        .box = .{ .width = .fill, .height = .fill, .padding = .{ .left = 12, .right = 12, .top = 12, .bottom = 12 }, .classes = comptime &.{.named("timeline")} },
+        .box = .{ .width = .fill, .height = .fill, .padding = .{ .left = 12, .right = 12, .top = 12, .bottom = 12 }, .focusable = true, .key_context = .named("timeline"), .classes = comptime &.{.named("timeline")} },
     });
+    // It takes the focus from a press beside the messages alone, for the
+    // keys that scroll it and for what the user types on.
+    ui.tabIndex(list.node, -1);
+    try Message.typeOn(ui, props.state, r, list.node);
+    // A paste goes into the draft as well, by way of the composer's field.
+    for ([_]zui.input.Action{ zui.input.actions.paste, zui.input.actions.paste_text }) |action| {
+        if (!ui.wasAction(action) or !r.allowed.send) continue;
+        ui.clearSelection();
+        ui.focusId(Composer.fieldId(r.key));
+        ui.dispatchAction(action);
+    }
     if (added != 0) {
         ui.runNextFrame(.named("front"));
         if (ui.isDue(.named("front"))) {
@@ -104,6 +116,16 @@ pub fn render(timeline: *Timeline, ui: *Ui, props: Props) !void {
             else
                 .none,
         }, .{ .id = .index(item.serial), .width = .fill });
+    }
+    if (ui.rowsToCopy(list)) |rows| {
+        var text: std.Io.Writer.Allocating = .init(props.state.gpa);
+        defer text.deinit();
+        for (rows.first..rows.end) |row| {
+            text.clearRetainingCapacity();
+            const index = row + added;
+            Message.writeSelected(&text.writer, r, index, layoutOf(r, index, props.state.zone), props.now_ms, props.state.zone) catch return error.OutOfMemory;
+            if (text.written().len != 0) ui.copyRow(list, row, text.written());
+        }
     }
     ui.close(list.node);
 

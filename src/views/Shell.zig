@@ -895,6 +895,55 @@ test "a pack is made in a room, changed, used in every room, and deleted" {
     try std.testing.expectEqual(null, proof.state.pack_editor);
 }
 
+test "text and a link dropped on the composer go into the draft, and files ask before they go" {
+    var proof: Proof = undefined;
+    try proof.init(std.testing.allocator);
+    defer proof.deinit();
+    try proof.source.signInNow(&proof.model, proof.now_ms);
+    const r = proof.model.roomById("!ines:example.org").?;
+    try proof.state.show(r);
+    try proof.open();
+    const w = proof.driver;
+    try proof.wait(16);
+    const draft = &proof.state.draft.text;
+    const box = (try w.find(.{ .id = .named("box") })).rect;
+    const at: zui.geometry.Point = .{ .x = box.x + box.w / 2, .y = box.y + box.h / 2 };
+    const timeline: zui.geometry.Point = .{ .x = at.x, .y = box.y - 60 };
+
+    // Text goes in at the caret, and the field has the focus after.
+    try w.act(&.{.{ .drag_over = .{ .position = at, .offer = .text } }});
+    try w.act(&.{.{ .drop = .{ .position = at, .offer = .text, .bytes = "see " } }});
+    try std.testing.expectEqualStrings("see ", draft.bytes.items);
+    try w.act(&.{.{ .drop = .{ .position = at, .offer = .text, .bytes = "https://example.org/" } }});
+    try std.testing.expectEqualStrings("see https://example.org/", draft.bytes.items);
+    try w.typeText("!");
+    try std.testing.expectEqualStrings("see https://example.org/!", draft.bytes.items);
+    // The timeline takes no drop.
+    try w.act(&.{.{ .drop = .{ .position = timeline, .offer = .text, .bytes = "lost" } }});
+    try std.testing.expectEqualStrings("see https://example.org/!", draft.bytes.items);
+
+    // Files wait for the dialog, which names them. Escape drops them.
+    const paths = "/tmp/a note.txt\x00/tmp/2.png\x00/tmp/3\x00/tmp/4\x00/tmp/5\x00/tmp/6\x00/tmp/7\x00/tmp/8\x00";
+    try w.act(&.{.{ .drag_over = .{ .position = at, .offer = .files } }});
+    try w.act(&.{.{ .drop = .{ .position = at, .offer = .files, .bytes = paths } }});
+    try std.testing.expectEqual(0, proof.model.uploads.items.len);
+    for ([_][]const u8{ "Send 8 files", "To Ines Duarte", "a note.txt", "2.png", "and 2 more" }) |words| try w.expectText(words);
+    try proof.expectCardFits();
+    try w.key("escape");
+    try std.testing.expectEqual(null, proof.state.pasted);
+
+    // Send has the focus, so Enter sends, and the program takes the paths.
+    try w.act(&.{.{ .drop = .{ .position = at, .offer = .files, .bytes = "/tmp/a note.txt\x00" } }});
+    try w.expectText("Send a file");
+    try proof.wait(16);
+    try w.key("enter");
+    const taken = proof.state.takeConfirmedPaste().?;
+    defer std.testing.allocator.free(taken.bytes);
+    try std.testing.expectEqual(r.key, taken.room);
+    try std.testing.expectEqualStrings("/tmp/a note.txt", taken.files().?.first());
+    try std.testing.expectEqualStrings("see https://example.org/!", draft.bytes.items);
+}
+
 test "a picture pasted into the composer asks before it goes, and Ctrl+Shift+V pastes text where the clipboard has it" {
     var proof: Proof = undefined;
     try proof.init(std.testing.allocator);
@@ -2587,6 +2636,10 @@ test "a drag that begins on a link carries it and opens nothing, and a click ope
     try std.testing.expect(placed.y > at.y);
     try w.act(&.{.{ .pointer_button = .{ .position = .{ .x = at.x + 40, .y = at.y }, .button = .left, .pressed = false } }});
     try std.testing.expectError(error.TargetNotFound, w.find(label));
+    // On the composer it goes into the draft.
+    const box = (try w.find(.{ .id = .named("box") })).rect;
+    try dragBetween(w, at, .{ .x = box.x + 80, .y = box.y + box.h / 2 });
+    try std.testing.expectEqualStrings("https://example.org/a", proof.state.draft.text.bytes.items);
     try w.act(&.{
         .{ .pointer_button = .{ .position = at, .button = .left, .pressed = true } },
         .{ .pointer_button = .{ .position = at, .button = .left, .pressed = false } },

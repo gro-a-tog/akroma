@@ -74,8 +74,9 @@ stickers: StickerPicker,
 focus: Focus = .none,
 /// The message whose picture the viewer shows whole, over the window.
 viewing: ?Viewing = null,
-/// A picture pasted into the composer, which a dialog asks about before
-/// it is sent, and how many were pasted, which names each to zui.
+/// A picture pasted into the composer or files dropped on it, which a
+/// dialog asks about before they are sent, and how many there were, which
+/// names each picture to zui.
 pasted: ?Pasted = null,
 pastes: u32 = 0,
 /// The room whose packs the dialog of packs shows, the pack it edits, and
@@ -171,12 +172,14 @@ pub const draft_rest_ms = 1000;
 
 pub const Focus = enum { none, filter, composer };
 
-/// A picture pasted into the composer of `room`, whose bytes the state
-/// owns. Once the person chose to send it, the program takes it with
-/// `takeConfirmedPaste` and sends it from a file, since a body has no `Io`.
+/// A picture pasted into the composer of `room`, or files dropped on it,
+/// whose bytes the state owns. Once the person chose to send it, the program
+/// takes it with `takeConfirmedPaste` and sends a picture from a file, since
+/// a body has no `Io`.
 pub const Pasted = struct {
     room: Room.Key,
-    /// Which format the bytes are in, one of `zui.desktop.pictures`.
+    /// Which format the bytes are in: one of `zui.desktop.pictures`, or
+    /// `.files` where they are paths, as `files` reads them.
     format: zui.desktop.Content,
     bytes: []u8,
     /// Which paste it was, from 0, so that the dialog hands zui each
@@ -184,7 +187,12 @@ pub const Pasted = struct {
     serial: u32,
     is_confirmed: bool = false,
 
-    /// The name the file goes under, which the room reads as the
+    /// The paths, or null for a picture.
+    pub fn files(pasted: Pasted) ?zui.desktop.Paths {
+        return if (pasted.format == .files) .{ .bytes = pasted.bytes } else null;
+    }
+
+    /// The name a picture goes under, which the room reads as the
     /// message's.
     pub fn name(pasted: Pasted) []const u8 {
         return switch (pasted.format) {
@@ -656,14 +664,25 @@ pub fn isFiltering(state: *const State) bool {
 /// Keeps a copy of `picture`, pasted into the composer of `room`, for the
 /// dialog that asks whether to send it, in place of one it kept.
 pub fn holdPaste(state: *State, room: Room.Key, picture: zui.desktop.Picture) Allocator.Error!void {
-    const bytes = try state.gpa.dupe(u8, picture.bytes);
+    return state.hold(room, picture.format, picture.bytes);
+}
+
+/// Keeps a copy of the paths `files`, dropped on the composer of `room`, for
+/// the same dialog.
+pub fn holdFiles(state: *State, room: Room.Key, files: zui.desktop.Paths) Allocator.Error!void {
+    return state.hold(room, .files, files.bytes);
+}
+
+fn hold(state: *State, room: Room.Key, format: zui.desktop.Content, held: []const u8) Allocator.Error!void {
+    const bytes = try state.gpa.dupe(u8, held);
     state.dropPaste();
-    state.pasted = .{ .room = room, .format = picture.format, .bytes = bytes, .serial = state.pastes };
+    state.pasted = .{ .room = room, .format = format, .bytes = bytes, .serial = state.pastes };
     state.pastes +%= 1;
     state.touch();
 }
 
-/// Forgets the pasted picture, as the dialog's Cancel does.
+/// Forgets the pasted picture or the dropped files, as the dialog's Cancel
+/// does.
 pub fn dropPaste(state: *State) void {
     const pasted = state.pasted orelse return;
     state.gpa.free(pasted.bytes);
@@ -671,15 +690,15 @@ pub fn dropPaste(state: *State) void {
     state.touch();
 }
 
-/// Says that the person chose to send the pasted picture. The dialog goes,
-/// and the program takes the picture.
+/// Says that the person chose to send what the dialog asks about. The dialog
+/// goes, and the program takes it.
 pub fn confirmPaste(state: *State) void {
     if (state.pasted) |*pasted| pasted.is_confirmed = true;
     state.touch();
 }
 
-/// The pasted picture that the person chose to send, which the state no
-/// longer holds, or null.
+/// The pasted picture or the dropped files that the person chose to send,
+/// which the state no longer holds, or null.
 ///
 /// Caller owns the returned bytes and frees them with the state's
 /// allocator.

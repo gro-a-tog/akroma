@@ -366,10 +366,15 @@ fn keepLastDrafts(state: *State, model: *Model, source: *Source) void {
     source.homeserver.handDrafts(model) catch |err| log.warn("the last draft is not kept: {t}", .{err});
 }
 
-/// Writes the pasted picture to a file of the runtime directory and sends
-/// that file, since a view has no `Io` to write it.
+/// Sends the dropped files, or the pasted picture from a file of the runtime
+/// directory that this writes, since a view has no `Io` to write it.
 fn sendPasted(io: std.Io, media_dir: *const media.Directory, model: *Model, pasted: State.Pasted) !void {
     const r = model.room(pasted.room) orelse return;
+    if (pasted.files()) |files| {
+        var each = files.iterator();
+        while (each.next()) |path| try model.sendFile(r, path);
+        return;
+    }
     var buffer: [std.Io.Dir.max_path_bytes]u8 = undefined;
     const path = media_dir.write(io, pasted.serial, pasted.name(), pasted.bytes, &buffer) catch |err| {
         log.warn("a pasted picture was not sent, since its file could not be written: {t}", .{err});

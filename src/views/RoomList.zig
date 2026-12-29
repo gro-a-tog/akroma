@@ -108,14 +108,14 @@ fn head(list: *RoomList, ui: *Ui, model: *Model, state: *State) !void {
     if (state.is_keys_shown) {
         const sheet = ui.open(.{
             .id = .named("keys"),
-            .position = .{ .anchored = .{ .to = keys_tool, .side = .bottom, .alignment = .start, .gap = 6 } },
+            .position = .{ .anchored = .{ .to = keys_tool, .side = .bottom, .alignment = .start, .gap = look.nub_gap } },
             .dismiss = .outside_press,
             .key_context = .named("menu"),
             .autofocus = true,
             .width = .{ .fixed = 330 },
             .padding = .all(14),
             .gap = 6,
-            .classes = comptime &.{.named("frost")},
+            .classes = look.classes.popover_start,
         });
         defer ui.close(sheet);
         ui.describe(sheet, .{ .role = .dialog, .name = "Keys" });
@@ -138,13 +138,13 @@ fn head(list: *RoomList, ui: *Ui, model: *Model, state: *State) !void {
     if (list.is_account_open) {
         const menu = ui.open(.{
             .id = .named("account-menu"),
-            .position = .{ .anchored = .{ .to = account, .side = .bottom, .alignment = .end, .gap = 6 } },
+            .position = .{ .anchored = .{ .to = account, .side = .bottom, .alignment = .end, .gap = look.nub_gap } },
             .dismiss = .outside_press,
             .key_context = .named("menu"),
             .autofocus = true,
             .width = .{ .fixed = 200 },
             .padding = .all(5),
-            .classes = comptime &.{.named("frost")},
+            .classes = look.classes.popover_end,
         });
         defer ui.close(menu);
         ui.describe(menu, .{ .role = .menu, .name = "Account" });

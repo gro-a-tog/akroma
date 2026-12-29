@@ -2588,6 +2588,18 @@ test "a drag that begins on a link carries it and opens nothing, and a click ope
     at.x += 4;
     try dragBetween(w, at, .{ .x = at.x + 40, .y = at.y });
     try std.testing.expectEqual(0, w.window.core.exchange.asked.items.len);
+    // A label with the address goes with the pointer until the drag ends.
+    const label: zui.testing.Harness.Target = .{ .id = .named("drag-label") };
+    try std.testing.expectError(error.TargetNotFound, w.find(label));
+    try w.act(&.{
+        .{ .pointer_button = .{ .position = at, .button = .left, .pressed = true } },
+        .{ .pointer_move = .{ .x = at.x + 40, .y = at.y } },
+    });
+    const placed = (try w.find(label)).rect;
+    try std.testing.expectEqual(at.x, placed.x);
+    try std.testing.expect(placed.y > at.y);
+    try w.act(&.{.{ .pointer_button = .{ .position = .{ .x = at.x + 40, .y = at.y }, .button = .left, .pressed = false } }});
+    try std.testing.expectError(error.TargetNotFound, w.find(label));
     try w.act(&.{
         .{ .pointer_button = .{ .position = at, .button = .left, .pressed = true } },
         .{ .pointer_button = .{ .position = at, .button = .left, .pressed = false } },

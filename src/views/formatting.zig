@@ -7,6 +7,7 @@ const std = @import("std");
 const Allocator = std.mem.Allocator;
 const zui = @import("zui");
 const Ui = zui.Ui;
+const Point = zui.geometry.Point;
 const Class = zui.Tape.Class;
 const Formatted = @import("../Formatted.zig");
 const look = @import("look.zig");
@@ -17,8 +18,9 @@ const pictures = @import("pictures.zig");
 
 /// Writes `formatted` as the body of a message, slanted for an emote, and
 /// large when it is a few emoji. Its pictures come from `cache`, and show
-/// as their words when there is none.
-pub fn write(ui: *Ui, cache: ?*media.Cache, formatted: Formatted, is_emote: bool) Allocator.Error!void {
+/// as their words when there is none. `link_grab` is the `grab` of its
+/// links (`Message.openLink`).
+pub fn write(ui: *Ui, cache: ?*media.Cache, link_grab: *Point, formatted: Formatted, is_emote: bool) Allocator.Error!void {
     const classes: []const Class = if (is_emote)
         comptime &.{ .named("body"), .named("formatted"), .named("emote") }
     else
@@ -26,7 +28,7 @@ pub fn write(ui: *Ui, cache: ?*media.Cache, formatted: Formatted, is_emote: bool
     const node = ui.open(.{ .id = .named("formatted"), .width = .fill, .gap = block_gap, .classes = classes });
     defer ui.close(node);
     if (isOnlyEmoji(formatted)) ui.styleText(.{ .size = 30 });
-    var writer: Writer = .{ .ui = ui, .cache = cache, .formatted = formatted };
+    var writer: Writer = .{ .ui = ui, .cache = cache, .link_grab = link_grab, .formatted = formatted };
     try writer.blocks(formatted.children(null));
 }
 
@@ -77,6 +79,7 @@ const bullets = [_][]const u8{ "•", "◦", "▪" };
 const Writer = struct {
     ui: *Ui,
     cache: ?*media.Cache,
+    link_grab: *Point,
     formatted: Formatted,
     /// How many web addresses in texts became links, whose ids count on
     /// from the nodes'.
@@ -289,7 +292,7 @@ const Writer = struct {
                 try w.runs(at + 1, node.end);
             },
             .link => {
-                const link = Message.openLink(ui, .index(at), node.text);
+                const link = Message.openLink(ui, w.link_grab, .index(at), node.text);
                 defer ui.close(link);
                 w.link_depth += 1;
                 defer w.link_depth -= 1;
@@ -396,7 +399,7 @@ const Writer = struct {
             const uri = rest[found.start..found.end];
             const id: u64 = w.formatted.nodes.len + w.found_links;
             w.found_links += 1;
-            const link = Message.openLink(ui, .index(id), uri);
+            const link = Message.openLink(ui, w.link_grab, .index(id), uri);
             ui.write(uri, .{ .wrap = .words });
             ui.close(link);
             rest = rest[found.end..];
@@ -408,13 +411,15 @@ const testing = std.testing;
 
 /// A message's body alone in a window.
 const Body = struct {
+    link_grab: Point = .{},
+
     pub const Props = struct {
         cache: ?*media.Cache,
         formatted: Formatted,
     };
 
-    pub fn render(_: *Body, ui: *Ui, props: Props) !void {
-        try write(ui, props.cache, props.formatted, false);
+    pub fn render(body: *Body, ui: *Ui, props: Props) !void {
+        try write(ui, props.cache, &body.link_grab, props.formatted, false);
     }
 };
 

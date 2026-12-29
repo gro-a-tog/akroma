@@ -27,6 +27,8 @@ const Video = @import("Video.zig");
 const pictures = @import("pictures.zig");
 
 opened: Opened = .none,
+/// Where the press went down that last dragged a link of the message.
+link_grab: Point = .{},
 
 /// What the message has open: its menu, at the point of the window where a
 /// press of the right button asked for it, or at its bar when a key did, or
@@ -225,7 +227,7 @@ pub fn render(message: *Message, ui: *Ui, props: Props) !void {
         ui.close(head);
     }
     if (item.reply_to) |quoted| quote(ui, r, quoted);
-    try content(ui, props, item);
+    try message.content(ui, props, item);
     {
         const notes = ui.open(.{ .direction = .row, .gap = 8, .align_cross = .center, .classes = comptime &.{.named("message-notes")} });
         if (item.is_edited) look.text(ui, "(edited)", look.classes.micro, .{});
@@ -382,8 +384,8 @@ fn pickReaction(ui: *Ui, props: Props) !bool {
     return is_picked;
 }
 
-/// An element of no size at the point `at` of the window, for a menu to
-/// open at.
+/// An element of no size at the point `at` of the window, for a menu or a
+/// label to stand at.
 fn spotAt(ui: *Ui, at: Point) Ui.Node {
     const spot = ui.open(.{ .id = .named("menu-spot"), .position = .fixed, .inset = &.{ .left = .{ .fixed = at.x }, .top = .{ .fixed = at.y } } });
     ui.close(spot);
@@ -435,29 +437,29 @@ pub const sticker_size = 192;
 /// What the message holds: text with its links, formatted as the sender
 /// formatted it, a picture, a sticker, a video, a sound or another file,
 /// or a note that it was deleted.
-fn content(ui: *Ui, props: Props, item: *const Room.Item) !void {
+fn content(message: *Message, ui: *Ui, props: Props, item: *const Room.Item) !void {
     const cache = props.model.media;
     switch (item.content) {
         .text, .notice => |text| if (text.formatted) |tree|
-            try formatting.write(ui, cache, tree, false)
+            try formatting.write(ui, cache, &message.link_grab, tree, false)
         else
-            writeBody(ui, text.body, text.language, false),
+            writeBody(ui, &message.link_grab, text.body, text.language, false),
         .emote => |text| if (text.formatted) |tree|
-            try formatting.write(ui, cache, tree, true)
+            try formatting.write(ui, cache, &message.link_grab, tree, true)
         else
-            writeBody(ui, text.body, text.language, true),
+            writeBody(ui, &message.link_grab, text.body, text.language, true),
         .image => |image| {
             try picture(ui, props, item, image);
-            if (image.caption) |caption| writeBody(ui, caption, null, false);
+            if (image.caption) |caption| writeBody(ui, &message.link_grab, caption, null, false);
         },
         .sticker => |sticker| try stickerPicture(ui, cache, sticker),
         .file => |attachment| {
             _ = ui.mount(FileCard, .{ .attachment = attachment, .media = cache }, .{ .id = .named("file"), .width = .fill });
-            if (attachment.caption) |caption| writeBody(ui, caption, null, false);
+            if (attachment.caption) |caption| writeBody(ui, &message.link_grab, caption, null, false);
         },
         .audio => |attachment| {
             _ = ui.mount(Sound, .{ .attachment = attachment, .media = cache }, .{ .id = .named("sound"), .width = .fill });
-            if (attachment.caption) |caption| writeBody(ui, caption, null, false);
+            if (attachment.caption) |caption| writeBody(ui, &message.link_grab, caption, null, false);
         },
         .video => |attachment| {
             _ = ui.mount(Video, .{
@@ -468,7 +470,7 @@ fn content(ui: *Ui, props: Props, item: *const Room.Item) !void {
                 .event_id = item.event_id,
                 .is_watched = props.is_watched,
             }, .{ .id = .named("video"), .width = .fill });
-            if (attachment.caption) |caption| writeBody(ui, caption, null, false);
+            if (attachment.caption) |caption| writeBody(ui, &message.link_grab, caption, null, false);
         },
         .redacted => look.text(ui, deleted, comptime &.{ .named("type-tertiary"), .named("deleted") }, .{}),
         .unreadable => |why| unreadable(ui, props.model, why, props.key_offers),
@@ -583,7 +585,7 @@ fn stickerPicture(ui: *Ui, cache: ?*media.Cache, sticker: Room.Content.Sticker) 
 
 /// Writes `body` as one paragraph, its links underlined and opened with a
 /// click, in the forms of `language`, and large when it is a few emoji.
-fn writeBody(ui: *Ui, body: []const u8, language: ?[]const u8, is_emote: bool) void {
+fn writeBody(ui: *Ui, link_grab: *Point, body: []const u8, language: ?[]const u8, is_emote: bool) void {
     const paragraph = ui.openParagraph(.{ .width = .fill, .classes = if (is_emote) comptime &.{ .named("body"), .named("emote") } else comptime &.{.named("body")} }, .{});
     defer ui.closeParagraph(paragraph);
     if (look.spacingOf(language)) |spacing| ui.styleText(.{ .spacing = spacing });
@@ -597,7 +599,7 @@ fn writeBody(ui: *Ui, body: []const u8, language: ?[]const u8, is_emote: bool) v
         };
         if (at.start != 0) ui.write(rest[0..at.start], .{ .wrap = .words });
         const uri = rest[at.start..at.end];
-        const link = openLink(ui, .index(link_index), uri);
+        const link = openLink(ui, link_grab, .index(link_index), uri);
         ui.write(uri, .{ .wrap = .words });
         ui.close(link);
         link_index += 1;
@@ -606,14 +608,34 @@ fn writeBody(ui: *Ui, body: []const u8, language: ?[]const u8, is_emote: bool) v
 }
 
 /// Opens a link to `uri` in a line, which the caller writes and closes. A
-/// click opens it, and a drag carries `uri` to where it is dropped.
-pub fn openLink(ui: *Ui, id: zui.Tape.Id, uri: []const u8) Ui.Node {
+/// click opens it, and a drag carries `uri` to where it is dropped, on a
+/// label under the pointer. `grab` keeps where the drag began.
+pub fn openLink(ui: *Ui, grab: *Point, id: zui.Tape.Id, uri: []const u8) Ui.Node {
     const link = ui.open(.{ .id = id, .clickable = true, .draggable = true, .cursor = .pointer, .classes = comptime &.{.named("link")} });
     ui.decorateText(.underline);
     ui.describe(link, .{ .role = .link, .name = uri });
     if (ui.wasClicked(link)) ui.openLink(uri);
-    if (ui.dragged(link)) |drag| if (drag.phase == .start) ui.carry(link, uri);
+    if (ui.dragged(link)) |drag| if (drag.phase == .start) {
+        grab.* = drag.start;
+        ui.carry(link, uri);
+    };
+    if (ui.isDragging(link)) dragLabel(ui, grab.*, uri);
     return link;
+}
+
+/// The address `uri` that a drag from `grab` carries, on a slip of paper
+/// under the pointer.
+fn dragLabel(ui: *Ui, grab: Point, uri: []const u8) void {
+    const label = ui.open(.{
+        .id = .named("drag-label"),
+        .position = .{ .anchored = .{ .to = spotAt(ui, grab), .side = .bottom, .alignment = .start, .gap = 20 } },
+        .max_width = .{ .fixed = 280 },
+        .padding = .symmetric(8, 4),
+        .classes = comptime &.{ .named("drag-label"), .named("type-caption") },
+    });
+    defer ui.close(label);
+    ui.write(uri, .{ .wrap = .none, .overflow = .ellipsis, .max_lines = 1 });
+    ui.dragPreview(label);
 }
 
 /// Puts what the user types while `node`, a part of the timeline, has the

@@ -183,7 +183,18 @@ pub const classes = struct {
     pub const tool_icon_on: []const Class = &.{ .named("tool"), .named("icon"), .named("on") };
     pub const droplet: []const Class = &.{.named("droplet")};
     pub const field: []const Class = &.{.named("field")};
+    /// A popover whose left end stands under the tool that opened it, with
+    /// a nub that points at the tool.
+    pub const popover_start: []const Class = &.{ .named("frost"), .named("nub"), .named("at-start") };
+    /// As `popover_start`, by its right end.
+    pub const popover_end: []const Class = &.{ .named("frost"), .named("nub"), .named("at-end") };
+    /// As `popover_end`, over the tool.
+    pub const popover_end_above: []const Class = &.{ .named("frost"), .named("nub"), .named("below"), .named("at-end") };
 };
+
+/// The space between a tool and the popover that points at it, which holds
+/// the nub.
+pub const nub_gap = 11;
 
 test directionOf {
     try std.testing.expectEqual(.left_to_right, directionOf("(3) Shalom: שלום").?);

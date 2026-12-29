@@ -15,6 +15,8 @@ pub const Options = struct {
     id: zui.Tape.Id,
     /// The tool it hangs from.
     anchor: zui.Tape.Node,
+    /// The end of the tool that the form keeps to.
+    alignment: zui.style.Anchor.Alignment = .start,
     title: []const u8,
     placeholder: []const u8,
     /// The button's label, and what it says while the source answers.
@@ -38,14 +40,14 @@ pub const Result = struct {
 pub fn render(ui: *Ui, text: *State.Text, gpa: std.mem.Allocator, options: Options) Result {
     const popover = ui.open(.{
         .id = options.id,
-        .position = .{ .anchored = .{ .to = options.anchor, .side = .bottom, .alignment = .start, .gap = 6 } },
+        .position = .{ .anchored = .{ .to = options.anchor, .side = .bottom, .alignment = options.alignment, .gap = look.nub_gap } },
         .dismiss = .outside_press,
         .key_context = .named("popover"),
         .autofocus = true,
         .width = .{ .fixed = 300 },
         .padding = .all(14),
         .gap = 10,
-        .classes = comptime &.{.named("frost")},
+        .classes = if (options.alignment == .end) look.classes.popover_end else look.classes.popover_start,
     });
     defer ui.close(popover);
     ui.describe(popover, .{ .role = .dialog, .name = options.title });

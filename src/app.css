@@ -15,11 +15,13 @@
 
 /* Darker greys than Meniscus's, for small text at a contrast of 4.5 to 1
    (WCAG 1.4.3). The first has the least on an invite, the second in a
-   field. */
+   field. Selected text takes as much of the accent as in the dark, since
+   Meniscus's pale blue does not show on a dialog or a field. */
 @media (prefers-color-scheme: light) {
   :root {
     --ink-secondary: #54585a;
     --ink-tertiary: #5e6264;
+    --selection: color-mix(in srgb, var(--accent) 45%, #ffffff);
   }
 }
 

@@ -3,6 +3,8 @@
 //! store, and the file `last`, which names the account opened at launch.
 //! Directories are 0700 and files 0600, since a store holds the access
 //! token. The pickle key lives in the Secret Service, or else in a file.
+//! One client at a time has the accounts open, since two on one account
+//! would encrypt with the same keys, and the others drop such messages.
 
 const Accounts = @This();
 
@@ -17,6 +19,8 @@ io: Io,
 /// The directory's absolute path.
 path: []const u8,
 handle: Io.Dir,
+/// The exclusive lock on `lock` in the directory.
+lock: Io.File,
 
 /// An account's directory: 16 hex digits.
 pub const Name = [16]u8;
@@ -38,6 +42,7 @@ const file_permissions: Io.File.Permissions = .fromMode(0o600);
 const store_file = "store.db";
 const key_file = "pickle-key";
 const last_file = "last";
+const lock_file = "lock";
 
 /// The variables of the XDG Base Directory Specification that place the
 /// directory.
@@ -47,13 +52,24 @@ pub const Environment = struct {
     /// `$HOME`, whose `.local/share` stands in for an unset, empty or
     /// relative `$XDG_DATA_HOME`.
     home: ?[]const u8 = null,
+
+    /// Whether the accounts are in the user's own data home, which is
+    /// `$HOME/.local/share`, and not in one that a run was given.
+    pub fn isDefault(environment: Environment) bool {
+        const data_home = environment.data_home orelse return true;
+        if (!Io.Dir.path.isAbsolute(data_home)) return true;
+        const home = std.mem.trimEnd(u8, environment.home orelse return false, "/");
+        const rest = std.mem.cutPrefix(u8, data_home, home) orelse return false;
+        return std.mem.eql(u8, std.mem.trimEnd(u8, rest, "/"), "/.local/share");
+    }
 };
 
-pub const OpenError = Io.Dir.CreateDirPathOpenError || Io.Dir.SetFilePermissionsError || Allocator.Error || error{NoDataHome};
+pub const OpenError = Io.Dir.CreateDirPathOpenError || Io.Dir.SetFilePermissionsError || Io.File.OpenError || Allocator.Error || error{NoDataHome};
 
 /// Opens the directory of the accounts, which it makes when it is missing,
 /// and takes from everyone else what they may do in it. The directory of the
-/// former name becomes it, unless it holds something already.
+/// former name becomes it, unless it holds something already. Fails with
+/// `error.WouldBlock` while another client has the accounts open.
 pub fn open(gpa: Allocator, io: Io, environment: Environment) OpenError!Accounts {
     const data_home = environment.data_home orelse "";
     const parent = if (Io.Dir.path.isAbsolute(data_home))
@@ -77,10 +93,18 @@ pub fn open(gpa: Allocator, io: Io, environment: Environment) OpenError!Accounts
     // By its path, since the handle is one that names the directory and
     // cannot change it.
     try Io.Dir.cwd().setFilePermissions(io, path, dir_permissions, .{});
-    return .{ .io = io, .path = path, .handle = handle };
+    const lock = try handle.createFile(io, lock_file, .{
+        .truncate = false,
+        .permissions = file_permissions,
+        .lock = .exclusive,
+        .lock_nonblocking = true,
+    });
+    return .{ .io = io, .path = path, .handle = handle, .lock = lock };
 }
 
+/// Closes the directory, which another client may open from then on.
 pub fn close(accounts: *Accounts, gpa: Allocator) void {
+    accounts.lock.close(accounts.io);
     accounts.handle.close(accounts.io);
     gpa.free(accounts.path);
     accounts.* = undefined;
@@ -246,6 +270,41 @@ test "an account's directory and its files are its user's alone, and go with it"
     accounts.removeOthers(kept);
     _ = try accounts.handle.statFile(testing.io, &kept, .{});
     try testing.expectError(error.FileNotFound, accounts.handle.statFile(testing.io, &left, .{}));
+}
+
+test "one client at a time has the accounts open" {
+    const io = testing.io;
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const data_home = try tmp.dir.realPathFileAlloc(io, ".", testing.allocator);
+    defer testing.allocator.free(data_home);
+    var first: Accounts = try .open(testing.allocator, io, .{ .data_home = data_home });
+    const name = try first.create();
+    try testing.expectError(error.WouldBlock, open(testing.allocator, io, .{ .data_home = data_home }));
+    first.close(testing.allocator);
+
+    var second: Accounts = try .open(testing.allocator, io, .{ .data_home = data_home });
+    defer second.close(testing.allocator);
+    second.removeOthers(name);
+    _ = try second.handle.statFile(io, &name, .{});
+}
+
+test "the user's own data home is the default, however the environment names it" {
+    const Case = struct { ?[]const u8, ?[]const u8, bool };
+    for ([_]Case{
+        .{ null, "/home/me", true },
+        .{ "", "/home/me", true },
+        .{ "relative", "/home/me", true },
+        .{ "/home/me/.local/share", "/home/me", true },
+        .{ "/home/me/.local/share/", "/home/me/", true },
+        .{ "/home/me/.local/share/other", "/home/me", false },
+        .{ "/home/me2/.local/share", "/home/me", false },
+        .{ "/tmp/data", "/home/me", false },
+        .{ "/tmp/data", null, false },
+    }) |case| {
+        const environment: Environment = .{ .data_home = case[0], .home = case[1] };
+        try testing.expectEqual(case[2], environment.isDefault());
+    }
 }
 
 test "the directory of the former name is taken over, but never in place of accounts" {

@@ -203,6 +203,11 @@ These need `--demo`, and set up a state for a screenshot or a check:
   and goes when you send it, empty the box or leave the room. Directories
   have mode 0700 and files 0600. Signing out deletes the account's
   directory and its key.
+- One Akroma at a time has that directory open. Starting Akroma again
+  brings the open window to the front, or marks it where the compositor
+  raises no window by itself, as when you start it from a terminal. Without
+  a session bus, or with an `$XDG_DATA_HOME` of your own, the second window
+  says that Akroma is open, and opens the account once the first one closes.
 - `$XDG_RUNTIME_DIR/akroma/` holds matrix-sdk's media cache for the
   current run. An encrypted file waits there as ciphertext while its hash
   is checked. The app deletes its directory when it exits, and a later run

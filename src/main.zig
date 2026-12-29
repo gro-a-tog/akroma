@@ -1,7 +1,8 @@
 //! Akroma, a Matrix client: opens the window and runs the event loop until the
 //! window closes. `--demo` runs on a demo account built into the program
 //! in place of a homeserver. Accounts live under
-//! `$XDG_DATA_HOME/akroma/`, and the last one opens at launch.
+//! `$XDG_DATA_HOME/akroma/`, and the last one opens at launch. A launch
+//! while Akroma runs raises its window and ends.
 //!
 //! Options:
 //!
@@ -38,6 +39,16 @@ const log = std.log.scoped(.akroma);
 /// that a picture scrolled away and back shows at once. A timeline picture
 /// takes about 1.2 MB decoded and an avatar about 36 kB.
 const picture_budget = 16 << 20;
+
+/// The application id, which is also the name Akroma owns on the session bus.
+const app_id = "io.github.gro_a_tog.Akroma";
+
+/// How long a launch waits to hear whether Akroma runs already, which a
+/// program that hangs never says.
+const claim_patience: std.Io.Duration = .fromSeconds(2);
+
+/// How often a launch looks whether the accounts are free.
+const accounts_retry_ms = std.time.ms_per_s;
 
 const Options = struct {
     color_scheme: ?zui.css.query.Preferences.ColorScheme = null,
@@ -122,14 +133,22 @@ const Clock = struct {
 };
 
 pub fn main(init: std.process.Init) !void {
+    const args = try init.minimal.args.toSlice(init.arena.allocator());
+    const options = try Options.parse(args[1..]);
+    var is_launched_again = false;
+    try run(init, options, &is_launched_again);
+    if (is_launched_again) return std.process.replace(init.io, .{ .argv = args });
+}
+
+/// Runs the program until its window closes. Sets `is_launched_again` when a
+/// launch came after that, which still found this one on the bus.
+fn run(init: std.process.Init, options: Options, is_launched_again: *bool) !void {
     const gpa = init.gpa;
     const io = init.io;
-    const args = try init.minimal.args.toSlice(init.arena.allocator());
     const environment: homeserver.Accounts.Environment = .{
         .data_home = init.environ_map.get("XDG_DATA_HOME"),
         .home = init.environ_map.get("HOME"),
     };
-    const options = try Options.parse(args[1..]);
     const clock: Clock = .init(io, options.now_ms);
 
     // The model, the state and the media cache outlive the window. The
@@ -151,8 +170,18 @@ pub fn main(init: std.process.Init) !void {
     defer state.deinit();
     state.now_ms = toMinute(clock.now(io));
     state.zone = &zone;
-    var app: zui.App(Native) = try .init(gpa, io, .{ .app_id = "io.github.gro_a_tog.Akroma" });
+    var app: zui.App(Native) = try .init(gpa, io, .{ .app_id = app_id });
     defer app.deinit();
+    // Last of all, since the account takes a moment to close.
+    defer while (app.takeEvent()) |taken| {
+        var event = taken;
+        defer event.deinit(gpa);
+        if (event == .activate) is_launched_again.* = true;
+    };
+    // Asked first, since the answer comes while the rest starts. A run with
+    // accounts of its own is another program than the user's.
+    const is_claiming = !options.is_demo and environment.isDefault();
+    if (is_claiming) try app.ask(.none, .{ .claim = .{ .id = app_id } });
     // The cache wakes the loop once a notification's avatar came.
     var notifier: Notifier = .init(gpa, app.invalidator(.named("notifier")));
     defer notifier.deinit();
@@ -164,6 +193,9 @@ pub fn main(init: std.process.Init) !void {
         app.stats.event_views,
         app.stats.layouts,
     });
+    // Closed after the source, whose worker writes to the last moment.
+    var accounts: ?homeserver.Accounts = null;
+    defer if (accounts) |*kept| kept.close(gpa);
     var source: Source = if (options.is_demo)
         .{ .demo = try .init(gpa, .{ .is_lively = !options.is_still }) }
     else
@@ -175,13 +207,11 @@ pub fn main(init: std.process.Init) !void {
     defer source.deinit();
     var demo_files: ?std.Io.Future(void) = if (options.is_demo) try io.concurrent(demo.Source.fetch, .{ &source.demo, &cache }) else null;
     defer if (demo_files) |*task| task.cancel(io);
-    var accounts: ?homeserver.Accounts = if (options.is_demo) null else homeserver.Accounts.open(gpa, io, environment) catch |err| accounts: {
-        log.warn("accounts end with the program, since their directory does not open: {t}", .{err});
-        break :accounts null;
-    };
-    defer if (accounts) |*kept| kept.close(gpa);
-    if (accounts) |*kept| {
-        try source.homeserver.keepAccounts(&model, kept);
+    if (is_claiming and !try takesName(&app, gpa)) return;
+    // Only now, so that of two launches at once the one that has the name
+    // finds the accounts free.
+    if (source == .homeserver) {
+        try openAccounts(&accounts, gpa, io, environment, &source.homeserver, &model);
         try source.homeserver.askDesktop(&app);
     }
     if (options.is_demo) model.sign_in.hint = demo.Source.hint;
@@ -210,6 +240,7 @@ pub fn main(init: std.process.Init) !void {
     // Also where the compositor goes away and `poll` fails.
     defer keepLastDrafts(&state, &model, &source);
 
+    var accounts_due_ms: ?i64 = null;
     var seen = model.revision;
     while (app.isRunning()) {
         const now_ms = clock.now(io);
@@ -217,32 +248,48 @@ pub fn main(init: std.process.Init) !void {
         var wake_ms = if (source.nextDue(&model)) |due| @min(due, next_minute) else next_minute;
         if (notifier.nextDue()) |due| wake_ms = @min(wake_ms, due);
         if (state.draft_due_ms) |due| wake_ms = @min(wake_ms, due);
+        if (model.sign_in.is_in_use and accounts_due_ms == null) accounts_due_ms = now_ms + accounts_retry_ms;
+        if (accounts_due_ms) |due| wake_ms = @min(wake_ms, due);
         try app.poll(.{ .duration = .{ .raw = .fromMilliseconds(@max(1, wake_ms - now_ms)), .clock = .awake } });
         // The frames ran in the poll, so no body holds bytes of the cache.
         cache.trim();
         // A wake of the homeserver source's worker only ends the poll, and
         // the desktop answers only what the source asked of it.
+        const is_open = app.windows.items.len != 0;
         while (app.takeEvent()) |taken| {
             var event = taken;
             defer event.deinit(gpa);
             switch (event) {
                 .secret => |answered| if (source == .homeserver) try source.homeserver.answerSecret(&model, answered),
-                .notification => |acted| if (Notifier.roomOf(&model, acted)) |r| {
+                .notification => |acted| if (is_open) if (Notifier.roomOf(&model, acted)) |r| {
                     try state.show(r);
                     try window.activate(acted.token);
                     window.invalidate();
                 },
                 .notification_failed => |failed| notifier.fail(failed),
-                else => {},
+                // A launch from a terminal brings no token, and the
+                // compositor then only marks the window.
+                .activate => |launch| if (!is_open) {
+                    is_launched_again.* = true;
+                } else if (launch.token.len != 0) {
+                    try window.activate(launch.token);
+                } else {
+                    window.requestAttention();
+                },
+                .timer, .woken, .handed_over => {},
             }
         }
-        if (app.windows.items.len == 0) break;
+        if (!is_open) break;
         if (state.takeConfirmedPaste()) |pasted| {
             defer gpa.free(pasted.bytes);
             try sendPasted(io, &media_dir, &model, pasted);
         }
 
         const after_ms = clock.now(io);
+        if (accounts_due_ms) |due| if (after_ms >= due) {
+            accounts_due_ms = null;
+            try openAccounts(&accounts, gpa, io, environment, &source.homeserver, &model);
+        };
         try state.keepDrafts(&model, after_ms);
         try source.serve(&model, after_ms);
         if (source == .homeserver) try source.homeserver.askDesktop(&app);
@@ -261,6 +308,51 @@ pub fn main(init: std.process.Init) !void {
         }
         if (is_changed) window.invalidate();
     }
+}
+
+/// Waits for the answer to the claim of `app_id`. Returns whether this launch
+/// goes on, which it does not when another Akroma took it. Without an answer
+/// it goes on, and the lock on the accounts keeps it from them.
+fn takesName(app: *zui.App(Native), gpa: std.mem.Allocator) !bool {
+    const deadline = (std.Io.Timeout{ .duration = .{ .raw = claim_patience, .clock = .awake } }).toDeadline(app.io);
+    while (app.isRunning() and deadline.toDurationFromNow(app.io).?.raw.nanoseconds > 0) {
+        try app.poll(deadline);
+        while (app.takeEvent()) |taken| {
+            var event = taken;
+            defer event.deinit(gpa);
+            switch (event) {
+                .activate => |launch| {
+                    if (launch.err) |err| log.info("a later launch cannot raise this window: {t}", .{err});
+                    return true;
+                },
+                .handed_over => {
+                    log.info("Akroma runs already, and its window was raised", .{});
+                    return false;
+                },
+                else => {},
+            }
+        }
+    }
+    log.warn("nothing says whether Akroma runs already", .{});
+    return true;
+}
+
+/// Opens the accounts and has `source` open the last one. While another
+/// Akroma has them open, the model says so, and a later call tries again.
+fn openAccounts(
+    accounts: *?homeserver.Accounts,
+    gpa: std.mem.Allocator,
+    io: std.Io,
+    environment: homeserver.Accounts.Environment,
+    source: *homeserver.Source,
+    model: *Model,
+) !void {
+    accounts.* = homeserver.Accounts.open(gpa, io, environment) catch |err| {
+        if (err != error.WouldBlock) log.warn("accounts end with the program, since their directory does not open: {t}", .{err});
+        return model.setInUse(err == error.WouldBlock);
+    };
+    model.setInUse(false);
+    try source.keepAccounts(model, &accounts.*.?);
 }
 
 /// Hands the source every draft that changed since it took one, which it

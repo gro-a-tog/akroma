@@ -112,6 +112,9 @@ pub const SignIn = struct {
     /// Whether that account did not open and stays on this computer, which
     /// the form says, since a sign-in replaces it.
     is_account_kept: bool = false,
+    /// Whether another Akroma has the accounts open, which the window says
+    /// in place of the form.
+    is_in_use: bool = false,
     failure: ?Failure = null,
     /// A line the form shows under its button, which the source chooses:
     /// the demo says which account it signs in.
@@ -763,6 +766,13 @@ pub fn finishSignIn(model: *Model, session: Session) void {
     model.sign_in.is_restoring = false;
     model.sign_in.is_account_kept = false;
     model.sign_in.failure = null;
+    model.touch();
+}
+
+/// Says whether another Akroma has the accounts open.
+pub fn setInUse(model: *Model, is_in_use: bool) void {
+    if (model.sign_in.is_in_use == is_in_use) return;
+    model.sign_in.is_in_use = is_in_use;
     model.touch();
 }
 

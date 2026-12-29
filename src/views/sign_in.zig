@@ -28,6 +28,15 @@ pub fn render(_: *@This(), ui: *Ui, props: Props) !void {
     });
     defer ui.close(card);
 
+    if (model.sign_in.is_in_use) {
+        look.text(ui, "Akroma is already open", look.classes.page_title, .{});
+        const note = ui.open(.{ .id = .named("in-use"), .width = .fill, .classes = look.classes.secondary });
+        ui.write("One Akroma at a time can use your account. It opens here as soon as the other one closes.", .{ .width = .fill, .wrap = .words });
+        ui.describe(note, .{ .role = .status });
+        ui.close(note);
+        return;
+    }
+
     if (model.sign_in.is_restoring) {
         // The account of the last run opens from its store, which takes a
         // moment, and asks for nothing.

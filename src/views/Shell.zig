@@ -739,6 +739,13 @@ test "the smallest window holds the sign-in card, the packs and their editor" {
     try proof.openSized(min_size);
     const w = proof.driver;
     try proof.expectCardFits();
+    proof.model.setInUse(true);
+    w.window.invalidate();
+    try proof.wait(16);
+    _ = try w.find(.{ .id = .named("in-use") });
+    try std.testing.expectError(error.TargetNotFound, w.find(.{ .id = .named("send") }));
+    try proof.expectCardFits();
+    proof.model.setInUse(false);
 
     try proof.source.signInNow(&proof.model, proof.now_ms);
     try proof.state.show(proof.model.roomById("!random:example.org").?);

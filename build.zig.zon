@@ -2,21 +2,21 @@
     .name = .akroma,
     .version = "0.0.0",
     .fingerprint = 0xf4d39b2e72f47592, // Changing this has security and trust implications.
-    .minimum_zig_version = "0.18.0-dev.2015+515fccac4",
+    .minimum_zig_version = "0.18.0-dev.2034+ae71867f6",
     .dependencies = .{
         // zui and the Meniscus sheets, taken as any program takes them.
         .zui = .{
-            .url = "git+https://github.com/gro-a-tog/zui#8a58eef83e359022f61d1830d2f69c14aa4ef38b",
-            .hash = "zui-0.0.0-KHwaPOyH-gDuYIstrFSkrn-sJSUAu7ePq6M5OhBZTZDy",
+            .url = "git+https://github.com/gro-a-tog/zui#c94f9db0f1a1a188095d9d2b653e0f37cd8503f7",
+            .hash = "zui-0.0.0-KHwaPH5JOAHKsXz8r5KMjU2M50P1EKPjiMtcS1pU3i-i",
         },
         .meniscus = .{
-            .url = "git+https://github.com/gro-a-tog/meniscus#a21500adb12e169eab0e194a252f6d891fea6329",
-            .hash = "meniscus-0.0.0-xbK-hz-KAABtDA8CDp7XNuI9U0yX2rTgg9SRft7boBA1",
+            .url = "git+https://github.com/gro-a-tog/meniscus#ab45ca52117e2a54aa347ed7836540463b816858",
+            .hash = "meniscus-0.0.0-xbK-h5RuAQDEjs9v-FmXxO03qbiCT4BFJQOWuVx_0Sov",
         },
         // matrix-sdk, which brings olm.
         .matrix_sdk = .{
-            .url = "git+https://github.com/gro-a-tog/matrix-sdk#a35647cd53b5858a9eeba650e9cb2368d94ffd5c",
-            .hash = "matrix_sdk-0.0.0-B_-fsjsSGAB6H-xkEiqyPklGJKnrxDhh-PLolgYiUaC4",
+            .url = "git+https://github.com/gro-a-tog/matrix-sdk#c31d98d313c4c9df3e206d2f2a94f59d1761359b",
+            .hash = "matrix_sdk-0.0.0-B_-fsjsSGAAWqx4JUwGDyNaRJhNPUq3vMB4GYbLUjXXf",
         },
     },
     .paths = .{

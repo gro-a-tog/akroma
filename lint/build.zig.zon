@@ -6,8 +6,8 @@
     .dependencies = .{
         // The commit of the forge's zlinter that zui's lint package takes.
         .zlinter = .{
-            .url = "git+https://github.com/gro-a-tog/zlinter#5adac55877499ddd73b1d921b08de343871be9a4",
-            .hash = "zlinter-0.0.1-OjQ08bFqFgB6ZuX8K8VaUREHylVysHnG7h7XZ380RbMs",
+            .url = "git+https://github.com/gro-a-tog/zlinter#396c45d872f1b1f72354dd6a1b934742971fa19d",
+            .hash = "zlinter-0.0.1-OjQ08b2VFgBNrvLfOVoa-mKPE_aINtdYlW4q01WNlQOh",
         },
     },
     .paths = .{

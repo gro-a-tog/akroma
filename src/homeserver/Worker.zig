@@ -114,9 +114,9 @@ pub const Job = struct {
     store: ?Store = null,
 };
 
-/// A store on disk and the pickle key that encrypts the device's keys in
-/// it. Both are the window's thread's, which keeps them until the worker
-/// answered, and the client copies the key.
+/// A store on disk and the pickle key that encrypts it. Both are the
+/// window's thread's, which keeps them until the worker answered, and the
+/// client copies the key.
 pub const Store = struct {
     path: [:0]const u8,
     pickle_key: []const u8,
@@ -170,9 +170,9 @@ pub const Batch = struct {
     }
 };
 
-pub const RestoreFailure = enum {
+pub const RestoreFailure = union(enum) {
     /// The store did not open, which a later launch may do.
-    unopened,
+    unopened: Model.SignIn.Unopened,
     /// The store opened, and holds no session.
     no_session,
 };
@@ -181,6 +181,9 @@ pub const RestoreFailure = enum {
 pub const Update = union(enum) {
     signed_in: Model.Session,
     sign_in_failed: Model.SignIn.Failure,
+    /// The store that `open` handed over is in plain text, and is encrypted
+    /// before it opens.
+    encrypting,
     /// The store that `open` handed over gave no account back.
     restore_failed: RestoreFailure,
     /// The account's display name or avatar changed, as its profile gives
@@ -281,7 +284,7 @@ pub fn create(gpa: Allocator, io: Io, options: Options) !*Worker {
     w.* = .{
         .gpa = gpa,
         .io = io,
-        .client = try openClient(gpa, io, options.store_path, options.pickle_key),
+        .client = try openClient(gpa, io, options.store_path, options.pickle_key, false),
         .options = options,
         .drafts = .init(gpa, io),
         .signals = undefined,
@@ -293,10 +296,13 @@ pub fn create(gpa: Allocator, io: Io, options: Options) !*Worker {
     return w;
 }
 
-fn openClient(gpa: Allocator, io: Io, store_path: [:0]const u8, pickle_key: ?[]const u8) !matrix.Client {
+/// `keep_plain` opens a store in plain text as it is, which is encrypted
+/// first otherwise.
+fn openClient(gpa: Allocator, io: Io, store_path: [:0]const u8, pickle_key: ?[]const u8, keep_plain: bool) !matrix.Client {
     return matrix.Client.init(gpa, io, .{
         .store_path = store_path,
         .pickle_key = pickle_key,
+        .keep_plain_store = keep_plain,
         .device_display_name = "Akroma",
     });
 }
@@ -561,6 +567,15 @@ fn failureOf(err: anyerror) Model.Form.Failure {
     };
 }
 
+/// What the sign-in form says of `err`, which `openClient` returned.
+fn unopenedOf(err: anyerror) Model.SignIn.Unopened {
+    return switch (err) {
+        error.NoSpaceLeft, error.DiskQuota => .no_space,
+        error.Busy, error.Locked => .in_use,
+        else => .unreadable,
+    };
+}
+
 /// Whether `id` names an event the server gave, rather than a message the
 /// model is still sending.
 fn isEventId(id: []const u8) bool {
@@ -609,7 +624,7 @@ fn room(w: *Worker, room_id: []const u8) error{UnknownRoom}!*matrix.Room {
 /// delete the store's file.
 fn signIn(w: *Worker, batch: *Batch, homeserver: []const u8, user: []const u8, password: []const u8, store: ?Store) !void {
     if (store) |s| {
-        const client = openClient(w.gpa, w.io, s.path, s.pickle_key) catch |err| {
+        const client = openClient(w.gpa, w.io, s.path, s.pickle_key, false) catch |err| {
             log.err("cannot open the account's store: {t}", .{err});
             return batch.add(.{ .sign_in_failed = .unavailable });
         };
@@ -634,7 +649,7 @@ fn signIn(w: *Worker, batch: *Batch, homeserver: []const u8, user: []const u8, p
         return batch.add(.{ .sign_in_failed = why });
     }
     if (store) |s| w.openDrafts(s);
-    try w.addSession(batch);
+    try w.addSession(batch, false);
 }
 
 /// Opens the drafts beside `store`. An account whose drafts do not open
@@ -660,11 +675,27 @@ fn readDrafts(w: *Worker, batch: *Batch) Allocator.Error!std.hash_map.String(Mod
 /// Opens the store of an account that signed in before in place of the
 /// client, and hands the model the session and every room the store holds,
 /// with the newest page of each joined room's timeline, so that the rooms
-/// show before the first sync. The sync goes on from the stored token.
+/// show before the first sync. The sync goes on from the stored token. A
+/// store too damaged to be encrypted opens in plain text, as it was.
 fn restore(w: *Worker, batch: *Batch, store: Store) !void {
-    var client = openClient(w.gpa, w.io, store.path, store.pickle_key) catch |err| {
-        log.warn("the account's store does not open: {t}", .{err});
-        return batch.add(.{ .restore_failed = .unopened });
+    if (isPlain(w.io, store.path)) {
+        // In a batch of its own, which the model takes meanwhile.
+        const note = try Batch.create(w.gpa);
+        errdefer note.destroy(w.gpa);
+        try note.add(.encrypting);
+        w.publish(note);
+    }
+    var keep_plain = false;
+    var client = while (true) {
+        break openClient(w.gpa, w.io, store.path, store.pickle_key, keep_plain) catch |err| {
+            if (!keep_plain and err == error.Corrupt and isPlain(w.io, store.path)) {
+                log.warn("the account's store cannot be encrypted ({t}), so it stays in plain text", .{err});
+                keep_plain = true;
+                continue;
+            }
+            log.warn("the account's store does not open: {t}", .{err});
+            return batch.add(.{ .restore_failed = .{ .unopened = unopenedOf(err) } });
+        };
     };
     if (!client.isLoggedIn()) {
         client.deinit();
@@ -672,7 +703,7 @@ fn restore(w: *Worker, batch: *Batch, store: Store) !void {
         return batch.add(.{ .restore_failed = .no_session });
     }
     w.replaceClient(client);
-    try w.addSession(batch);
+    try w.addSession(batch, !w.client.store.is_encrypted);
     try w.readDirect();
     w.openDrafts(store);
     const drafts = try w.readDrafts(batch);
@@ -694,8 +725,17 @@ fn restore(w: *Worker, batch: *Batch, store: Store) !void {
     try batch.add(.{ .packs = try packs.ofAccount(w, batch) });
 }
 
+/// Whether the file at `path` is an SQLite database that is not encrypted.
+fn isPlain(io: Io, path: []const u8) bool {
+    // The SQLite file format, 1.3.1.
+    const magic = "SQLite format 3\x00";
+    var buffer: [magic.len]u8 = undefined;
+    const read = Io.Dir.cwd().readFile(io, path, &buffer) catch return false;
+    return std.mem.eql(u8, read, magic);
+}
+
 /// Answers a sign-in or a restore with the client's session.
-fn addSession(w: *Worker, batch: *Batch) !void {
+fn addSession(w: *Worker, batch: *Batch, is_store_plain: bool) !void {
     w.has_synced = false;
     const user_id = w.client.user_id.?;
     if (w.fetcher) |f| try f.setSession(.{
@@ -716,6 +756,7 @@ fn addSession(w: *Worker, batch: *Batch) !void {
         .device_id = try batch.dupe(w.client.device_id.?),
         .display_name = try batch.dupe(profile.display_name orelse w.client.profile.profile.display_name orelse localpart(user_id)),
         .avatar = try pictureOf(batch, profile.avatar_url orelse w.client.profile.profile.avatar_url),
+        .is_store_plain = is_store_plain,
     } });
     try trust.afterSignIn(w, batch);
 }
@@ -767,7 +808,7 @@ fn signOut(w: *Worker, batch: *Batch) !void {
 /// Opens a fresh client in place of the old one, with no session and no
 /// rooms, so that the next account starts from nothing.
 fn restart(w: *Worker) !void {
-    w.replaceClient(try openClient(w.gpa, w.io, w.options.store_path, w.options.pickle_key));
+    w.replaceClient(try openClient(w.gpa, w.io, w.options.store_path, w.options.pickle_key, false));
 }
 
 /// Puts `client`, which has made no request, in place of the old one, and
@@ -1371,6 +1412,25 @@ fn stripReplyFallback(body: []const u8) []const u8 {
         rest = rest[end + 1 ..];
     }
     return std.mem.cutPrefix(u8, rest, "\n") orelse rest;
+}
+
+test isPlain {
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var buffer: [128]u8 = undefined;
+    const path = try std.mem.print(&buffer, ".zig-cache/tmp/{s}/store.db", .{&tmp.sub_path});
+    try std.testing.expect(!isPlain(io, path));
+    for ([_]struct { []const u8, bool }{
+        .{ "SQLite format 3\x00 and a page", true },
+        .{ "SQLite format 3", false },
+        .{ "another program's file", false },
+        .{ "", false },
+    }) |case| {
+        const bytes, const expected = case;
+        try tmp.dir.writeFile(io, .{ .sub_path = "store.db", .data = bytes });
+        try std.testing.expectEqual(expected, isPlain(io, path));
+    }
 }
 
 test stripReplyFallback {

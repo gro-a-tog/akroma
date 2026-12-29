@@ -43,6 +43,11 @@ pub fn render(_: *@This(), ui: *Ui, props: Props) !void {
         if (ui.wasClicked(close) or dialog.was_cancelled) props.state.showSecurity(false);
     }
 
+    if (model.session) |session| if (session.is_store_plain) {
+        section(ui, "Messages on this computer");
+        status(ui, .named("plain-store"), icons.shield_alert, .warning, "Not encrypted", "Their file is damaged, so Akroma could not encrypt it, and tries again at each start. Whoever can read your files can read them. Signing out and in again makes a new, encrypted file. Before you do, see that your key backup is on: without it you lose the keys of your older messages.");
+    };
+
     const security = trust.security orelse {
         look.text(ui, "Reading your account's keys…", look.classes.secondary, wrap);
         return;
@@ -107,6 +112,26 @@ pub fn render(_: *@This(), ui: *Ui, props: Props) !void {
         trustMark(ui, device.trust);
         ui.describe(line, .{ .role = .list_item, .name = device.id });
     }
+}
+
+/// The banner that says that the messages saved on this computer are in plain
+/// text. Details opens this page, and Dismiss closes the banner for this run.
+pub fn plainStoreBanner(ui: *Ui, state: *State) void {
+    const node = ui.open(.{ .id = .named("plain-store-banner"), .direction = .row, .width = .fill, .align_cross = .center, .gap = 10, .padding = .symmetric(16, 8), .classes = comptime &.{.named("request-banner")} });
+    defer ui.close(node);
+    const mark = ui.open(.{ .classes = comptime &.{ .named("trust-icon"), .named("warning") } });
+    ui.icon(icons.shield_alert, .{ .size = 18 });
+    ui.close(mark);
+    const words = "The messages saved on this computer are not encrypted, because their file is damaged.";
+    look.text(ui, words, &.{}, wrap);
+    ui.describe(node, .{ .role = .alert, .name = words });
+    const dismiss = TrustPage.button(ui, .named("dismiss"), "Dismiss", .tool, false);
+    const details = TrustPage.button(ui, .named("details"), "Details", .droplet, false);
+    if (dismiss or details) {
+        state.is_plain_store_dismissed = true;
+        state.touch();
+    }
+    if (details) state.showSecurity(true);
 }
 
 const Tone = enum { good, warning };

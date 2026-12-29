@@ -35,6 +35,9 @@ is_finding: bool = false,
 /// Whether the list of keys shows.
 is_keys_shown: bool = false,
 is_security_shown: bool = false,
+/// Whether the user closed the `security_page.plainStoreBanner` of this run,
+/// which the next launch shows again.
+is_plain_store_dismissed: bool = false,
 /// The sign-in form.
 homeserver: Text = .{},
 user: Text = .{},

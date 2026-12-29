@@ -50,6 +50,7 @@ pub fn render(shell: *Shell, ui: *Ui, props: Props) !void {
             .id = .named("sign-in"),
             .width = .fill,
             .height = .fill,
+            .min_height = .zero,
         });
         return;
     }
@@ -60,6 +61,7 @@ pub fn render(shell: *Shell, ui: *Ui, props: Props) !void {
     // The secret's field lives only while the trust dialog shows it.
     if (!model.trust.hasPage() and state.secret.bytes.items.len != 0) state.forgetSecret();
     if (model.trust.incoming()) |f| try verification.banner(ui, model, f);
+    if (model.session.?.is_store_plain and !state.is_plain_store_dismissed) security_page.plainStoreBanner(ui, state);
 
     try shell.takeActions(ui, model, state);
     const shown: ?*Room = if (state.shown) |key| model.room(key) else null;
@@ -746,11 +748,44 @@ test "the smallest window holds the sign-in card, the packs and their editor" {
     try std.testing.expectError(error.TargetNotFound, w.find(.{ .id = .named("send") }));
     try proof.expectCardFits();
     proof.model.setInUse(false);
+    for (std.enums.values(Model.SignIn.Unopened)) |unopened| {
+        proof.model.beginRestore();
+        proof.model.beginEncrypting();
+        w.window.invalidate();
+        try proof.wait(16);
+        try proof.expectCardFits();
+        proof.model.failRestore(unopened);
+        w.window.invalidate();
+        try proof.wait(16);
+        _ = try w.find(.{ .id = .named("kept") });
+        try proof.expectCardFits();
+    }
 
     try proof.source.signInNow(&proof.model, proof.now_ms);
     try proof.state.show(proof.model.roomById("!random:example.org").?);
     w.window.invalidate();
     try proof.wait(16);
+
+    // The banner of a store in plain text stands over the panes, and leads to
+    // the page that says more.
+    const banner: zui.Tape.Id = .named("plain-store-banner");
+    const below = (try w.find(.{ .id = .named("shell") })).rect;
+    try std.testing.expectError(error.TargetNotFound, w.find(.{ .id = banner }));
+    proof.model.session.?.is_store_plain = true;
+    w.window.invalidate();
+    try proof.wait(16);
+    const above = (try w.find(.{ .id = banner })).rect;
+    try std.testing.expectEqual(above.y + above.h, (try w.find(.{ .id = .named("shell") })).rect.y);
+    try w.click(.{ .id = .named("details"), .in = banner });
+    try proof.wait(16);
+    _ = try w.find(.{ .id = .named("plain-store") });
+    try proof.expectCardFits();
+    proof.state.showSecurity(false);
+    w.window.invalidate();
+    try proof.wait(16);
+    try std.testing.expectError(error.TargetNotFound, w.find(.{ .id = banner }));
+    try std.testing.expectEqual(below, (try w.find(.{ .id = .named("shell") })).rect);
+
     try w.click(.{ .id = .named("room-menu") });
     try w.click(.{ .id = .named("packs"), .in = .named("menu") });
     try proof.expectCardFits();

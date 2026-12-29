@@ -91,6 +91,9 @@ pub const Session = struct {
     display_name: []const u8,
     /// The account's avatar, as its profile gives it.
     avatar: ?Room.Picture = null,
+    /// Whether the messages saved on this computer stay in plain text, since
+    /// their file is damaged and cannot be encrypted.
+    is_store_plain: bool = false,
 };
 
 /// A file the account sends, from when the user chose it until the server
@@ -109,9 +112,12 @@ pub const SignIn = struct {
     /// Whether the source opens the account that was signed in when the
     /// program last ran, which the window shows in place of the form.
     is_restoring: bool = false,
-    /// Whether that account did not open and stays on this computer, which
-    /// the form says, since a sign-in replaces it.
-    is_account_kept: bool = false,
+    /// Whether the store of that account is encrypted first, since an older
+    /// version kept it in plain text, which takes seconds when it is large.
+    is_encrypting: bool = false,
+    /// Why that account did not open, while it stays on this computer. The
+    /// form says so, since a sign-in replaces it.
+    unopened: ?Unopened = null,
     /// Whether another Akroma has the accounts open, which the window says
     /// in place of the form.
     is_in_use: bool = false,
@@ -119,6 +125,28 @@ pub const SignIn = struct {
     /// A line the form shows under its button, which the source chooses:
     /// the demo says which account it signs in.
     hint: ?[]const u8 = null,
+
+    pub const Unopened = enum {
+        /// The desktop does not give the account's key.
+        no_key,
+        /// The disk has no room for what opening the store writes. The
+        /// first time that is an encrypted copy of the whole store.
+        no_space,
+        /// Another program has the store open.
+        in_use,
+        /// The store is damaged, or its key is another.
+        unreadable,
+
+        /// What the form says over its fields, before what a sign-in does.
+        pub fn message(unopened: Unopened) []const u8 {
+            return switch (unopened) {
+                .no_key => "The desktop's keyring did not give the key of your account on this computer.",
+                .no_space => "The disk is too full to open your account on this computer. Encrypting its messages for the first time takes as much free space as they do.",
+                .in_use => "Another program, perhaps a second Akroma, has your account on this computer open.",
+                .unreadable => "Your account on this computer did not open.",
+            };
+        }
+    };
 
     pub const Failure = enum {
         /// The homeserver refused the user and password, as `M_FORBIDDEN`.
@@ -764,7 +792,8 @@ pub fn finishSignIn(model: *Model, session: Session) void {
     model.session = session;
     model.sign_in.is_pending = false;
     model.sign_in.is_restoring = false;
-    model.sign_in.is_account_kept = false;
+    model.sign_in.is_encrypting = false;
+    model.sign_in.unopened = null;
     model.sign_in.failure = null;
     model.touch();
 }
@@ -782,11 +811,18 @@ pub fn beginRestore(model: *Model) void {
     model.touch();
 }
 
+/// Says that the source encrypts the account of the last run before it opens.
+pub fn beginEncrypting(model: *Model) void {
+    model.sign_in.is_encrypting = true;
+    model.touch();
+}
+
 /// Shows the form, since the account of the last run did not open, and says
-/// there when the account stays on this computer.
-pub fn failRestore(model: *Model, is_account_kept: bool) void {
+/// there why, unless the account is gone.
+pub fn failRestore(model: *Model, unopened: ?SignIn.Unopened) void {
     model.sign_in.is_restoring = false;
-    model.sign_in.is_account_kept = is_account_kept;
+    model.sign_in.is_encrypting = false;
+    model.sign_in.unopened = unopened;
     model.touch();
 }
 

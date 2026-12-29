@@ -1,8 +1,8 @@
 //! Where the client keeps each account between runs: a directory under
 //! `$XDG_DATA_HOME/akroma/`, named at random, which holds matrix-sdk's
-//! store, and the file `last`, which names the account opened at launch.
-//! Directories are 0700 and files 0600, since a store holds the access
-//! token. The pickle key lives in the Secret Service, or else in a file.
+//! store and the drafts, and the file `last`, which names the account opened
+//! at launch. The account's pickle key encrypts both, and lives in the Secret
+//! Service, or else in a file, so directories are 0700 and files 0600.
 //! One client at a time has the accounts open, since two on one account
 //! would encrypt with the same keys, and the others drop such messages.
 

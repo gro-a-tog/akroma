@@ -176,7 +176,7 @@ fn run(init: std.process.Init, options: Options, is_launched_again: *bool) !void
     defer while (app.takeEvent()) |taken| {
         var event = taken;
         defer event.deinit(gpa);
-        if (event == .activate) is_launched_again.* = true;
+        if (event == .activate and event.activate.err == null) is_launched_again.* = true;
     };
     // Asked first, since the answer comes while the rest starts. A run with
     // accounts of its own is another program than the user's.
@@ -269,7 +269,10 @@ fn run(init: std.process.Init, options: Options, is_launched_again: *bool) !void
                 .notification_failed => |failed| notifier.fail(failed),
                 // A launch from a terminal brings no token, and the
                 // compositor then only marks the window.
-                .activate => |launch| if (!is_open) {
+                .activate => |launch| if (launch.err) |err| {
+                    // The answer to this program's own claim, late.
+                    log.info("a later launch cannot raise this window: {t}", .{err});
+                } else if (!is_open) {
                     is_launched_again.* = true;
                 } else if (launch.token.len != 0) {
                     try window.activate(launch.token);

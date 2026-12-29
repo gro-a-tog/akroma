@@ -910,7 +910,7 @@ test "text and a link dropped on the composer go into the draft, and files ask b
     const at: zui.geometry.Point = .{ .x = box.x + box.w / 2, .y = box.y + box.h / 2 };
     const timeline: zui.geometry.Point = .{ .x = at.x, .y = box.y - 60 };
 
-    // Text goes in at the caret, and the field has the focus after.
+    // Text goes in at the pointer, and the field has the focus after.
     try w.act(&.{.{ .drag_over = .{ .position = at, .offer = .text } }});
     try w.act(&.{.{ .drop = .{ .position = at, .offer = .text, .bytes = "see " } }});
     try std.testing.expectEqualStrings("see ", draft.bytes.items);
@@ -918,9 +918,12 @@ test "text and a link dropped on the composer go into the draft, and files ask b
     try std.testing.expectEqualStrings("see https://example.org/", draft.bytes.items);
     try w.typeText("!");
     try std.testing.expectEqualStrings("see https://example.org/!", draft.bytes.items);
+    const field = (try w.find(proof.draft())).rect;
+    try w.act(&.{.{ .drop = .{ .position = .{ .x = field.x + 2, .y = at.y }, .offer = .text, .bytes = "now " } }});
+    try std.testing.expectEqualStrings("now see https://example.org/!", draft.bytes.items);
     // The timeline takes no drop.
     try w.act(&.{.{ .drop = .{ .position = timeline, .offer = .text, .bytes = "lost" } }});
-    try std.testing.expectEqualStrings("see https://example.org/!", draft.bytes.items);
+    try std.testing.expectEqualStrings("now see https://example.org/!", draft.bytes.items);
 
     // Files wait for the dialog, which names them. Escape drops them.
     const paths = "/tmp/a note.txt\x00/tmp/2.png\x00/tmp/3\x00/tmp/4\x00/tmp/5\x00/tmp/6\x00/tmp/7\x00/tmp/8\x00";
@@ -941,7 +944,7 @@ test "text and a link dropped on the composer go into the draft, and files ask b
     defer std.testing.allocator.free(taken.bytes);
     try std.testing.expectEqual(r.key, taken.room);
     try std.testing.expectEqualStrings("/tmp/a note.txt", taken.files().?.first());
-    try std.testing.expectEqualStrings("see https://example.org/!", draft.bytes.items);
+    try std.testing.expectEqualStrings("now see https://example.org/!", draft.bytes.items);
 }
 
 test "a picture pasted into the composer asks before it goes, and Ctrl+Shift+V pastes text where the clipboard has it" {

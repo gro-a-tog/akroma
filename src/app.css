@@ -811,7 +811,7 @@
   border-color: var(--accent-line);
 }
 
-/* A drag over the composer would drop into the field, whose ring is then
+/* While a drag of files is over the composer, the ring of its field is
    thicker than the one of the focus. */
 .composer .drop .field {
   border-color: var(--accent-line);

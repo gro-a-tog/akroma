@@ -5,8 +5,8 @@
 //! The sticker tool opens the stickers, each of which goes at once.
 //! It tells the room when the account types. Ctrl+V pastes text, a picture
 //! or files, by `zui.desktop.paste_order`, and Ctrl+Shift+V pastes the
-//! clipboard's text alone where it has text. A drop on it brings text, a link
-//! or files.
+//! clipboard's text alone where it has text. Files dropped on it ask before
+//! they go, and text dropped on its field goes in at the pointer.
 
 const Composer = @This();
 
@@ -77,7 +77,7 @@ pub fn render(composer: *Composer, ui: *Ui, props: Props) !void {
         .gap = 8,
         .align_cross = .end,
         .key_context = if (emoticons.isOpen()) .named("emoticons") else .none,
-        .classes = if (ui.isDragOver(box, []const u8) or ui.isDragOver(box, zui.Pointer.Files)) comptime &.{.named("drop")} else &.{},
+        .classes = if (ui.isDragOver(box, zui.Pointer.Files)) comptime &.{.named("drop")} else &.{},
     });
     defer ui.close(row);
     try attach(ui, props);
@@ -99,7 +99,9 @@ pub fn render(composer: *Composer, ui: *Ui, props: Props) !void {
         var each = paths.iterator();
         while (each.next()) |path| try props.model.sendFile(r, path);
     }
-    const is_dropped = try takeDrop(ui, state, r, box, result.node);
+    // The field takes dropped text itself.
+    ui.acceptDrops(box);
+    if (ui.dropped(box, zui.Pointer.Files)) |files| if (files.count() != 0) try state.holdFiles(r.key, files);
 
     if (props.model.hasImages(r, .emoticon)) {
         const tool = look.tool(ui, .named("emoticons-tool"), icons.smile, "Custom emoticons", .icon, if (emoticons.asked_at != null) look.classes.tool_icon_on else look.classes.tool_icon);
@@ -123,7 +125,7 @@ pub fn render(composer: *Composer, ui: *Ui, props: Props) !void {
         ui.focus(result.node);
     }
     const is_typing = std.mem.trim(u8, state.draft.text.bytes.items, " \n").len != 0 and props.editing == null;
-    const is_changed = result.changed or is_dropped or is_clicked or picked == .inserted;
+    const is_changed = result.changed or is_clicked or picked == .inserted;
     if (is_changed or !std.meta.eql(caret, state.draft.text.field)) try state.touchDraft();
     // A draft that waited in its room is no typing until it changes.
     const is_news = if (is_typing) is_changed else composer.is_typing;
@@ -239,18 +241,6 @@ fn emoticonList(ui: *Ui, props: Props, anchor: zui.Tape.Node, is_moved: bool) !b
 /// or a browser's copied picture is, or files, as a file manager copies
 /// them.
 const pastes: zui.desktop.Contents = .initMany(&.{ .text, .png, .jpeg, .webp, .gif, .files });
-
-/// Takes what is dropped on `box`. Text, as a link is, goes into the draft at
-/// the caret of `field`, and files ask before they go. Returns whether the
-/// draft changed.
-fn takeDrop(ui: *Ui, state: *State, r: *const Room, box: zui.Tape.Node, field: zui.Tape.Node) !bool {
-    ui.acceptDrops(box);
-    if (ui.dropped(box, zui.Pointer.Files)) |files| if (files.count() != 0) try state.holdFiles(r.key, files);
-    const text = ui.dropped(box, []const u8) orelse return false;
-    try state.draft.text.field.insert(state.gpa, &state.draft.text.bytes, text);
-    ui.focus(field);
-    return true;
-}
 
 /// The button that sends files, and the files the chooser gave.
 fn attach(ui: *Ui, props: Props) !void {

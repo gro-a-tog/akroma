@@ -43,9 +43,12 @@ pub fn render(_: *@This(), ui: *Ui, props: Props) !void {
         if (ui.wasClicked(close) or dialog.was_cancelled) props.state.showSecurity(false);
     }
 
-    if (model.session) |session| if (session.is_store_plain) {
+    if (model.session) |session| if (session.plain_store) |reason| {
         section(ui, "Messages on this computer");
-        status(ui, .named("plain-store"), icons.shield_alert, .warning, "Not encrypted", "Their file is damaged, so Akroma could not encrypt it, and tries again at each start. Whoever can read your files can read them. Signing out and in again makes a new, encrypted file. Before you do, see that your key backup is on: without it you lose the keys of your older messages.");
+        status(ui, .named("plain-store"), icons.shield_alert, .warning, "Not encrypted", switch (reason) {
+            .damaged => "Their file is damaged, so Akroma could not encrypt it, and tries again at each start. Whoever can read your files can read them. Signing out and in again makes a new, encrypted file. Before you do, see that your key backup is on: without it you lose the keys of your older messages.",
+            .no_space => "The disk is too full, so Akroma could not encrypt them, and tries again at each start. Whoever can read your files can read them. Encrypting takes as much free space as the messages do. Free some space, then start Akroma again.",
+        });
     };
 
     const security = trust.security orelse {
@@ -116,13 +119,16 @@ pub fn render(_: *@This(), ui: *Ui, props: Props) !void {
 
 /// The banner that says that the messages saved on this computer are in plain
 /// text. Details opens this page, and Dismiss closes the banner for this run.
-pub fn plainStoreBanner(ui: *Ui, state: *State) void {
+pub fn plainStoreBanner(ui: *Ui, state: *State, reason: Model.Session.PlainStore) void {
     const node = ui.open(.{ .id = .named("plain-store-banner"), .direction = .row, .width = .fill, .align_cross = .center, .gap = 10, .padding = .symmetric(16, 8), .classes = comptime &.{.named("request-banner")} });
     defer ui.close(node);
     const mark = ui.open(.{ .classes = comptime &.{ .named("trust-icon"), .named("warning") } });
     ui.icon(icons.shield_alert, .{ .size = 18 });
     ui.close(mark);
-    const words = "The messages saved on this computer are not encrypted, because their file is damaged.";
+    const words = switch (reason) {
+        .damaged => "The messages saved on this computer are not encrypted, because their file is damaged.",
+        .no_space => "The messages saved on this computer are not encrypted, because the disk is too full.",
+    };
     look.text(ui, words, &.{}, wrap);
     ui.describe(node, .{ .role = .alert, .name = words });
     const dismiss = TrustPage.button(ui, .named("dismiss"), "Dismiss", .tool, false);

@@ -372,7 +372,7 @@ fn apply(model: *Model, update: Worker.Update) Allocator.Error!void {
             .device_id = try model.keep(session.device_id),
             .display_name = try model.keep(session.display_name),
             .avatar = try keepPicture(model, null, session.avatar),
-            .is_store_plain = session.is_store_plain,
+            .plain_store = session.plain_store,
         }),
         .sign_in_failed => |failure| model.refuseSignIn(failure),
         .encrypting => model.beginEncrypting(),
@@ -880,10 +880,21 @@ test "an account of a version that kept its messages in plain text is encrypted 
     };
     for ([_][]const u8{ "garden message 59", token }) |words| try testing.expect(try isOnDisk(&accounts, name, words));
 
+    // A disk without room for the encrypted copy leaves it in plain text.
+    for (0..2) |_| {
+        var run: Run = undefined;
+        try run.startOn(full_disk.init(), &accounts, .missing);
+        defer run.end();
+        try testing.expectEqual(.no_space, run.model.session.?.plain_store.?);
+        try testing.expectEqualStrings("garden message 59", run.model.roomById(garden_id).?.latest().?.body().?);
+        try testing.expect(try isOnDisk(&accounts, name, "garden message 59"));
+    }
+
     for (0..2) |_| {
         var run: Run = undefined;
         try run.start(&accounts, .missing);
         defer run.end();
+        try testing.expectEqual(null, run.model.session.?.plain_store);
         try testing.expectEqualStrings("@alice:fake.local", run.model.userId());
         try testing.expectEqualStrings("garden message 59", run.model.roomById(garden_id).?.latest().?.body().?);
         for ([_][]const u8{ "garden message", "The Garden", token }) |words| try testing.expect(!try isOnDisk(&accounts, name, words));
@@ -939,7 +950,7 @@ test "an account whose store is too damaged to encrypt opens in plain text, and 
         var run: Run = undefined;
         try run.start(&accounts, .missing);
         defer run.end();
-        try testing.expect(run.model.session.?.is_store_plain);
+        try testing.expectEqual(.damaged, run.model.session.?.plain_store.?);
         try testing.expectEqualStrings("garden message 59", run.model.roomById(garden_id).?.latest().?.body().?);
         // It reads and writes encrypted messages all the same.
         try testing.expect(run.source.worker.client.crypto != null);
@@ -959,7 +970,7 @@ test "an account whose store is too damaged to encrypt opens in plain text, and 
     var run: Run = undefined;
     try run.start(&accounts, .missing);
     defer run.end();
-    try testing.expect(!run.model.session.?.is_store_plain);
+    try testing.expectEqual(null, run.model.session.?.plain_store);
     try testing.expect(!try isOnDisk(&accounts, name, "garden message"));
 }
 
@@ -1032,9 +1043,13 @@ const Run = struct {
 
     /// `answer` is what the Secret Service says of the key.
     fn start(run: *Run, accounts: *Accounts, answer: zui.desktop.SecretAnswered.Result) !void {
+        return run.startOn(testing.io, accounts, answer);
+    }
+
+    fn startOn(run: *Run, io: std.Io, accounts: *Accounts, answer: zui.desktop.SecretAnswered.Result) !void {
         run.model = .init(testing.allocator);
         errdefer run.model.deinit();
-        run.source = try .init(testing.allocator, testing.io, .{ .timeout_ms = 200 });
+        run.source = try .init(testing.allocator, io, .{ .timeout_ms = 200 });
         errdefer run.source.deinit();
         try run.source.keepAccounts(&run.model, accounts);
         run.source.asks.clearRetainingCapacity();
@@ -1046,6 +1061,22 @@ const Run = struct {
     fn end(run: *Run) void {
         run.source.deinit();
         run.model.deinit();
+    }
+};
+
+/// `testing.io` on a disk that has no room for the encrypted copy of a store.
+const full_disk = struct {
+    var vtable: std.Io.VTable = undefined;
+
+    fn init() std.Io {
+        vtable = testing.io.vtable.*;
+        vtable.dirCreateFile = dirCreateFile;
+        return .{ .userdata = testing.io.userdata, .vtable = &vtable };
+    }
+
+    fn dirCreateFile(userdata: ?*anyopaque, dir: std.Io.Dir, sub_path: []const u8, options: std.Io.Dir.CreateFileOptions) std.Io.File.OpenError!std.Io.File {
+        if (std.mem.endsWith(u8, sub_path, "-encrypting")) return error.NoSpaceLeft;
+        return testing.io.vtable.dirCreateFile(userdata, dir, sub_path, options);
     }
 };
 

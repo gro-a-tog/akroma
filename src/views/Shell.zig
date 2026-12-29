@@ -61,7 +61,7 @@ pub fn render(shell: *Shell, ui: *Ui, props: Props) !void {
     // The secret's field lives only while the trust dialog shows it.
     if (!model.trust.hasPage() and state.secret.bytes.items.len != 0) state.forgetSecret();
     if (model.trust.incoming()) |f| try verification.banner(ui, model, f);
-    if (model.session.?.is_store_plain and !state.is_plain_store_dismissed) security_page.plainStoreBanner(ui, state);
+    if (model.session.?.plain_store) |reason| if (!state.is_plain_store_dismissed) security_page.plainStoreBanner(ui, state, reason);
 
     try shell.takeActions(ui, model, state);
     const shown: ?*Room = if (state.shown) |key| model.room(key) else null;
@@ -771,15 +771,20 @@ test "the smallest window holds the sign-in card, the packs and their editor" {
     const banner: zui.Tape.Id = .named("plain-store-banner");
     const below = (try w.find(.{ .id = .named("shell") })).rect;
     try std.testing.expectError(error.TargetNotFound, w.find(.{ .id = banner }));
-    proof.model.session.?.is_store_plain = true;
+    proof.model.session.?.plain_store = .no_space;
     w.window.invalidate();
     try proof.wait(16);
     const above = (try w.find(.{ .id = banner })).rect;
     try std.testing.expectEqual(above.y + above.h, (try w.find(.{ .id = .named("shell") })).rect.y);
     try w.click(.{ .id = .named("details"), .in = banner });
     try proof.wait(16);
-    _ = try w.find(.{ .id = .named("plain-store") });
-    try proof.expectCardFits();
+    for (std.enums.values(Model.Session.PlainStore)) |reason| {
+        proof.model.session.?.plain_store = reason;
+        w.window.invalidate();
+        try proof.wait(16);
+        _ = try w.find(.{ .id = .named("plain-store") });
+        try proof.expectCardFits();
+    }
     proof.state.showSecurity(false);
     w.window.invalidate();
     try proof.wait(16);

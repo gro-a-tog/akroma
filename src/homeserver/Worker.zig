@@ -567,6 +567,16 @@ fn failureOf(err: anyerror) Model.Form.Failure {
     };
 }
 
+/// Why a store in plain text stays so after `err`, which `openClient`
+/// returned, or null when it opens in no other way either.
+fn plainStoreOf(err: anyerror) ?Model.Session.PlainStore {
+    return switch (err) {
+        error.Corrupt => .damaged,
+        error.NoSpaceLeft, error.DiskQuota => .no_space,
+        else => null,
+    };
+}
+
 /// What the sign-in form says of `err`, which `openClient` returned.
 fn unopenedOf(err: anyerror) Model.SignIn.Unopened {
     return switch (err) {
@@ -649,7 +659,7 @@ fn signIn(w: *Worker, batch: *Batch, homeserver: []const u8, user: []const u8, p
         return batch.add(.{ .sign_in_failed = why });
     }
     if (store) |s| w.openDrafts(s);
-    try w.addSession(batch, false);
+    try w.addSession(batch, null);
 }
 
 /// Opens the drafts beside `store`. An account whose drafts do not open
@@ -676,7 +686,7 @@ fn readDrafts(w: *Worker, batch: *Batch) Allocator.Error!std.hash_map.String(Mod
 /// client, and hands the model the session and every room the store holds,
 /// with the newest page of each joined room's timeline, so that the rooms
 /// show before the first sync. The sync goes on from the stored token. A
-/// store too damaged to be encrypted opens in plain text, as it was.
+/// store that `plainStoreOf` keeps in plain text opens as it was.
 fn restore(w: *Worker, batch: *Batch, store: Store) !void {
     if (isPlain(w.io, store.path)) {
         // In a batch of its own, which the model takes meanwhile.
@@ -685,14 +695,14 @@ fn restore(w: *Worker, batch: *Batch, store: Store) !void {
         try note.add(.encrypting);
         w.publish(note);
     }
-    var keep_plain = false;
+    var plain_store: ?Model.Session.PlainStore = null;
     var client = while (true) {
-        break openClient(w.gpa, w.io, store.path, store.pickle_key, keep_plain) catch |err| {
-            if (!keep_plain and err == error.Corrupt and isPlain(w.io, store.path)) {
+        break openClient(w.gpa, w.io, store.path, store.pickle_key, plain_store != null) catch |err| {
+            if (plain_store == null and isPlain(w.io, store.path)) if (plainStoreOf(err)) |reason| {
                 log.warn("the account's store cannot be encrypted ({t}), so it stays in plain text", .{err});
-                keep_plain = true;
+                plain_store = reason;
                 continue;
-            }
+            };
             log.warn("the account's store does not open: {t}", .{err});
             return batch.add(.{ .restore_failed = .{ .unopened = unopenedOf(err) } });
         };
@@ -703,7 +713,7 @@ fn restore(w: *Worker, batch: *Batch, store: Store) !void {
         return batch.add(.{ .restore_failed = .no_session });
     }
     w.replaceClient(client);
-    try w.addSession(batch, !w.client.store.is_encrypted);
+    try w.addSession(batch, plain_store);
     try w.readDirect();
     w.openDrafts(store);
     const drafts = try w.readDrafts(batch);
@@ -735,7 +745,7 @@ fn isPlain(io: Io, path: []const u8) bool {
 }
 
 /// Answers a sign-in or a restore with the client's session.
-fn addSession(w: *Worker, batch: *Batch, is_store_plain: bool) !void {
+fn addSession(w: *Worker, batch: *Batch, plain_store: ?Model.Session.PlainStore) !void {
     w.has_synced = false;
     const user_id = w.client.user_id.?;
     if (w.fetcher) |f| try f.setSession(.{
@@ -756,7 +766,7 @@ fn addSession(w: *Worker, batch: *Batch, is_store_plain: bool) !void {
         .device_id = try batch.dupe(w.client.device_id.?),
         .display_name = try batch.dupe(profile.display_name orelse w.client.profile.profile.display_name orelse localpart(user_id)),
         .avatar = try pictureOf(batch, profile.avatar_url orelse w.client.profile.profile.avatar_url),
-        .is_store_plain = is_store_plain,
+        .plain_store = plain_store,
     } });
     try trust.afterSignIn(w, batch);
 }

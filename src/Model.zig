@@ -91,9 +91,16 @@ pub const Session = struct {
     display_name: []const u8,
     /// The account's avatar, as its profile gives it.
     avatar: ?Room.Picture = null,
-    /// Whether the messages saved on this computer stay in plain text, since
-    /// their file is damaged and cannot be encrypted.
-    is_store_plain: bool = false,
+    /// Why the messages saved on this computer are in plain text, if they
+    /// are. The next start tries again to encrypt them.
+    plain_store: ?PlainStore = null,
+
+    pub const PlainStore = enum {
+        /// Their file is damaged.
+        damaged,
+        /// The disk has no room for the encrypted copy of their file.
+        no_space,
+    };
 };
 
 /// A file the account sends, from when the user chose it until the server
@@ -129,8 +136,7 @@ pub const SignIn = struct {
     pub const Unopened = enum {
         /// The desktop does not give the account's key.
         no_key,
-        /// The disk has no room for what opening the store writes. The
-        /// first time that is an encrypted copy of the whole store.
+        /// The disk has no room for what opening the store writes.
         no_space,
         /// Another program has the store open.
         in_use,
@@ -141,7 +147,7 @@ pub const SignIn = struct {
         pub fn message(unopened: Unopened) []const u8 {
             return switch (unopened) {
                 .no_key => "The desktop's keyring did not give the key of your account on this computer.",
-                .no_space => "The disk is too full to open your account on this computer. Encrypting its messages for the first time takes as much free space as they do.",
+                .no_space => "The disk is too full to open your account on this computer.",
                 .in_use => "Another program, perhaps a second Akroma, has your account on this computer open.",
                 .unreadable => "Your account on this computer did not open.",
             };

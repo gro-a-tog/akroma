@@ -204,7 +204,8 @@ These need `--demo`, and set up a state for a screenshot or a check:
   send it, empty the box or leave the room. Directories have mode 0700 and
   files 0600. Signing out deletes the account's directory and its key.
   A store of an older Akroma is encrypted at the first start. One that is
-  too damaged for that stays in plain text, and the window says so.
+  too damaged for that, or that the disk has no room to encrypt, stays in
+  plain text. The window says so, and the next start tries again.
 - One Akroma at a time has that directory open. Starting Akroma again
   brings the open window to the front, or marks it where the compositor
   raises no window by itself, as when you start it from a terminal. Without

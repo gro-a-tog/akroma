@@ -50,6 +50,7 @@ pub fn render(shell: *Shell, ui: *Ui, props: Props) !void {
             .id = .named("sign-in"),
             .width = .fill,
             .height = .fill,
+            .min_height = .zero,
         });
         return;
     }
@@ -746,6 +747,18 @@ test "the smallest window holds the sign-in card, the packs and their editor" {
     try std.testing.expectError(error.TargetNotFound, w.find(.{ .id = .named("send") }));
     try proof.expectCardFits();
     proof.model.setInUse(false);
+    for (std.enums.values(Model.SignIn.Unopened)) |unopened| {
+        proof.model.beginRestore();
+        proof.model.beginEncrypting();
+        w.window.invalidate();
+        try proof.wait(16);
+        try proof.expectCardFits();
+        proof.model.failRestore(unopened);
+        w.window.invalidate();
+        try proof.wait(16);
+        _ = try w.find(.{ .id = .named("kept") });
+        try proof.expectCardFits();
+    }
 
     try proof.source.signInNow(&proof.model, proof.now_ms);
     try proof.state.show(proof.model.roomById("!random:example.org").?);

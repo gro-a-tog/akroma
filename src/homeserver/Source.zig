@@ -138,7 +138,7 @@ pub fn askDesktop(source: *Source, app: anytype) Allocator.Error!void {
     for (source.asks.items) |*asked| {
         const attributes = Accounts.attributes(&asked.account);
         // Without the application, whose id was another when older versions
-        // stored their keys. An account whose key is missing is deleted.
+        // stored their keys, so that it finds those too.
         const account = attributes[1..];
         try app.ask(asked.id(), switch (asked.kind) {
             .lookup => .{ .lookup = account },
@@ -157,8 +157,8 @@ pub fn answerSecret(source: *Source, model: *Model, answered: zui.desktop.Secret
                 @memcpy(&source.key, bytes);
                 source.has_key = true;
                 return source.openAccount();
-            } else log.warn("the Secret Service holds no pickle key for the account", .{}),
-            .missing => {},
+            } else log.warn("what the Secret Service holds for the account is no pickle key", .{}),
+            .missing => log.info("the Secret Service holds no pickle key for the account; it may be in a file", .{}),
             .failed => |err| log.warn("no Secret Service answers ({t}); the pickle key may be in a file", .{err}),
             .stored, .deleted => return,
         }
@@ -168,18 +168,13 @@ pub fn answerSecret(source: *Source, model: *Model, answered: zui.desktop.Secret
             source.has_key = true;
             return source.openAccount();
         }
+        // The store waits for its key rather than be deleted: the service
+        // may be away, or another desktop's may answer in its place.
+        log.warn("the account's pickle key is out of reach; sign in again", .{});
         source.forgetKey();
         source.is_restoring = false;
-        if (answered.result == .failed) {
-            // The Secret Service may only be away, and the store waits for
-            // it rather than be deleted.
-            log.warn("the account's pickle key is out of reach; sign in again", .{});
-            source.account = null;
-        } else {
-            log.warn("the account's pickle key is gone, and so is the account", .{});
-            try source.removeAccount();
-        }
-        model.failRestore(answered.result == .failed);
+        source.account = null;
+        model.failRestore(.no_key);
     } else if (answered.id == key_store) {
         if (!source.has_key) return;
         switch (answered.result) {
@@ -379,7 +374,11 @@ fn apply(model: *Model, update: Worker.Update) Allocator.Error!void {
             .avatar = try keepPicture(model, null, session.avatar),
         }),
         .sign_in_failed => |failure| model.refuseSignIn(failure),
-        .restore_failed => |failure| model.failRestore(failure == .unopened),
+        .encrypting => model.beginEncrypting(),
+        .restore_failed => |failure| model.failRestore(switch (failure) {
+            .unopened => |unopened| unopened,
+            .no_session => null,
+        }),
         .profile => |profile| {
             model.setDisplayName(try model.keep(profile.display_name));
             const old = if (model.session) |session| session.avatar else null;
@@ -653,6 +652,7 @@ fn keepContent(model: *Model, r: *const Room, content: Room.Content) Allocator.E
 
 const testing = std.testing;
 const fake = @import("fake");
+const matrix = @import("matrix");
 
 /// A world of matrix-sdk's fake homeserver, `fake.World.initSmall`: alice
 /// in "The Garden" (60 messages, a receipt, typing, an unread count), the
@@ -767,7 +767,84 @@ fn isRestored(_: void, model: *Model) bool {
     return !model.sign_in.is_restoring;
 }
 
-test "an account whose store does not open stays on disk, and opens at a later launch" {
+/// What keeps the account of the last run from opening.
+const Obstacle = enum {
+    /// A directory in the store's place.
+    not_a_file,
+    /// A byte of the store that changed.
+    damaged,
+    /// The key of another account.
+    wrong_key,
+    /// No key, neither in the Secret Service nor in a file.
+    no_key,
+
+    /// Puts the obstacle in the way of the account `name`, or takes it away.
+    fn set(obstacle: Obstacle, accounts: *Accounts, name: Accounts.Name, key: *const Accounts.Key, is_there: bool) !void {
+        const io = testing.io;
+        var dir = try accounts.handle.openDir(io, &name, .{});
+        defer dir.close(io);
+        switch (obstacle) {
+            .not_a_file => if (is_there) {
+                try dir.rename("store.db", dir, "aside", io);
+                try dir.createDir(io, "store.db", .default_dir);
+            } else {
+                try dir.deleteDir(io, "store.db");
+                try dir.rename("aside", dir, "store.db", io);
+            },
+            .damaged => {
+                const file = try dir.openFile(io, "store.db", .{ .mode = .read_write });
+                defer file.close(io);
+                var byte: [1]u8 = undefined;
+                _ = try file.readPositionalAll(io, &byte, 1000);
+                byte[0] ^= 1;
+                try file.writePositionalAll(io, &byte, 1000);
+            },
+            .wrong_key => {
+                var other: Accounts.Key = undefined;
+                try Accounts.makeKey(io, &other);
+                try accounts.writeKey(name, if (is_there) &other else key);
+            },
+            .no_key => if (is_there) try dir.deleteFile(io, "pickle-key") else try accounts.writeKey(name, key),
+        }
+    }
+};
+
+test "an account whose store or key is out of reach stays on disk, and opens at a later launch" {
+    const s = try Server.start();
+    defer s.stop();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const data_home = try tmp.dir.realPathFileAlloc(testing.io, ".", testing.allocator);
+    defer testing.allocator.free(data_home);
+    var accounts: Accounts = try .open(testing.allocator, testing.io, .{ .data_home = data_home });
+    defer accounts.close(testing.allocator);
+    var run: Run = undefined;
+    {
+        try run.start(&accounts, .{ .failed = error.NoSessionBus });
+        defer run.end();
+        try signInAlice(&run.source, &run.model, s);
+        run.source.asks.clearRetainingCapacity();
+        try run.source.answerSecret(&run.model, .{ .id = key_store, .result = .{ .failed = error.NoSessionBus } });
+    }
+
+    const name = accounts.readLast().?;
+    var key: Accounts.Key = undefined;
+    try testing.expect(accounts.readKey(name, &key));
+    for (std.enums.values(Obstacle)) |obstacle| for ([_]bool{ true, false }) |is_there| {
+        try obstacle.set(&accounts, name, &key, is_there);
+        try run.start(&accounts, .missing);
+        defer run.end();
+        const last = accounts.readLast() orelse return error.AccountDeleted;
+        try testing.expectEqualStrings(&name, &last);
+        try testing.expectEqual(!is_there, run.model.session != null);
+        const why: ?Model.SignIn.Unopened = if (!is_there) null else if (obstacle == .no_key) .no_key else .unreadable;
+        try testing.expectEqual(why, run.model.sign_in.unopened);
+        // The desktop keeps the key too.
+        for (run.source.asks.items) |asked| try testing.expect(asked.kind != .delete);
+    };
+}
+
+test "an account of a version that kept its messages in plain text is encrypted when it opens" {
     const io = testing.io;
     const s = try Server.start();
     defer s.stop();
@@ -777,46 +854,38 @@ test "an account whose store does not open stays on disk, and opens at a later l
     defer testing.allocator.free(data_home);
     var accounts: Accounts = try .open(testing.allocator, io, .{ .data_home = data_home });
     defer accounts.close(testing.allocator);
-    {
-        var model: Model = .init(testing.allocator);
-        defer model.deinit();
-        var source: Source = try .init(testing.allocator, io, .{ .timeout_ms = 200 });
-        defer source.deinit();
-        try source.keepAccounts(&model, &accounts);
-        try signInAlice(&source, &model, s);
-        source.asks.clearRetainingCapacity();
-        try source.answerSecret(&model, .{ .id = key_store, .result = .{ .failed = error.NoSessionBus } });
-    }
-
-    const name = accounts.readLast().?;
+    const name = try accounts.create();
+    var key: Accounts.Key = undefined;
+    try Accounts.makeKey(io, &key);
+    try accounts.writeKey(name, &key);
+    try accounts.setLast(name);
     const store_path = try accounts.storePath(testing.allocator, name);
     defer testing.allocator.free(store_path);
-    const aside = try std.mem.concat(testing.allocator, u8, &.{ store_path, ".aside" });
-    defer testing.allocator.free(aside);
-    // A directory in the store's place, which SQLite cannot open.
-    try Io.Dir.renameAbsolute(store_path, aside, io);
-    try Io.Dir.createDirAbsolute(io, store_path, .default_dir);
 
-    for ([_]bool{ false, true }) |opens| {
-        if (opens) {
-            try Io.Dir.deleteDirAbsolute(io, store_path);
-            try Io.Dir.renameAbsolute(aside, store_path, io);
-        }
-        var model: Model = .init(testing.allocator);
-        defer model.deinit();
-        var source: Source = try .init(testing.allocator, io, .{ .timeout_ms = 200 });
-        defer source.deinit();
-        try source.keepAccounts(&model, &accounts);
-        source.asks.clearRetainingCapacity();
-        try source.answerSecret(&model, .{ .id = key_lookup, .result = .{ .failed = error.NoSessionBus } });
-        try serveUntil(&source, &model, {}, isRestored);
-        const last = accounts.readLast() orelse return error.AccountDeleted;
-        try testing.expectEqualStrings(&name, &last);
-        if (!opens) try Io.Dir.accessAbsolute(io, aside, .{});
-        try testing.expectEqual(opens, model.session != null);
-        try testing.expectEqual(!opens, model.sign_in.is_account_kept);
-        // The desktop keeps the key too.
-        for (source.asks.items) |asked| try testing.expect(asked.kind != .delete);
+    var token_buffer: [256]u8 = undefined;
+    const token = token: {
+        var former: matrix.Client = try .init(testing.allocator, io, .{ .store_path = store_path });
+        defer former.deinit();
+        try former.discover(s.url());
+        try former.login(.{ .user = "alice", .password = "wonderland" });
+        _ = try former.sync(.{});
+        // The store cannot be encrypted while another program has it open.
+        var run: Run = undefined;
+        try run.start(&accounts, .missing);
+        defer run.end();
+        try testing.expectEqual(.in_use, run.model.sign_in.unopened.?);
+        try testing.expect(!run.model.sign_in.is_encrypting);
+        break :token try std.mem.print(&token_buffer, "{s}", .{former.access_token.?});
+    };
+    for ([_][]const u8{ "garden message 59", token }) |words| try testing.expect(try isOnDisk(&accounts, name, words));
+
+    for (0..2) |_| {
+        var run: Run = undefined;
+        try run.start(&accounts, .missing);
+        defer run.end();
+        try testing.expectEqualStrings("@alice:fake.local", run.model.userId());
+        try testing.expectEqualStrings("garden message 59", run.model.roomById(garden_id).?.latest().?.body().?);
+        for ([_][]const u8{ "garden message", "The Garden", token }) |words| try testing.expect(!try isOnDisk(&accounts, name, words));
     }
 }
 
@@ -882,12 +951,13 @@ test "an account opens at the next launch from its store, and a sign-out deletes
 }
 
 /// A run of the program on the accounts of a directory, whose pickle key is
-/// in a file.
+/// in a file, or in none.
 const Run = struct {
     model: Model,
     source: Source,
 
-    fn start(run: *Run, accounts: *Accounts) !void {
+    /// `answer` is what the Secret Service says of the key.
+    fn start(run: *Run, accounts: *Accounts, answer: zui.desktop.SecretAnswered.Result) !void {
         run.model = .init(testing.allocator);
         errdefer run.model.deinit();
         run.source = try .init(testing.allocator, testing.io, .{ .timeout_ms = 200 });
@@ -895,7 +965,7 @@ const Run = struct {
         try run.source.keepAccounts(&run.model, accounts);
         run.source.asks.clearRetainingCapacity();
         if (!run.source.is_restoring) return;
-        try run.source.answerSecret(&run.model, .{ .id = key_lookup, .result = .{ .failed = error.NoSessionBus } });
+        try run.source.answerSecret(&run.model, .{ .id = key_lookup, .result = answer });
         try serveUntil(&run.source, &run.model, {}, isRestored);
     }
 
@@ -951,7 +1021,7 @@ test "drafts open again with their rooms, encrypted on the disk, until they are 
     };
     const edit: Model.Draft = .{ .text = "mended words", .caret = 12, .anchor = 12, .editing = "$sent" };
     {
-        try run.start(&accounts);
+        try run.start(&accounts, .{ .failed = error.NoSessionBus });
         defer run.end();
         try signInAlice(&run.source, &run.model, s);
         try run.source.answerSecret(&run.model, .{ .id = key_store, .result = .{ .failed = error.NoSessionBus } });
@@ -963,12 +1033,11 @@ test "drafts open again with their rooms, encrypted on the disk, until they are 
     }
     const name = accounts.readLast().?;
     try testing.expectEqual(3, try countDrafts(&accounts, name));
-    try testing.expect(try isOnDisk(&accounts, name, "garden message 59"));
-    for ([_][]const u8{ "daisies", "tulips", "mended words", "combination", "$asked" }) |words| {
+    for ([_][]const u8{ "garden message", "daisies", "tulips", "mended words", "combination", "$asked" }) |words| {
         try testing.expect(!try isOnDisk(&accounts, name, words));
     }
     {
-        try run.start(&accounts);
+        try run.start(&accounts, .{ .failed = error.NoSessionBus });
         defer run.end();
         const chat = run.model.roomById(chat_id).?;
         try testing.expectEqualDeep(reply, run.model.roomById(garden_id).?.draft.?);
@@ -983,7 +1052,7 @@ test "drafts open again with their rooms, encrypted on the disk, until they are 
         run.source.worker.drafts.flush();
         try testing.expectEqual(1, try countDrafts(&accounts, name));
     }
-    try run.start(&accounts);
+    try run.start(&accounts, .{ .failed = error.NoSessionBus });
     defer run.end();
     try testing.expectEqual(null, run.model.roomById(chat_id).?.draft);
     try testing.expectEqualDeep(reply, run.model.roomById(garden_id).?.draft.?);

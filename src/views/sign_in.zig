@@ -18,7 +18,9 @@ pub const Props = struct {
 pub fn render(_: *@This(), ui: *Ui, props: Props) !void {
     const model = props.model;
     const state = props.state;
-    const page = ui.open(.{ .width = .fill, .height = .fill, .align_main = .center, .align_cross = .center, .padding = .all(24) });
+    // The page is never taller than the window, so the card scrolls what does
+    // not fit instead of making the page grow.
+    const page = ui.open(.{ .width = .fill, .height = .fill, .min_height = .zero, .align_main = .center, .align_cross = .center, .padding = .all(24) });
     defer ui.close(page);
     const card = ui.open(.{
         .id = .named("card"),
@@ -42,7 +44,10 @@ pub fn render(_: *@This(), ui: *Ui, props: Props) !void {
         // moment, and asks for nothing.
         look.text(ui, "Opening your account…", look.classes.page_title, .{});
         const note = ui.open(.{ .id = .named("restoring"), .width = .fill, .classes = look.classes.secondary });
-        ui.write("Your rooms show as soon as they are read from this computer.", .{ .width = .fill, .wrap = .words });
+        ui.write(if (model.sign_in.is_encrypting)
+            "Akroma encrypts the messages it saved on this computer. This happens once, and takes longer the more there are."
+        else
+            "Your rooms show as soon as they are read from this computer.", .{ .width = .fill, .wrap = .words });
         ui.describe(note, .{ .role = .status });
         ui.close(note);
         return;
@@ -50,9 +55,10 @@ pub fn render(_: *@This(), ui: *Ui, props: Props) !void {
 
     look.text(ui, "Sign in to Matrix", look.classes.page_title, .{});
     look.text(ui, "Your homeserver keeps your account and your rooms.", look.classes.secondary, .{ .width = .fill, .wrap = .words });
-    if (model.sign_in.is_account_kept) {
+    if (model.sign_in.unopened) |unopened| {
         const note = ui.open(.{ .id = .named("kept"), .width = .fill, .classes = comptime &.{ .named("type-danger"), .named("type-small") } });
-        ui.write("Your account on this computer did not open. It is still here: close Akroma and open it again to try once more. Signing in here replaces it and its encryption keys.", .{ .width = .fill, .wrap = .words });
+        ui.write(unopened.message(), .{ .width = .fill, .wrap = .words });
+        ui.write("It is still here: close Akroma and open it again to try once more. Signing in here replaces it and its encryption keys.", .{ .width = .fill, .wrap = .words });
         ui.describe(note, .{ .role = .alert });
         ui.close(note);
     }

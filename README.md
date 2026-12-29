@@ -89,9 +89,10 @@ a public homeserver.
 
 At run time the app uses the XDG desktop portal for the file chooser,
 notifications, opening links and the desktop's color scheme. It plays
-sound through PipeWire. It keeps the key that encrypts the device's keys
+sound through PipeWire. It keeps the key that encrypts the account's data
 in the desktop's Secret Service, such as GNOME Keyring. On a desktop
-without one, it keeps that key in a file beside the account's store.
+without one, it keeps that key in a file beside the data, where it protects
+nothing from someone who copies both.
 
 ## Build and run
 
@@ -197,12 +198,11 @@ These need `--demo`, and set up a state for a screenshot or a check:
 
 - `$XDG_DATA_HOME/akroma/`, or `~/.local/share/akroma/` when
   that is unset, holds a directory for each account. It contains
-  matrix-sdk's SQLite store, which holds the access token and the device's
-  encrypted keys, and `drafts/`, with what you typed and did not send. Each
-  draft is encrypted under a key made from the one in the Secret Service,
-  and goes when you send it, empty the box or leave the room. Directories
-  have mode 0700 and files 0600. Signing out deletes the account's
-  directory and its key.
+  matrix-sdk's SQLite store, which holds the messages, the rooms, the access
+  token and the device's keys, and `drafts/`, with what you typed and did not
+  send. The key in the Secret Service encrypts both. A draft goes when you
+  send it, empty the box or leave the room. Directories have mode 0700 and
+  files 0600. Signing out deletes the account's directory and its key.
 - One Akroma at a time has that directory open. Starting Akroma again
   brings the open window to the front, or marks it where the compositor
   raises no window by itself, as when you start it from a terminal. Without
@@ -213,6 +213,20 @@ These need `--demo`, and set up a state for a screenshot or a check:
   is checked. The app deletes its directory when it exits, and a later run
   deletes one that a crash left behind. Without `$XDG_RUNTIME_DIR`, the
   directory goes in `/tmp`.
+
+Earlier versions encrypted only the device's keys and the drafts, and kept
+the messages and the access token in plain text. The first start of this
+version encrypts such an account, which takes as much free disk space as its
+store does.
+
+- The old text can stay in free blocks of the disk until something writes
+  over it. If someone may have read your disk, sign out and in again.
+- An earlier version cannot open the encrypted store. It shows the sign-in
+  page, and an account that you sign in to there replaces this one.
+
+An account that does not open stays on the disk, and the sign-in page says
+why. Akroma deletes it when you sign out, or at the first start after
+you signed in to another in its place.
 
 ## Build and test
 

@@ -114,9 +114,9 @@ pub const Job = struct {
     store: ?Store = null,
 };
 
-/// A store on disk and the pickle key that encrypts the device's keys in
-/// it. Both are the window's thread's, which keeps them until the worker
-/// answered, and the client copies the key.
+/// A store on disk and the pickle key that encrypts it. Both are the
+/// window's thread's, which keeps them until the worker answered, and the
+/// client copies the key.
 pub const Store = struct {
     path: [:0]const u8,
     pickle_key: []const u8,
@@ -170,9 +170,9 @@ pub const Batch = struct {
     }
 };
 
-pub const RestoreFailure = enum {
+pub const RestoreFailure = union(enum) {
     /// The store did not open, which a later launch may do.
-    unopened,
+    unopened: Model.SignIn.Unopened,
     /// The store opened, and holds no session.
     no_session,
 };
@@ -181,6 +181,9 @@ pub const RestoreFailure = enum {
 pub const Update = union(enum) {
     signed_in: Model.Session,
     sign_in_failed: Model.SignIn.Failure,
+    /// The store that `open` handed over is in plain text, and is encrypted
+    /// before it opens.
+    encrypting,
     /// The store that `open` handed over gave no account back.
     restore_failed: RestoreFailure,
     /// The account's display name or avatar changed, as its profile gives
@@ -561,6 +564,15 @@ fn failureOf(err: anyerror) Model.Form.Failure {
     };
 }
 
+/// What the sign-in form says of `err`, which `openClient` returned.
+fn unopenedOf(err: anyerror) Model.SignIn.Unopened {
+    return switch (err) {
+        error.NoSpaceLeft, error.DiskQuota => .no_space,
+        error.Busy, error.Locked => .in_use,
+        else => .unreadable,
+    };
+}
+
 /// Whether `id` names an event the server gave, rather than a message the
 /// model is still sending.
 fn isEventId(id: []const u8) bool {
@@ -662,9 +674,16 @@ fn readDrafts(w: *Worker, batch: *Batch) Allocator.Error!std.hash_map.String(Mod
 /// with the newest page of each joined room's timeline, so that the rooms
 /// show before the first sync. The sync goes on from the stored token.
 fn restore(w: *Worker, batch: *Batch, store: Store) !void {
+    if (isPlain(w.io, store.path)) {
+        // In a batch of its own, which the model takes meanwhile.
+        const note = try Batch.create(w.gpa);
+        errdefer note.destroy(w.gpa);
+        try note.add(.encrypting);
+        w.publish(note);
+    }
     var client = openClient(w.gpa, w.io, store.path, store.pickle_key) catch |err| {
         log.warn("the account's store does not open: {t}", .{err});
-        return batch.add(.{ .restore_failed = .unopened });
+        return batch.add(.{ .restore_failed = .{ .unopened = unopenedOf(err) } });
     };
     if (!client.isLoggedIn()) {
         client.deinit();
@@ -692,6 +711,15 @@ fn restore(w: *Worker, batch: *Batch, store: Store) !void {
         try batch.add(.{ .room = update });
     }
     try batch.add(.{ .packs = try packs.ofAccount(w, batch) });
+}
+
+/// Whether the file at `path` is an SQLite database that is not encrypted.
+fn isPlain(io: Io, path: []const u8) bool {
+    // The SQLite file format, 1.3.1.
+    const magic = "SQLite format 3\x00";
+    var buffer: [magic.len]u8 = undefined;
+    const read = Io.Dir.cwd().readFile(io, path, &buffer) catch return false;
+    return std.mem.eql(u8, read, magic);
 }
 
 /// Answers a sign-in or a restore with the client's session.
@@ -1371,6 +1399,25 @@ fn stripReplyFallback(body: []const u8) []const u8 {
         rest = rest[end + 1 ..];
     }
     return std.mem.cutPrefix(u8, rest, "\n") orelse rest;
+}
+
+test isPlain {
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var buffer: [128]u8 = undefined;
+    const path = try std.mem.print(&buffer, ".zig-cache/tmp/{s}/store.db", .{&tmp.sub_path});
+    try std.testing.expect(!isPlain(io, path));
+    for ([_]struct { []const u8, bool }{
+        .{ "SQLite format 3\x00 and a page", true },
+        .{ "SQLite format 3", false },
+        .{ "another program's file", false },
+        .{ "", false },
+    }) |case| {
+        const bytes, const expected = case;
+        try tmp.dir.writeFile(io, .{ .sub_path = "store.db", .data = bytes });
+        try std.testing.expectEqual(expected, isPlain(io, path));
+    }
 }
 
 test stripReplyFallback {

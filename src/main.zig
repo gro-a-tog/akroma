@@ -264,19 +264,20 @@ fn run(init: std.process.Init, options: Options, is_launched_again: *bool) !void
                 .notification => |acted| if (is_open) if (Notifier.roomOf(&model, acted)) |r| {
                     try state.show(r);
                     try window.activate(acted.token);
+                    window.requestAttention();
                     window.invalidate();
                 },
                 .notification_failed => |failed| notifier.fail(failed),
-                // A launch from a terminal brings no token, and the
-                // compositor then only marks the window.
+                // A launch from a terminal brings no token, and compositors
+                // forget one after a while. The compositor then only marks
+                // the window, unless it has the focus already.
                 .activate => |launch| if (launch.err) |err| {
                     // The answer to this program's own claim, late.
                     log.info("a later launch cannot raise this window: {t}", .{err});
                 } else if (!is_open) {
                     is_launched_again.* = true;
-                } else if (launch.token.len != 0) {
-                    try window.activate(launch.token);
                 } else {
+                    try window.activate(launch.token);
                     window.requestAttention();
                 },
                 .timer, .woken, .handed_over => {},

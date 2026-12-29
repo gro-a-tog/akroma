@@ -2472,6 +2472,28 @@ test "a drag across messages selects who says what and what they say, and the co
     try std.testing.expectEqualStrings(wanted.written()[above..], try copied(w));
 }
 
+test "a copy has a tab between the cells of a row and the words of a picture in a line, drawn or not" {
+    const Formatted = @import("../Formatted.zig");
+    const source = "<p>Hi <img data-mx-emoticon src=\"mxc://x/y\" alt=\":wave:\" title=\":wave:\"> all</p><table><tr><th>Part</th><th>Now</th></tr><tr><td>zui</td><td>tables</td></tr></table>";
+    var proof: Proof = undefined;
+    try proof.init(std.testing.allocator);
+    defer proof.deinit();
+    const r = try addTalk(&proof, 2);
+    const formatted = try Formatted.html.parse(proof.model.arena(), source);
+    _ = try r.append(proof.model.arena(), .{ .serial = 0, .event_id = "$table", .sender = "@ines:example.org", .ts = proof.now_ms, .content = .{ .text = .{ .body = source, .formatted = formatted } } });
+    try proof.openSized(.{ .w = 1120, .h = 2400 });
+    const w = proof.driver;
+    const table = try partOf(w, r, 2, .named("message"));
+    try dragBetween(w, .{ .x = table.x + 1, .y = table.y + 1 }, .{ .x = table.x + table.w - 1, .y = table.y + table.h - 1 });
+    try w.key("ctrl+c");
+    var wanted: std.Io.Writer.Allocating = .init(std.testing.allocator);
+    defer wanted.deinit();
+    try wordsOf(&proof, &wanted.writer, r, 2, 3);
+    const drawn = try copied(w);
+    try std.testing.expectStringEndsWith(drawn, "Hi :wave: all\nPart\tNow\nzui\ttables");
+    try std.testing.expectStringEndsWith(wanted.written(), drawn);
+}
+
 test "a selection across more messages than the list declares copies them all" {
     var proof: Proof = undefined;
     try proof.init(std.testing.allocator);

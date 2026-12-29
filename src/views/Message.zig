@@ -715,7 +715,7 @@ pub fn writeSelected(w: *std.Io.Writer, r: *const Room, index: usize, layout: La
         switch (item.content) {
             .text, .emote, .notice => |text| if (text.formatted) |tree| {
                 try lines.start();
-                try tree.writePlain(w, .{ .shows_spoilers = true });
+                try tree.writePlain(w, .{ .shows_spoilers = true, .cell_separator = '\t' });
             } else try lines.add(text.body),
             .file, .audio => |attachment| {
                 try lines.add(attachment.name);

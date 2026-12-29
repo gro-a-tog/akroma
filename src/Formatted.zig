@@ -273,37 +273,57 @@ fn tagOf(kind: Kind) []const u8 {
     };
 }
 
-/// Writes the tree's text with no formatting, each block on a line of its
-/// own, a picture as its words and a spoiler as `spoiler_text`, unless
-/// `options` shows it. A writer of a fixed buffer that fills ends it with
-/// `error.WriteFailed`, and keeps what fit.
+/// Writes the tree's text with no formatting, each block and each row of a
+/// table on a line of its own, a picture as its words and a spoiler as
+/// `spoiler_text`, unless `options` shows it. A writer of a fixed buffer that
+/// fills ends it with `error.WriteFailed`, and keeps what fit.
 pub fn writePlain(formatted: Formatted, w: *Writer, options: PlainOptions) Writer.Error!void {
     var is_line_start = true;
-    var i: usize = 0;
-    while (i < formatted.nodes.len) {
+    try formatted.writePlainNodes(w, options, 0, formatted.nodes.len, &is_line_start);
+}
+
+/// Writes the nodes from `start` to before `end`. `is_line_start` says whether
+/// a block goes on where the text stands.
+fn writePlainNodes(formatted: Formatted, w: *Writer, options: PlainOptions, start: usize, end: usize, is_line_start: *bool) Writer.Error!void {
+    var i = start;
+    while (i < end) {
         const node = formatted.nodes[i];
-        if (node.kind.isBlock() and !is_line_start) {
+        if (node.kind.isBlock() and !is_line_start.*) {
             try w.writeByte('\n');
-            is_line_start = true;
+            is_line_start.* = true;
         }
         switch (node.kind) {
             .text => if (node.text.len != 0) {
                 try w.writeAll(node.text);
-                is_line_start = node.text[node.text.len - 1] == '\n';
+                is_line_start.* = node.text[node.text.len - 1] == '\n';
             },
             .line_break => {
                 try w.writeByte('\n');
-                is_line_start = true;
+                is_line_start.* = true;
             },
             .spoiler => if (!options.shows_spoilers) {
                 try w.writeAll(spoiler_text);
-                is_line_start = false;
+                is_line_start.* = false;
                 i = node.end;
                 continue;
             },
             .image => {
                 try w.writeAll(formatted.images[node.number].words());
-                is_line_start = false;
+                is_line_start.* = false;
+            },
+            .row => {
+                var cells = formatted.children(@intCast(i));
+                const is_parted = cells.count() > 1;
+                var is_first = true;
+                while (cells.next()) |cell| : (is_first = false) {
+                    if (!is_first) try w.writeByte(options.cell_separator);
+                    is_line_start.* = true;
+                    try formatted.writePlainNodes(w, options, cell + 1, formatted.nodes[cell].end, is_line_start);
+                }
+                // A separator stands on the line where the last cell is empty.
+                if (is_parted) is_line_start.* = false;
+                i = node.end;
+                continue;
             },
             else => {},
         }
@@ -313,6 +333,8 @@ pub fn writePlain(formatted: Formatted, w: *Writer, options: PlainOptions) Write
 
 pub const PlainOptions = struct {
     shows_spoilers: bool = false,
+    /// What stands between two cells of a row.
+    cell_separator: u8 = ' ',
 };
 
 /// What plain text shows of a spoiler, which it must not give away.
@@ -502,6 +524,14 @@ test writePlain {
     w = .fixed(&buffer);
     try pictured.writePlain(&w, .{});
     try testing.expectEqualStrings("Hi :wave: (picture)", w.buffered());
+
+    const table = try html.parse(arena_state.allocator(), "<p>Plan</p><table><tr><th>a</th><th>b</th></tr><tr><td></td><td><p>c</p><p>d</p></td></tr><tr><td>e</td><td></td></tr><tr><td></td></tr></table>f");
+    w = .fixed(&buffer);
+    try table.writePlain(&w, .{ .cell_separator = '\t' });
+    try testing.expectEqualStrings("Plan\na\tb\n\tc\nd\ne\t\nf", w.buffered());
+    w = .fixed(&buffer);
+    try table.writePlain(&w, .{});
+    try testing.expectStringStartsWith(w.buffered(), "Plan\na b\n");
 }
 
 test "a builder keeps nothing deeper than max_depth" {

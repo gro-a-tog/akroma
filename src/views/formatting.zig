@@ -163,6 +163,7 @@ const Writer = struct {
             .table => {
                 const box = ui.open(.{ .id = .index(at), .width = .fill, .gap = 4, .classes = &.{ .named("formatted-table"), w.directionClass(at) } });
                 defer ui.close(box);
+                ui.describe(box, .{ .role = .table });
                 const around = w.columns;
                 defer w.columns = around;
                 w.columns = w.formatted.countColumns(at);
@@ -171,6 +172,7 @@ const Writer = struct {
             .row => {
                 const box = ui.open(.{ .id = .index(at), .direction = .row, .width = .fill, .gap = cell_gap });
                 defer ui.close(box);
+                ui.describe(box, .{ .role = .row });
                 var it = children;
                 while (it.next()) |cell| {
                     const is_header = w.formatted.nodes[cell].kind == .header_cell;
@@ -182,6 +184,8 @@ const Writer = struct {
                         .classes = if (is_header) comptime &.{.named("bold")} else &.{},
                     });
                     defer ui.close(cell_box);
+                    // A copy puts a tab between the cells of a row.
+                    ui.describe(cell_box, .{ .role = .cell });
                     try w.blocks(w.formatted.children(cell));
                 }
                 // One box takes the room of all the cells that the row
@@ -308,7 +312,7 @@ const Writer = struct {
         // A name to read under the pointer, except where the pointer opens
         // a link.
         const has_name = shown.is_emoticon and shown.title.len != 0 and w.link_depth == 0;
-        const outer = ui.open(.{ .id = .index(at), .cursor = if (has_name) .help else .default });
+        const outer = ui.open(.{ .id = .index(at), .cursor = if (has_name) .help else .auto });
         defer {
             ui.describe(outer, .{ .role = .image, .name = words });
             ui.close(outer);

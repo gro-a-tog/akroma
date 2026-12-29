@@ -1,7 +1,7 @@
 {
   "packages": "sha256-o0epgFoSFHMhr9vPCjbavPJjC1gd5iGc9hPzM55iW74=",
   "zig": {
-    "hash": "sha256-LkVzosXzRPTDKjumFIjboSaq9sLhsXi57Y57ATcLpeo=",
-    "version": "0.18.0-dev.2015+515fccac4"
+    "hash": "sha256-fmBamwJIqtKH6PxIWuiVeg6AqgHQEx5ohaUSYrboGyc=",
+    "version": "0.18.0-dev.2034+ae71867f6"
   }
 }

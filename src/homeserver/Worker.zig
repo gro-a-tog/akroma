@@ -284,7 +284,7 @@ pub fn create(gpa: Allocator, io: Io, options: Options) !*Worker {
     w.* = .{
         .gpa = gpa,
         .io = io,
-        .client = try openClient(gpa, io, options.store_path, options.pickle_key),
+        .client = try openClient(gpa, io, options.store_path, options.pickle_key, false),
         .options = options,
         .drafts = .init(gpa, io),
         .signals = undefined,
@@ -296,10 +296,13 @@ pub fn create(gpa: Allocator, io: Io, options: Options) !*Worker {
     return w;
 }
 
-fn openClient(gpa: Allocator, io: Io, store_path: [:0]const u8, pickle_key: ?[]const u8) !matrix.Client {
+/// `keep_plain` opens a store in plain text as it is, which is encrypted
+/// first otherwise.
+fn openClient(gpa: Allocator, io: Io, store_path: [:0]const u8, pickle_key: ?[]const u8, keep_plain: bool) !matrix.Client {
     return matrix.Client.init(gpa, io, .{
         .store_path = store_path,
         .pickle_key = pickle_key,
+        .keep_plain_store = keep_plain,
         .device_display_name = "Akroma",
     });
 }
@@ -621,7 +624,7 @@ fn room(w: *Worker, room_id: []const u8) error{UnknownRoom}!*matrix.Room {
 /// delete the store's file.
 fn signIn(w: *Worker, batch: *Batch, homeserver: []const u8, user: []const u8, password: []const u8, store: ?Store) !void {
     if (store) |s| {
-        const client = openClient(w.gpa, w.io, s.path, s.pickle_key) catch |err| {
+        const client = openClient(w.gpa, w.io, s.path, s.pickle_key, false) catch |err| {
             log.err("cannot open the account's store: {t}", .{err});
             return batch.add(.{ .sign_in_failed = .unavailable });
         };
@@ -646,7 +649,7 @@ fn signIn(w: *Worker, batch: *Batch, homeserver: []const u8, user: []const u8, p
         return batch.add(.{ .sign_in_failed = why });
     }
     if (store) |s| w.openDrafts(s);
-    try w.addSession(batch);
+    try w.addSession(batch, false);
 }
 
 /// Opens the drafts beside `store`. An account whose drafts do not open
@@ -672,7 +675,8 @@ fn readDrafts(w: *Worker, batch: *Batch) Allocator.Error!std.hash_map.String(Mod
 /// Opens the store of an account that signed in before in place of the
 /// client, and hands the model the session and every room the store holds,
 /// with the newest page of each joined room's timeline, so that the rooms
-/// show before the first sync. The sync goes on from the stored token.
+/// show before the first sync. The sync goes on from the stored token. A
+/// store too damaged to be encrypted opens in plain text, as it was.
 fn restore(w: *Worker, batch: *Batch, store: Store) !void {
     if (isPlain(w.io, store.path)) {
         // In a batch of its own, which the model takes meanwhile.
@@ -681,9 +685,17 @@ fn restore(w: *Worker, batch: *Batch, store: Store) !void {
         try note.add(.encrypting);
         w.publish(note);
     }
-    var client = openClient(w.gpa, w.io, store.path, store.pickle_key) catch |err| {
-        log.warn("the account's store does not open: {t}", .{err});
-        return batch.add(.{ .restore_failed = .{ .unopened = unopenedOf(err) } });
+    var keep_plain = false;
+    var client = while (true) {
+        break openClient(w.gpa, w.io, store.path, store.pickle_key, keep_plain) catch |err| {
+            if (!keep_plain and err == error.Corrupt and isPlain(w.io, store.path)) {
+                log.warn("the account's store cannot be encrypted ({t}), so it stays in plain text", .{err});
+                keep_plain = true;
+                continue;
+            }
+            log.warn("the account's store does not open: {t}", .{err});
+            return batch.add(.{ .restore_failed = .{ .unopened = unopenedOf(err) } });
+        };
     };
     if (!client.isLoggedIn()) {
         client.deinit();
@@ -691,7 +703,7 @@ fn restore(w: *Worker, batch: *Batch, store: Store) !void {
         return batch.add(.{ .restore_failed = .no_session });
     }
     w.replaceClient(client);
-    try w.addSession(batch);
+    try w.addSession(batch, !w.client.store.is_encrypted);
     try w.readDirect();
     w.openDrafts(store);
     const drafts = try w.readDrafts(batch);
@@ -723,7 +735,7 @@ fn isPlain(io: Io, path: []const u8) bool {
 }
 
 /// Answers a sign-in or a restore with the client's session.
-fn addSession(w: *Worker, batch: *Batch) !void {
+fn addSession(w: *Worker, batch: *Batch, is_store_plain: bool) !void {
     w.has_synced = false;
     const user_id = w.client.user_id.?;
     if (w.fetcher) |f| try f.setSession(.{
@@ -744,6 +756,7 @@ fn addSession(w: *Worker, batch: *Batch) !void {
         .device_id = try batch.dupe(w.client.device_id.?),
         .display_name = try batch.dupe(profile.display_name orelse w.client.profile.profile.display_name orelse localpart(user_id)),
         .avatar = try pictureOf(batch, profile.avatar_url orelse w.client.profile.profile.avatar_url),
+        .is_store_plain = is_store_plain,
     } });
     try trust.afterSignIn(w, batch);
 }
@@ -795,7 +808,7 @@ fn signOut(w: *Worker, batch: *Batch) !void {
 /// Opens a fresh client in place of the old one, with no session and no
 /// rooms, so that the next account starts from nothing.
 fn restart(w: *Worker) !void {
-    w.replaceClient(try openClient(w.gpa, w.io, w.options.store_path, w.options.pickle_key));
+    w.replaceClient(try openClient(w.gpa, w.io, w.options.store_path, w.options.pickle_key, false));
 }
 
 /// Puts `client`, which has made no request, in place of the old one, and

@@ -372,6 +372,7 @@ fn apply(model: *Model, update: Worker.Update) Allocator.Error!void {
             .device_id = try model.keep(session.device_id),
             .display_name = try model.keep(session.display_name),
             .avatar = try keepPicture(model, null, session.avatar),
+            .is_store_plain = session.is_store_plain,
         }),
         .sign_in_failed => |failure| model.refuseSignIn(failure),
         .encrypting => model.beginEncrypting(),
@@ -887,6 +888,79 @@ test "an account of a version that kept its messages in plain text is encrypted 
         try testing.expectEqualStrings("garden message 59", run.model.roomById(garden_id).?.latest().?.body().?);
         for ([_][]const u8{ "garden message", "The Garden", token }) |words| try testing.expect(!try isOnDisk(&accounts, name, words));
     }
+}
+
+test "an account whose store is too damaged to encrypt opens in plain text, and says so" {
+    const io = testing.io;
+    const s = try Server.start();
+    defer s.stop();
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const data_home = try tmp.dir.realPathFileAlloc(io, ".", testing.allocator);
+    defer testing.allocator.free(data_home);
+    var accounts: Accounts = try .open(testing.allocator, io, .{ .data_home = data_home });
+    defer accounts.close(testing.allocator);
+    const name = try accounts.create();
+    var key: Accounts.Key = undefined;
+    try Accounts.makeKey(io, &key);
+    try accounts.writeKey(name, &key);
+    try accounts.setLast(name);
+    const store_path = try accounts.storePath(testing.allocator, name);
+    defer testing.allocator.free(store_path);
+    {
+        // A store made without the key is in plain text, and stays so with it
+        // while the option says so. Then it has the device's keys too, like
+        // the store of an older version.
+        var plain: matrix.Client = try .init(testing.allocator, io, .{ .store_path = store_path });
+        plain.deinit();
+        var former: matrix.Client = try .init(testing.allocator, io, .{
+            .store_path = store_path,
+            .pickle_key = &key,
+            .keep_plain_store = true,
+        });
+        defer former.deinit();
+        try former.discover(s.url());
+        try former.login(.{ .user = "alice", .password = "wonderland" });
+        _ = try former.sync(.{});
+        // The rows of another room are gone while an index still names them.
+        try former.store.db.exec(
+            \\CREATE TABLE kept AS SELECT * FROM sqlite_schema WHERE name = 'event_by_position';
+            \\PRAGMA writable_schema = ON;
+            \\DELETE FROM sqlite_schema WHERE name = 'event_by_position';
+            \\PRAGMA writable_schema = RESET;
+            \\DELETE FROM event WHERE room = (SELECT id FROM room WHERE room_id = '!chat:fake.local');
+            \\PRAGMA writable_schema = ON;
+            \\INSERT INTO sqlite_schema SELECT * FROM kept;
+            \\DROP TABLE kept;
+        , null);
+    }
+
+    for (0..2) |_| {
+        var run: Run = undefined;
+        try run.start(&accounts, .missing);
+        defer run.end();
+        try testing.expect(run.model.session.?.is_store_plain);
+        try testing.expectEqualStrings("garden message 59", run.model.roomById(garden_id).?.latest().?.body().?);
+        // It reads and writes encrypted messages all the same.
+        try testing.expect(run.source.worker.client.crypto != null);
+        try testing.expect(try isOnDisk(&accounts, name, "garden message 59"));
+    }
+
+    // Once it can be encrypted, it is, and nothing is said.
+    {
+        var repaired: matrix.Client = try .init(testing.allocator, io, .{
+            .store_path = store_path,
+            .pickle_key = &key,
+            .keep_plain_store = true,
+        });
+        defer repaired.deinit();
+        try repaired.store.db.exec("REINDEX", null);
+    }
+    var run: Run = undefined;
+    try run.start(&accounts, .missing);
+    defer run.end();
+    try testing.expect(!run.model.session.?.is_store_plain);
+    try testing.expect(!try isOnDisk(&accounts, name, "garden message"));
 }
 
 test "an account opens at the next launch from its store, and a sign-out deletes it" {

@@ -91,6 +91,9 @@ pub const Session = struct {
     display_name: []const u8,
     /// The account's avatar, as its profile gives it.
     avatar: ?Room.Picture = null,
+    /// Whether the messages saved on this computer stay in plain text, since
+    /// their file is damaged and cannot be encrypted.
+    is_store_plain: bool = false,
 };
 
 /// A file the account sends, from when the user chose it until the server

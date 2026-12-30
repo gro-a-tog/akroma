@@ -237,7 +237,7 @@ const Writer = struct {
         var number = node.number;
         var it = w.formatted.children(at);
         while (it.next()) |child| {
-            const row = ui.open(.{ .id = .index(child), .direction = .row, .width = .fill, .gap = 6, .classes = &.{w.directionClass(child)} });
+            const row = ui.open(.{ .id = .index(child), .direction = .row, .width = .fill, .align_cross = .baseline, .gap = 6, .classes = &.{w.directionClass(child)} });
             defer ui.close(row);
             const marker = ui.openParagraph(.{
                 .width = .{ .fixed = if (is_ordered) 22 else 12 },
@@ -480,6 +480,32 @@ test "a picture in a line shows once it came, and its words where it does not" {
     try testing.expectEqual([2]f32{ 21, 21 }, .{ drawn[0].w, drawn[0].h });
     try testing.expectEqual([2]f32{ 320, 160 }, .{ drawn[1].w, drawn[1].h });
     try w.expectText("a far one");
+}
+
+test "the bullet of an item stands on its first line, however tall" {
+    const gpa = testing.allocator;
+    var arena_state: std.heap.ArenaAllocator = .init(gpa);
+    defer arena_state.deinit();
+    const tree = try Formatted.html.parse(arena_state.allocator(), "<ul><li>a <img src=\"mxc://x/hill\" width=\"30\" height=\"44\"></li></ul>");
+    var cache: media.Cache = .init(gpa, testing.io, .{});
+    defer cache.deinit();
+    var wake: zui.input.Wake = .init(ignore);
+    var harness: zui.testing.Harness = .init(gpa, testing.io, .{});
+    defer harness.deinit();
+    const w = try harness.openWindow(Body, .{ .cache = &cache, .formatted = tree }, .{ .wake = &wake, .size = .{ .w = 800, .h = 600 } });
+    try w.window.setSheet(@import("../sheet.zig").source, null);
+    try w.settle();
+    const records = try w.records(gpa);
+    defer gpa.free(records);
+    var glyphs: [2]zui.geometry.Rect = undefined;
+    var len: usize = 0;
+    for (records) |record| {
+        if (record.kind != .glyph or len == glyphs.len) continue;
+        glyphs[len] = record.rect;
+        len += 1;
+    }
+    try testing.expectEqual(glyphs.len, len);
+    try testing.expectEqual(glyphs[1].y + glyphs[1].h, glyphs[0].y + glyphs[0].h);
 }
 
 test "a click on a picture in a link opens the link" {

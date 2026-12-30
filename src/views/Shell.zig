@@ -935,6 +935,32 @@ test "a pack is made in a room, changed, used in every room, and deleted" {
     try std.testing.expectEqual(null, proof.state.pack_editor);
 }
 
+test "Escape closes a popover also after a click on its plain text, which leaves the focus nowhere" {
+    var proof: Proof = undefined;
+    try proof.init(std.testing.allocator);
+    defer proof.deinit();
+    try proof.source.signInNow(&proof.model, proof.now_ms);
+    try proof.state.show(proof.model.roomById("!zig:example.org").?);
+    try proof.open();
+    const w = proof.driver;
+    try proof.wait(16);
+    for ([_][2]zui.Tape.Id{
+        .{ .named("keys-tool"), .named("keys") },
+        .{ .named("new-room"), .named("new-room-form") },
+        .{ .named("stickers-tool"), .named("stickers") },
+    }) |each| {
+        const popover: zui.testing.Harness.Target = .{ .id = each[1] };
+        try w.click(.{ .id = each[0] });
+        try proof.wait(16);
+        const card = (try w.find(popover)).rect;
+        const title: zui.geometry.Point = .{ .x = card.x + 20, .y = card.y + 18 };
+        for ([_]bool{ true, false }) |is_down| try w.act(&.{.{ .pointer_button = .{ .position = title, .button = .left, .pressed = is_down } }});
+        _ = try w.find(popover);
+        try w.key("escape");
+        try std.testing.expectError(error.TargetNotFound, w.find(popover));
+    }
+}
+
 test "text and a link dropped on the composer go into the draft, and files ask before they go" {
     var proof: Proof = undefined;
     try proof.init(std.testing.allocator);

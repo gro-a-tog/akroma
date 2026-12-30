@@ -84,6 +84,9 @@ pub const keymap = zui.input.default_keymap ++ zui.field.keymap ++ zui.field.are
     // since the deepest context wins. `look.tool` names its buttons so.
     .{ "enter", zui.input.actions.activate, "button" },
     .{ "enter", zui.input.actions.activate, "menu" },
+    // A click on the plain text of a popover takes the focus out of it, and
+    // Escape closes it all the same, as HTML's light dismiss does.
+    .{ "escape", zui.input.actions.dismiss },
     .{ "escape", zui.input.actions.dismiss, "menu" },
     .{ "escape", zui.input.actions.dismiss, "popover" },
     .{ "down", zui.input.actions.focus_next, "menu" },

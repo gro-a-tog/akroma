@@ -304,6 +304,12 @@
   .sender.tint-7 { color: #a7b6c6; }
 }
 
+/* The beginning of a room, whose name may take more than one line. */
+.beginning {
+  overflow-wrap: anywhere;
+  text-align: center;
+}
+
 /* A long word, such as a web address or a German compound, breaks
    anywhere rather than run past the message. */
 .body {

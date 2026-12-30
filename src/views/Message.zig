@@ -166,8 +166,11 @@ pub fn render(message: *Message, ui: *Ui, props: Props) !void {
     defer ui.close(outer);
 
     if (layout.is_start) {
-        const start = ui.open(.{ .width = .fill, .align_cross = .center, .padding = .symmetric(0, 16), .gap = 4 });
-        look.text(ui, r.name, look.classes.title, .{});
+        const start = ui.open(.{ .width = .fill, .align_cross = .center, .padding = .symmetric(0, 16), .gap = 4, .classes = comptime &.{.named("beginning")} });
+        // A paragraph, whose lines the sheet can center.
+        const name = ui.openParagraph(.{ .classes = look.classes.title }, .{});
+        ui.write(r.name, .{});
+        ui.closeParagraph(name);
         look.text(ui, beginning, look.classes.secondary, .{});
         ui.close(start);
         daySeparator(ui, item.ts, props.now_ms, props.state.zone);

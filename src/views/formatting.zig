@@ -236,15 +236,16 @@ const Writer = struct {
         defer w.list_depth -= 1;
         var number = node.number;
         var it = w.formatted.children(at);
+        const marker_width: f32 = if (is_ordered) numberWidth(number +| it.count()) else 12;
         while (it.next()) |child| {
             const row = ui.open(.{ .id = .index(child), .direction = .row, .width = .fill, .align_cross = .baseline, .gap = 6, .classes = &.{w.directionClass(child)} });
             defer ui.close(row);
             const marker = ui.openParagraph(.{
-                .width = .{ .fixed = if (is_ordered) 22 else 12 },
+                .width = .{ .fixed = marker_width },
                 .classes = comptime &.{.named("list-marker")},
             }, .{ .text_align = .end });
             if (is_ordered) {
-                ui.print("{d}.", .{number}, .{});
+                ui.print("{d}.", .{number}, .{ .wrap = .none });
                 number +%= 1;
             } else ui.write(bullets[@min(w.list_depth, bullets.len) - 1], .{});
             ui.closeParagraph(marker);
@@ -257,6 +258,13 @@ const Writer = struct {
                 .{ .nodes = nodes, .index = child, .end = nodes[child].end };
             try w.blocks(holds);
         }
+    }
+
+    /// The width that holds each number of a list before `end` and its dot. One
+    /// width for all of them lines up what the items hold.
+    fn numberWidth(end: u32) f32 {
+        const digits: f32 = @floatFromInt(@as(u32, std.math.log10_int(@max(end -| 1, 10))) + 1);
+        return 4 + 9 * digits;
     }
 
     fn runs(w: *Writer, first: u32, end: u32) Allocator.Error!void {
@@ -506,6 +514,42 @@ test "the bullet of an item stands on its first line, however tall" {
     }
     try testing.expectEqual(glyphs.len, len);
     try testing.expectEqual(glyphs[1].y + glyphs[1].h, glyphs[0].y + glyphs[0].h);
+}
+
+test "the number of an item keeps its dot, and what the items of a list hold lines up" {
+    const gpa = testing.allocator;
+    var arena_state: std.heap.ArenaAllocator = .init(gpa);
+    defer arena_state.deinit();
+    const tree = try Formatted.html.parse(arena_state.allocator(), "<ol start=\"998\"><li>n</li><li>n</li><li>n</li></ol><ol start=\"4294967294\"><li>n</li><li>n</li></ol>");
+    var wake: zui.input.Wake = .init(ignore);
+    var harness: zui.testing.Harness = .init(gpa, testing.io, .{});
+    defer harness.deinit();
+    const w = try harness.openWindow(Body, .{ .cache = null, .formatted = tree }, .{ .wake = &wake, .size = .{ .w = 800, .h = 600 } });
+    try w.window.setSheet(@import("../sheet.zig").source, null);
+    try w.settle();
+    const records = try w.records(gpa);
+    defer gpa.free(records);
+    var rects: std.ArrayList(zui.geometry.Rect) = .empty;
+    defer rects.deinit(gpa);
+    for (records) |record| if (record.kind == .glyph) try rects.append(gpa, record.rect);
+    // The digits, the dot and the letter of each item.
+    const lens = [_]usize{ 5, 5, 6, 12, 12 };
+    var first: usize = 0;
+    var edges: [lens.len]f32 = undefined;
+    for (lens, &edges) |len, *edge| {
+        try testing.expect(first + len <= rects.items.len);
+        const item = rects.items[first..][0..len];
+        first += len;
+        for (item[1..], item[0 .. len - 1]) |glyph, before| {
+            try testing.expect(glyph.x > before.x);
+            try testing.expectEqual(before.y + before.h, glyph.y + glyph.h);
+        }
+        edge.* = item[len - 1].x;
+    }
+    try testing.expectEqual(rects.items.len, first);
+    try testing.expectEqual(edges[0], edges[1]);
+    try testing.expectEqual(edges[0], edges[2]);
+    try testing.expectEqual(edges[3], edges[4]);
 }
 
 test "a click on a picture in a link opens the link" {

@@ -538,19 +538,22 @@ fn applyDecrypted(model: *Model, room_id: []const u8, events: []const Decrypted)
     for (events, 0..) |e, i| by_id.putAssumeCapacity(e.event_id, i);
     var is_changed = false;
     for (r.items.items, 0..) |*item, index| {
-        const at = by_id.get(item.event_id) orelse continue;
-        const e = events[at];
-        var is_item_changed = item.sender_trust != e.sender_trust;
-        item.sender_trust = e.sender_trust;
-        if (isUnreadable(item.*)) if (e.happening) |happening| switch (happening) {
-            .message => |message| {
-                const kept = try Source.keepItem(model, r, message);
-                item.content = kept.content;
-                item.reply_to = kept.reply_to;
-                is_item_changed = true;
-            },
-            else => {},
-        };
+        // A reply shows what the message it quotes says.
+        var is_item_changed = if (item.reply_to) |id| by_id.contains(id) else false;
+        if (by_id.get(item.event_id)) |at| {
+            const e = events[at];
+            if (item.sender_trust != e.sender_trust) is_item_changed = true;
+            item.sender_trust = e.sender_trust;
+            if (isUnreadable(item.*)) if (e.happening) |happening| switch (happening) {
+                .message => |message| {
+                    const kept = try Source.keepItem(model, r, message);
+                    item.content = kept.content;
+                    item.reply_to = kept.reply_to;
+                    is_item_changed = true;
+                },
+                else => {},
+            };
+        }
         if (is_item_changed) {
             r.touchItem(index);
             is_changed = true;
@@ -1072,4 +1075,26 @@ test "a sign-out goes at once when the backup holds every key, and warns when it
     try first.model.trust.signOut();
     try serveUntil(&.{&first}, &first, isSignedOut);
     try testing.expectEqual(Trust.Step.none, first.model.trust.step);
+}
+
+test "a message that decrypts marks the reply that quotes it, and no other" {
+    var model: Model = .init(testing.allocator);
+    defer model.deinit();
+    model.finishSignIn(.{ .homeserver = "https://example.org", .user_id = "@me:example.org", .device_id = "D", .display_name = "Me" });
+    const r = try model.addRoom(.{ .id = "!a:example.org", .name = "A" });
+    const says: Model.Room.Content = .{ .text = .{ .body = "Yes." } };
+    _ = try r.append(model.arena(), .{ .serial = 0, .event_id = "$sealed", .sender = "@ada:example.org", .ts = 1, .content = .{ .unreadable = .missing_key } });
+    _ = try r.append(model.arena(), .{ .serial = 0, .event_id = "$other", .sender = "@ada:example.org", .ts = 2, .content = says });
+    _ = try r.append(model.arena(), .{ .serial = 0, .event_id = "$reply", .sender = "@ada:example.org", .ts = 3, .content = says, .reply_to = "$sealed" });
+    const items = r.items.items;
+    const other = items[1].revision;
+    const reply = items[2].revision;
+    try applyDecrypted(&model, r.id, &.{.{
+        .event_id = "$sealed",
+        .sender_trust = null,
+        .happening = .{ .message = .{ .serial = 0, .event_id = "$sealed", .sender = "@ada:example.org", .ts = 1, .content = .{ .text = .{ .body = "Tea?" } } } },
+    }});
+    try testing.expectEqualStrings("Tea?", items[0].body().?);
+    try testing.expectEqual(other, items[1].revision);
+    try testing.expect(items[2].revision != reply);
 }

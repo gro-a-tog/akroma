@@ -1166,7 +1166,7 @@ pub fn progressUpload(model: *Model, r: *Room, transaction_id: []const u8, sent:
 pub fn setSentContent(model: *Model, r: *Room, transaction_id: []const u8, content: Room.Content) void {
     const index = r.findItem(transaction_id) orelse return;
     r.items.items[index].content = content;
-    r.touchItem(index);
+    r.touchContent(index);
     model.touch();
 }
 

@@ -430,6 +430,18 @@ pub fn touchItem(room: *Room, index: usize) void {
     room.touch();
 }
 
+/// Marks the item at `index` changed in what it says, and with it every
+/// reply that quotes it.
+pub fn touchContent(room: *Room, index: usize) void {
+    const quoted = room.items.items[index].event_id;
+    for (room.items.items[index + 1 ..]) |*item| {
+        if (item.reply_to) |id| if (std.mem.eql(u8, id, quoted)) {
+            item.revision +%= 1;
+        };
+    }
+    room.touchItem(index);
+}
+
 /// Adds `item` after the newest, taking the next serial, as a sync's
 /// timeline appends. Returns its place.
 pub fn append(room: *Room, arena: Allocator, item: Item) Allocator.Error!usize {
@@ -532,7 +544,7 @@ pub fn edit(room: *Room, index: usize, body: []const u8, formatted: ?Formatted) 
         .sticker, .membership, .redacted, .unreadable => return,
     }
     item.is_edited = true;
-    room.touchItem(index);
+    room.touchContent(index);
 }
 
 /// Empties the item at `index`, as a redaction does.
@@ -541,7 +553,7 @@ pub fn redact(room: *Room, index: usize) void {
     item.content = .redacted;
     item.reactions = .empty;
     item.is_edited = false;
-    room.touchItem(index);
+    room.touchContent(index);
 }
 
 /// Sets who is typing, from an `m.typing` of the sync.
@@ -615,4 +627,25 @@ test "a second reaction of one sender takes the first away" {
     try testing.expect(room.hasReaction(0, "👍", "@me:example.org"));
     try testing.expect(!try room.toggleReaction(arena, 0, "👍", "@me:example.org"));
     try testing.expectEqual(0, room.items.items[0].reactions.items.len);
+}
+
+test "an edit and a deletion mark the replies that quote the message, and no other item" {
+    var arena_state: std.heap.ArenaAllocator = .init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var room: Room = .{ .key = @fromBackingInt(0), .id = "!a:example.org", .name = "A" };
+    var reply = testItem("$3", "@grace:example.org", 3, "three");
+    reply.reply_to = "$1";
+    _ = try room.append(arena, testItem("$1", "@ada:example.org", 1, "one"));
+    _ = try room.append(arena, testItem("$2", "@ada:example.org", 2, "two"));
+    _ = try room.append(arena, reply);
+    const before = room.items.items[1].revision;
+
+    var told = room.items.items[2].revision;
+    room.edit(0, "uno", null);
+    try testing.expect(room.items.items[2].revision != told);
+    told = room.items.items[2].revision;
+    room.redact(0);
+    try testing.expect(room.items.items[2].revision != told);
+    try testing.expectEqual(before, room.items.items[1].revision);
 }

@@ -2257,6 +2257,35 @@ test "a message quoted over a reply and over its draft runs from the side its fi
     }
 }
 
+test "a reply quotes what the message says after an edit and after a deletion" {
+    var proof: Proof = undefined;
+    try proof.init(std.testing.allocator);
+    defer proof.deinit();
+    try proof.source.signInNow(&proof.model, proof.now_ms);
+    const r = proof.model.roomById("!random:example.org").?;
+    try proof.state.show(r);
+    try proof.open();
+    const first = try r.append(proof.model.arena(), .{ .serial = 0, .event_id = "$first", .sender = "@ines:example.org", .ts = proof.now_ms, .content = .{ .text = .{ .body = "Tea at four?" } } });
+    _ = try r.append(proof.model.arena(), .{ .serial = 0, .event_id = "$reply", .sender = "@sam:example.org", .ts = proof.now_ms, .reply_to = "$first", .content = .{ .text = .{ .body = "Yes." } } });
+    proof.driver.window.invalidate();
+    try proof.wait(16);
+    const w = proof.driver;
+    try w.expectText("Tea at four?");
+
+    r.edit(first, "Tea at five?", null);
+    proof.model.touch();
+    w.window.invalidate();
+    try proof.wait(16);
+    try w.expectText("Tea at five?");
+    try w.expectNoText("Tea at four?");
+
+    r.redact(first);
+    proof.model.touch();
+    w.window.invalidate();
+    try proof.wait(16);
+    try w.expectNoText("Tea at five?");
+}
+
 test "the draft runs from the side its first letter sets" {
     var proof: Proof = undefined;
     try proof.init(std.testing.allocator);

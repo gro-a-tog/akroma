@@ -63,7 +63,10 @@ pub fn build(b: *std.Build) void {
     // Never cached, so that every `zig build test` prints its count.
     const run_tests = b.addRunArtifact(tests);
     run_tests.has_side_effects = true;
-    b.step("test", "Test the model, the sources and the views").dependOn(&run_tests.step);
+    const test_step = b.step("test", "Test the model, the sources and the views, and build the program");
+    test_step.dependOn(&run_tests.step);
+    // No test imports src/main.zig.
+    test_step.dependOn(&exe.step);
 
     // A child build, so that a linter that lags Zig master fails only
     // `zig build lint`.

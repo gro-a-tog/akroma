@@ -237,7 +237,7 @@ you signed in to another in its place.
 |---|---|
 | `zig build` | Builds the app and installs it as `zig-out/bin/akroma`. |
 | `zig build run -- [options]` | Builds the app and opens its window. |
-| `zig build test` | Tests the model, the demo and homeserver sources, and the views. The views run in zui's test harness, which needs no display. The homeserver source runs against matrix-sdk's fake homeserver over HTTP on 127.0.0.1. |
+| `zig build test` | Tests the model, the demo and homeserver sources, and the views, and builds the program. The views run in zui's test harness, which needs no display. The homeserver source runs against matrix-sdk's fake homeserver over HTTP on 127.0.0.1. |
 | `zig build test -Dtest-filter=<text>` | Runs only the tests whose names contain the text. |
 | `zig build lint` | Runs zlinter over the source with the rules that zui uses. The linter is a separate package in `lint/`, which fetches zlinter. |
 

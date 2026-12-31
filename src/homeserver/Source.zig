@@ -1063,12 +1063,19 @@ test "the rooms of an account that opens show before the server answers" {
         _ = s.hs.lock();
         defer s.hs.unlock();
         try run.start(&accounts, .missing);
-        errdefer run.end();
-        try testing.expectEqualStrings("alice", run.model.session.?.display_name);
-        try testing.expectEqualStrings("garden message 59", run.model.roomById(garden_id).?.latest().?.body().?);
-        try testing.expectEqualStrings("@carol:fake.local", run.model.invites.items[0].inviter.?.display_name);
-        try testing.expectEqual(null, run.model.trust.security);
+        {
+            errdefer run.end();
+            try testing.expectEqualStrings("alice", run.model.session.?.display_name);
+            try testing.expectEqualStrings("garden message 59", run.model.roomById(garden_id).?.latest().?.body().?);
+            try testing.expectEqualStrings("@carol:fake.local", run.model.invites.items[0].inviter.?.display_name);
+            try testing.expectEqual(null, run.model.trust.security);
+        }
+        // The program ends without the answers too.
+        const began = std.Io.Clock.awake.now(testing.io);
+        run.end();
+        try testing.expect(began.durationTo(std.Io.Clock.awake.now(testing.io)).toMilliseconds() < 5000);
     }
+    try run.start(&accounts, .missing);
     defer run.end();
     try serveUntil(&run.source, &run.model, {}, hasSecurity);
     try testing.expectEqualStrings("Alice Liddell", run.model.session.?.display_name);

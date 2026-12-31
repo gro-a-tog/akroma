@@ -208,7 +208,8 @@ fn run(init: std.process.Init, options: Options, is_launched_again: *bool) !void
     defer source.deinit();
     var demo_files: ?std.Io.Future(void) = if (options.is_demo) try io.concurrent(demo.Source.fetch, .{ &source.demo, &cache }) else null;
     defer if (demo_files) |*task| task.cancel(io);
-    if (is_claiming and !try takesName(&app, gpa)) return;
+    const start_token: []const u8 = if (is_claiming) try takeName(&app, gpa) orelse return else "";
+    defer gpa.free(start_token);
     // Only now, so that of two launches at once the one that has the name
     // finds the accounts free.
     if (source == .homeserver) {
@@ -231,6 +232,9 @@ fn run(init: std.process.Init, options: Options, is_launched_again: *bool) !void
         .min_size = Shell.min_size,
         .keymap = &keys.keymap,
     });
+    // Tells the launcher that the start has ended, and the compositor that a
+    // person asked for this window.
+    try window.activate(start_token);
     try window.content.setSheet(sheet.source, null);
     try window.content.setImageBudget(picture_budget);
     // zui drops what it cannot read of a sheet, as CSS does, and reports it.
@@ -315,10 +319,11 @@ fn run(init: std.process.Init, options: Options, is_launched_again: *bool) !void
     }
 }
 
-/// Waits for the answer to the claim of `app_id`. Returns whether this launch
-/// goes on, which it does not when another Akroma took it. Without an answer
-/// it goes on, and the lock on the accounts keeps it from them.
-fn takesName(app: *zui.App(Native), gpa: std.mem.Allocator) !bool {
+/// Waits for the answer to the claim of `app_id`. Returns the launcher's token
+/// for the window, empty without one, which the caller owns, or null when
+/// another Akroma took this launch. Without an answer the launch goes on, and
+/// the lock on the accounts keeps it from them.
+fn takeName(app: *zui.App(Native), gpa: std.mem.Allocator) !?[]u8 {
     const deadline = (std.Io.Timeout{ .duration = .{ .raw = claim_patience, .clock = .awake } }).toDeadline(app.io);
     while (app.isRunning() and deadline.toDurationFromNow(app.io).?.raw.nanoseconds > 0) {
         try app.poll(deadline);
@@ -328,18 +333,18 @@ fn takesName(app: *zui.App(Native), gpa: std.mem.Allocator) !bool {
             switch (event) {
                 .activate => |launch| {
                     if (launch.err) |err| log.info("a later launch cannot raise this window: {t}", .{err});
-                    return true;
+                    return try gpa.dupe(u8, launch.token);
                 },
                 .handed_over => {
                     log.info("Akroma runs already, and its window was raised", .{});
-                    return false;
+                    return null;
                 },
                 else => {},
             }
         }
     }
     log.warn("nothing says whether Akroma runs already", .{});
-    return true;
+    return &.{};
 }
 
 /// Opens the accounts and has `source` open the last one. While another

@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Akroma
+GenericName=Matrix Client
+Comment=Chat on Matrix
+Exec=akroma
+Categories=Network;InstantMessaging;
+Keywords=Matrix;Chat;Message;
+StartupNotify=true

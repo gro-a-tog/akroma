@@ -40,7 +40,8 @@ const log = std.log.scoped(.akroma);
 /// takes about 1.2 MB decoded and an avatar about 36 kB.
 const picture_budget = 16 << 20;
 
-/// The application id, which is also the name Akroma owns on the session bus.
+/// The application id, which is also the name Akroma owns on the session bus,
+/// and the one its entry in `share/applications` carries.
 const app_id = "io.github.gro_a_tog.Akroma";
 
 /// How long a launch waits to hear whether Akroma runs already, which a

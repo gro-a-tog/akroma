@@ -49,6 +49,10 @@ pub fn build(b: *std.Build) void {
         },
     }) });
     b.installArtifact(exe);
+    // The desktop portal looks for the entry named after the application id,
+    // and hands a click on a notification only to a program that has one.
+    const desktop_entry = "share/applications/io.github.gro_a_tog.Akroma.desktop";
+    b.installFile(desktop_entry, desktop_entry);
 
     const run = b.addRunArtifact(exe);
     run.step.dependOn(b.getInstallStep());

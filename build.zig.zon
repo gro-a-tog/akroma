@@ -23,6 +23,7 @@
         "build.zig",
         "build.zig.zon",
         "LICENSE",
+        "share",
         "src",
     },
 }

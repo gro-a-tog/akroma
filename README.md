@@ -70,7 +70,7 @@ a public homeserver.
 - Kicking and banning, and changing a room's name, topic or avatar.
 - Editing your profile, and more than one account at a time.
 - X11, macOS and Windows. zui draws only on Wayland so far.
-- A desktop entry and an icon. `zig build` installs the program alone.
+- An icon. The desktop entry that `zig build` installs names none.
 
 ## Requirements
 
@@ -134,6 +134,10 @@ zig-out/bin/akroma
 ```
 
 `-Dstrip` leaves debug information out of the program.
+
+A click on a notification brings the window forward when the desktop finds
+Akroma's desktop entry, which the build installs beside the program. With
+`--prefix ~/.local` both go where the desktop looks for them.
 
 To change a library along with the app, clone it beside this repository and
 name it with `--fork`. The build then takes your checkout in place of the
@@ -235,7 +239,7 @@ you signed in to another in its place.
 
 | Command | What it does |
 |---|---|
-| `zig build` | Builds the app and installs it as `zig-out/bin/akroma`. |
+| `zig build` | Builds the app and installs it as `zig-out/bin/akroma`, with its desktop entry in `zig-out/share/applications`. |
 | `zig build run -- [options]` | Builds the app and opens its window. |
 | `zig build test` | Tests the model, the demo and homeserver sources, and the views, and builds the program. The views run in zui's test harness, which needs no display. The homeserver source runs against matrix-sdk's fake homeserver over HTTP on 127.0.0.1. |
 | `zig build test -Dtest-filter=<text>` | Runs only the tests whose names contain the text. |

@@ -71,7 +71,11 @@ let
 
     src = lib.fileset.toSource {
       root = ../.;
-      fileset = lib.fileset.union manifest ../src;
+      fileset = lib.fileset.unions [
+        manifest
+        ../share
+        ../src
+      ];
     };
 
     nativeBuildInputs = [
@@ -107,6 +111,7 @@ let
     installPhase = ''
       runHook preInstall
       install -Dm755 -t $out/bin zig-out/bin/akroma
+      cp -r zig-out/share $out/share
       runHook postInstall
     '';
 
@@ -146,4 +151,5 @@ runCommand "akroma-${unwrapped.version}"
     substitute ${./launcher.sh} $out/bin/akroma \
       --replace-fail @shell@ ${runtimeShell} --replace-fail @akroma@ $out/libexec/akroma
     chmod +x $out/bin/akroma
+    cp -r ${unwrapped}/share $out/share
   ''

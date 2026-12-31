@@ -6,8 +6,8 @@
     .dependencies = .{
         // zui and the Meniscus sheets, taken as any program takes them.
         .zui = .{
-            .url = "git+https://github.com/gro-a-tog/zui#b5434a97211261f1335f24dccdc3eaeb5150f8f3",
-            .hash = "zui-0.0.0-KHwaPCrxbAElrHd3id-L_RnivoQef-ra9YwCvdzO4OiR",
+            .url = "git+https://github.com/gro-a-tog/zui#8214585bdf0e141da29e1322f7407199ec362107",
+            .hash = "zui-0.0.0-KHwaPDEFbQFGZyULfPv95dx0eJb3nmC_rRjTHCIDj1tx",
         },
         .meniscus = .{
             .url = "git+https://github.com/gro-a-tog/meniscus#fb5f1de02a05736fc524efbed69051689a9a44ac",

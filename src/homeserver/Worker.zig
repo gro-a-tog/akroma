@@ -660,6 +660,7 @@ fn signIn(w: *Worker, batch: *Batch, homeserver: []const u8, user: []const u8, p
     }
     if (store) |s| w.openDrafts(s);
     try w.addSession(batch, null);
+    try w.askAccount(batch);
 }
 
 /// Opens the drafts beside `store`. An account whose drafts do not open
@@ -683,10 +684,10 @@ fn readDrafts(w: *Worker, batch: *Batch) Allocator.Error!std.hash_map.String(Mod
 }
 
 /// Opens the store of an account that signed in before in place of the
-/// client, and hands the model the session and every room the store holds,
-/// with the newest page of each joined room's timeline, so that the rooms
-/// show before the first sync. The sync goes on from the stored token. A
-/// store that `plainStoreOf` keeps in plain text opens as it was.
+/// client, and hands the model what it holds, so that the rooms show before
+/// the server answers anything. `batch` takes what the server says of the
+/// account then. The sync goes on from the stored token. A store that
+/// `plainStoreOf` keeps in plain text opens as it was.
 fn restore(w: *Worker, batch: *Batch, store: Store) !void {
     if (isPlain(w.io, store.path)) {
         // In a batch of its own, which the model takes meanwhile.
@@ -713,7 +714,20 @@ fn restore(w: *Worker, batch: *Batch, store: Store) !void {
         return batch.add(.{ .restore_failed = .no_session });
     }
     w.replaceClient(client);
-    try w.addSession(batch, plain_store);
+    {
+        const stored = try Batch.create(w.gpa);
+        // What was read before an error shows too.
+        defer w.publish(stored);
+        try w.addSession(stored, plain_store);
+        try w.addStoredRooms(stored, store);
+    }
+    try w.askAccount(batch);
+    try w.nameInviters(batch);
+}
+
+/// Adds every room that the client's store holds, with the newest page of
+/// each joined room's timeline as far as the store has it.
+fn addStoredRooms(w: *Worker, batch: *Batch, store: Store) !void {
     try w.readDirect();
     w.openDrafts(store);
     const drafts = try w.readDrafts(batch);
@@ -722,11 +736,11 @@ fn restore(w: *Worker, batch: *Batch, store: Store) !void {
         try w.client.load(r);
         var change: matrix.Changes.Change = .{ .room = r, .what = if (r.membership == .join) .{ .joined = true } else .{ .invited = true } };
         if (r.membership == .join) {
-            const page = w.client.paginateBack(r, page_size) catch |err| page: {
+            const count = w.client.paginateStored(r, page_size) catch |err| count: {
                 log.warn("could not read the timeline of {s}: {t}", .{ r.id, err });
-                break :page matrix.Client.Page{ .count = 0, .is_start = false };
+                break :count 0;
             };
-            change.new_events = @intCast(page.count);
+            change.new_events = @intCast(count);
         }
         var update = try w.roomUpdateOf(batch, change);
         update.draft = drafts.get(r.id);
@@ -744,7 +758,8 @@ fn isPlain(io: Io, path: []const u8) bool {
     return std.mem.eql(u8, read, magic);
 }
 
-/// Answers a sign-in or a restore with the client's session.
+/// Answers a sign-in or a restore with the client's session, by the profile
+/// that the client knows.
 fn addSession(w: *Worker, batch: *Batch, plain_store: ?Model.Session.PlainStore) !void {
     w.has_synced = false;
     const user_id = w.client.user_id.?;
@@ -754,21 +769,47 @@ fn addSession(w: *Worker, batch: *Batch, plain_store: ?Model.Session.PlainStore)
         .device_id = w.client.device_id.?,
         .access_token = w.client.access_token.?,
     });
-    // A profile that does not come leaves the localpart, which a sync's
-    // join of the account's own may still replace.
-    const profile: matrix.Client.Profile = w.client.fetchProfile(user_id) catch |err| profile: {
-        log.info("no profile of {s}: {t}", .{ user_id, err });
-        break :profile .{};
-    };
+    const own = w.client.profile.profile;
     try batch.add(.{ .signed_in = .{
         .homeserver = try batch.dupe(w.client.homeserver.?),
         .user_id = try batch.dupe(user_id),
         .device_id = try batch.dupe(w.client.device_id.?),
-        .display_name = try batch.dupe(profile.display_name orelse w.client.profile.profile.display_name orelse localpart(user_id)),
-        .avatar = try pictureOf(batch, profile.avatar_url orelse w.client.profile.profile.avatar_url),
+        .display_name = try batch.dupe(own.display_name orelse localpart(user_id)),
+        .avatar = try pictureOf(batch, own.avatar_url),
         .plain_store = plain_store,
     } });
+}
+
+/// Asks the server for the account's profile and for where its trust
+/// stands. A profile that does not come leaves the known one, which a sync's
+/// join of the account's own may still replace.
+fn askAccount(w: *Worker, batch: *Batch) !void {
+    const user_id = w.client.user_id.?;
+    if (w.client.fetchProfile(user_id)) |_| {
+        try w.addProfile(batch);
+    } else |err| log.info("no profile of {s}: {t}", .{ user_id, err });
+    if (w.isStopping()) return;
     try trust.afterSignIn(w, batch);
+}
+
+/// Adds the account's own profile as the client knows it.
+fn addProfile(w: *Worker, batch: *Batch) Allocator.Error!void {
+    const own = w.client.profile.profile;
+    try batch.add(.{ .profile = .{
+        .display_name = try batch.dupe(own.display_name orelse localpart(w.client.user_id.?)),
+        .avatar = try pictureOf(batch, own.avatar_url),
+    } });
+}
+
+/// Names the inviters of a restored account whose member events have no
+/// name.
+fn nameInviters(w: *Worker, batch: *Batch) !void {
+    for (w.client.rooms.values()) |r| {
+        if (w.isStopping()) return;
+        var inviter = try memberOf(batch, r, w.client.getInviter(r) orelse continue);
+        if (!try w.nameByProfile(batch, &inviter)) continue;
+        try batch.add(.{ .room = .{ .id = try batch.dupe(r.id), .membership = .invite, .inviter = inviter } });
+    }
 }
 
 /// The picture at the `mxc://` URI `url`, whose size the server says when
@@ -1060,17 +1101,12 @@ fn publishSync(w: *Worker) void {
 
 fn fillSync(w: *Worker, batch: *Batch, changes: *const matrix.Changes) !void {
     if (changes.has_account_data or changes.is_initial) try w.readDirect();
-    if (changes.has_profile) {
-        const own = w.client.profile.profile;
-        try batch.add(.{ .profile = .{
-            .display_name = try batch.dupe(own.display_name orelse localpart(w.client.user_id.?)),
-            .avatar = try pictureOf(batch, own.avatar_url),
-        } });
-    }
+    if (changes.has_profile) try w.addProfile(batch);
     // A pack of a room may be one that the account uses in every room.
     var has_packs_changed = changes.has_account_data or changes.is_initial;
     for (changes.rooms.items) |change| {
         var update = try w.roomUpdateOf(batch, change);
+        if (update.inviter) |*inviter| _ = try w.nameByProfile(batch, inviter);
         if (update.packs != null) has_packs_changed = true;
         update.is_live = w.has_synced and !(change.what.joined or change.what.invited);
         try batch.add(.{ .room = update });
@@ -1100,24 +1136,28 @@ fn readDirect(w: *Worker) !void {
 }
 
 /// `user_id` as the model shows them in `r`: by the name of their member
-/// event, else by the name of their profile, which the server is asked
-/// for, else by their id.
-fn memberOf(w: *Worker, batch: *Batch, r: *const matrix.Room, user_id: []const u8) !Room.Member {
+/// event, else by their id.
+fn memberOf(batch: *Batch, r: *const matrix.Room, user_id: []const u8) Allocator.Error!Room.Member {
     const kept = try batch.dupe(user_id);
     if (r.members.get(user_id)) |m| if (m.display_name) |name| return .{
         .user_id = kept,
         .display_name = try batch.dupe(name),
         .avatar = try pictureOf(batch, m.avatar_url),
     };
-    const profile = w.client.fetchProfile(user_id) catch |err| {
-        log.info("no profile of {s}: {t}", .{ user_id, err });
-        return .{ .user_id = kept, .display_name = kept };
+    return .{ .user_id = kept, .display_name = kept };
+}
+
+/// Shows `member`, whom only their id names, as their profile does, which
+/// the server is asked for. Whether the profile came.
+fn nameByProfile(w: *Worker, batch: *Batch, member: *Room.Member) Allocator.Error!bool {
+    if (!std.mem.eql(u8, member.display_name, member.user_id)) return false;
+    const profile = w.client.fetchProfile(member.user_id) catch |err| {
+        log.info("no profile of {s}: {t}", .{ member.user_id, err });
+        return false;
     };
-    return .{
-        .user_id = kept,
-        .display_name = if (profile.display_name) |name| try batch.dupe(name) else kept,
-        .avatar = try pictureOf(batch, profile.avatar_url),
-    };
+    if (profile.display_name) |name| member.display_name = try batch.dupe(name);
+    member.avatar = try pictureOf(batch, profile.avatar_url);
+    return true;
 }
 
 /// What `change` did to its room, as the model reads it, with its strings
@@ -1168,7 +1208,7 @@ fn roomUpdateOf(w: *Worker, batch: *Batch, change: matrix.Changes.Change) !RoomU
         update.members = members.items;
     }
     if (r.membership == .invite and (is_new or what.members)) {
-        if (w.client.getInviter(r)) |inviter| update.inviter = try w.memberOf(batch, r, inviter);
+        if (w.client.getInviter(r)) |inviter| update.inviter = try memberOf(batch, r, inviter);
     }
     if (r.membership == .join and (is_new or what.power_levels)) {
         const levels = try w.client.getPowerLevels(r);

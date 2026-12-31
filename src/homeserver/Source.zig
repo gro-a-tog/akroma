@@ -1035,6 +1035,47 @@ test "an account opens at the next launch from its store, and a sign-out deletes
     try testing.expect(desktop.is_by_account[1]);
 }
 
+fn hasSecurity(_: void, model: *Model) bool {
+    return model.trust.security != null;
+}
+
+test "the rooms of an account that opens show before the server answers" {
+    const s = try Server.start();
+    defer s.stop();
+    try s.setProfile("@carol:fake.local", "Carol Singer");
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const data_home = try tmp.dir.realPathFileAlloc(testing.io, ".", testing.allocator);
+    defer testing.allocator.free(data_home);
+    var accounts: Accounts = try .open(testing.allocator, testing.io, .{ .data_home = data_home });
+    defer accounts.close(testing.allocator);
+    var run: Run = undefined;
+    {
+        try run.start(&accounts, .{ .failed = error.NoSessionBus });
+        defer run.end();
+        try signInAlice(&run.source, &run.model, s);
+        run.source.asks.clearRetainingCapacity();
+        try run.source.answerSecret(&run.model, .{ .id = key_store, .result = .{ .failed = error.NoSessionBus } });
+    }
+    try s.setProfile("@alice:fake.local", "Alice Liddell");
+    {
+        // The server takes requests and answers none.
+        _ = s.hs.lock();
+        defer s.hs.unlock();
+        try run.start(&accounts, .missing);
+        errdefer run.end();
+        try testing.expectEqualStrings("alice", run.model.session.?.display_name);
+        try testing.expectEqualStrings("garden message 59", run.model.roomById(garden_id).?.latest().?.body().?);
+        try testing.expectEqualStrings("@carol:fake.local", run.model.invites.items[0].inviter.?.display_name);
+        try testing.expectEqual(null, run.model.trust.security);
+    }
+    defer run.end();
+    try serveUntil(&run.source, &run.model, {}, hasSecurity);
+    try testing.expectEqualStrings("Alice Liddell", run.model.session.?.display_name);
+    try testing.expectEqualStrings("Carol Singer", run.model.invites.items[0].inviter.?.display_name);
+    try testing.expectEqual(4, run.model.rooms.items.len);
+}
+
 /// A run of the program on the accounts of a directory, whose pickle key is
 /// in a file, or in none.
 const Run = struct {

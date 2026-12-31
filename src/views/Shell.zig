@@ -2641,6 +2641,54 @@ test "a copy has a tab between the cells of a row and the words of a picture in 
     try std.testing.expectStringEndsWith(wanted.written(), drawn);
 }
 
+test "a copy names the photos and stickers between messages, drawn or not, and no words that stand for a missing one" {
+    var proof: Proof = undefined;
+    try proof.init(std.testing.allocator);
+    defer proof.deinit();
+    const r = try addTalk(&proof, 2);
+    const arena = proof.model.arena();
+    const shown: Room.Picture = .{ .bytes = try zui.image.encodePng(arena, 1, 1, &.{ 200, 40, 40, 255 }), .width = 60, .height = 40 };
+    const missing: Room.Picture = .{ .width = 60, .height = 40 };
+    const source: @import("../media.zig").Source = .{ .url = "mxc://example.org/a" };
+    for ([_]Room.Content{
+        .{ .image = .{ .caption = "at noon", .picture = shown, .file = .{ .name = "ridge.png", .source = source } } },
+        .{ .image = .{ .picture = shown, .file = .{ .name = "crow.webp", .source = source } } },
+        .{ .sticker = .{ .body = "a big cat", .picture = shown } },
+        .{ .text = .{ .body = "after them" } },
+        .{ .image = .{ .picture = missing, .file = .{ .name = "gone.png", .source = source } } },
+        .{ .text = .{ .body = "the last" } },
+    }, 0..) |content, i| {
+        _ = try r.append(arena, .{ .serial = 0, .event_id = try arena.print("$photo{d}", .{i}), .sender = "@ines:example.org", .ts = proof.now_ms + @as(i64, @intCast(i)), .content = content });
+    }
+    try proof.openSized(.{ .w = 1120, .h = 2400 });
+    const w = proof.driver;
+    // The pictures are decoded on another thread.
+    try proof.wait(500);
+    // A selection starts in a text, as in Chrome, and runs over the photos.
+    const first = try partOf(w, r, 1, .named("message"));
+    const last = try partOf(w, r, 5, .named("message"));
+    try dragBetween(w, .{ .x = first.x + 1, .y = first.y + 1 }, .{ .x = last.x + last.w - 1, .y = last.y + last.h - 1 });
+    try w.key("ctrl+c");
+    var wanted: std.Io.Writer.Allocating = .init(std.testing.allocator);
+    defer wanted.deinit();
+    try wordsOf(&proof, &wanted.writer, r, 1, 6);
+    const drawn = try copied(w);
+    try std.testing.expectStringEndsWith(drawn, "now\nridge.png\nat noon\ncrow.webp\na big cat\nafter them");
+    try std.testing.expectStringEndsWith(wanted.written(), drawn);
+
+    // A drag that ends on a photo selects it and opens nothing.
+    const photo = try partOf(w, r, 3, .named("picture"));
+    try dragBetween(w, .{ .x = last.x + last.w - 1, .y = last.y + last.h - 1 }, .{ .x = photo.x + 2, .y = photo.y + 20 });
+    try w.key("ctrl+c");
+    try std.testing.expectEqualStrings("crow.webp\na big cat\nafter them", try copied(w));
+    try std.testing.expectEqual(null, proof.state.viewing);
+
+    const end = try partOf(w, r, 7, .named("message"));
+    try dragBetween(w, .{ .x = last.x + 1, .y = last.y + 1 }, .{ .x = end.x + end.w - 1, .y = end.y + end.h - 1 });
+    try w.key("ctrl+c");
+    try std.testing.expectEqualStrings("after them\nthe last", try copied(w));
+}
+
 test "a selection across more messages than the list declares copies them all" {
     var proof: Proof = undefined;
     try proof.init(std.testing.allocator);

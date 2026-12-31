@@ -208,12 +208,18 @@
   color: var(--ink-strong);
 }
 
+.picture {
+  user-select: text;
+}
+
 .avatar,
 .message-time,
 .message-notes,
 .readers-more,
 .list-marker,
 .video,
+.poster,
+.picture .placeholder,
 .tooltip,
 .file-card .type-caption {
   user-select: none;

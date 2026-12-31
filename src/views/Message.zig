@@ -552,12 +552,22 @@ fn picture(ui: *Ui, props: Props, item: *const Room.Item, image: Room.Content.Im
     frame_box.cursor = .pointer;
     frame_box.classes = comptime &.{.named("picture")};
     const frame = ui.open(frame_box);
-    switch (try pictures.image(ui, props.model.media, shown, pictures.timeline, box, .{ .fit = .cover })) {
-        .shown => {},
-        .loading => look.text(ui, "Loading the picture…", placeholder_classes, .{}),
-        .failed => look.text(ui, "The picture cannot be shown.", placeholder_classes, .{}),
+    {
+        // A copy takes the name of an element that is a picture, and the
+        // frame is a button.
+        var inner_box = box;
+        inner_box.align_main = .center;
+        inner_box.align_cross = .center;
+        const inner = ui.open(inner_box);
+        defer ui.close(inner);
+        ui.describe(inner, .{ .role = .image, .name = image.name() });
+        switch (try pictures.image(ui, props.model.media, shown, pictures.timeline, box, .{ .fit = .cover })) {
+            .shown => {},
+            .loading => look.text(ui, "Loading the picture…", placeholder_classes, .{}),
+            .failed => look.text(ui, "The picture cannot be shown.", placeholder_classes, .{}),
+        }
     }
-    ui.describe(frame, .{ .role = .button, .name = image.caption orelse if (image.file) |file| file.name else "Picture" });
+    ui.describe(frame, .{ .role = .button, .name = image.caption orelse image.name() });
     ui.close(frame);
     if (ui.wasClicked(frame)) props.state.view(props.room, item.event_id);
 }
@@ -746,10 +756,14 @@ pub fn writeSelected(w: *std.Io.Writer, r: *const Room, index: usize, layout: La
                 try lines.add(attachment.name);
                 try lines.add(attachment.caption orelse "");
             },
-            .image, .video => try lines.add(item.body() orelse ""),
+            .image => |image| {
+                try lines.add(image.name());
+                try lines.add(image.caption orelse "");
+            },
+            .video => |attachment| try lines.add(attachment.caption orelse ""),
             .redacted => try lines.add(deleted),
             .unreadable => |why| try lines.add(reason(why)),
-            .sticker => {},
+            .sticker => |sticker| try lines.add(sticker.body),
             .membership => unreachable,
         }
     }

@@ -333,6 +333,11 @@ pub const Content = union(enum) {
         /// The file as the server holds it, which the viewer shows whole,
         /// or null for a picture the demo drew, which is whole.
         file: ?media.Attachment = null,
+
+        /// The name of its file, which stands for it in words.
+        pub fn name(image: Image) []const u8 {
+            return if (image.file) |file| file.name else "Picture";
+        }
     };
 
     pub const Sticker = struct {
